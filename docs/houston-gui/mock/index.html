@@ -267,6 +267,7 @@ input::-webkit-search-cancel-button{display:none}
 /* the board: a full-size live phone per view */
 #board{--w:390px;--ht:800px;--gap:72px;height:100%;overflow:auto;padding:28px 32px 60px;background:#161615;overscroll-behavior:contain}
 #board>h1{font-size:30px;line-height:1.1;margin:0 0 4px;font-weight:600}#board>p{color:var(--tx2);margin:0 0 24px;max-width:min(60ch,calc(100vw - 40px))}
+#pair{display:flex;align-items:center;gap:8px;margin:0 0 24px;color:var(--tx2)}#pair span{margin-right:6px}#pair button{display:flex;align-items:center;gap:12px;height:52px;padding:0 16px;border-radius:16px;color:var(--tx2)}#pair svg{width:80px;height:25.600px;color:#fff}#pair .on{background:var(--s3);color:var(--tx)}
 #cards{position:relative;width:max-content;padding-right:32px}
 .lv{display:grid;grid-template-columns:repeat(5,var(--w));gap:0 var(--gap);margin-bottom:104px}.lv:last-of-type{margin:0}
 .lv h2{grid-column:1/-1;justify-self:start;position:sticky;left:0;font-size:24px;line-height:1.2;margin:0 0 14px;font-weight:600;max-width:calc(100vw - 40px)}.lv h2 span{display:block;font-weight:400;font-size:15px;line-height:1.45;color:var(--tx2)}
@@ -292,6 +293,7 @@ input::-webkit-search-cancel-button{display:none}
 <section id="board">
   <h1>Houston mock</h1>
   <p>Every screen here is live. Arrows show what a tap opens. Tap in a screen to scroll it, and tap outside it to move the board.</p>
+  <div id="pair" role="group" aria-label="Eyes on the New button"><span>Eyes on New</span></div>
   <div id="cards"></div>
 </section>
 <template id="tpl"><div i="phone">
@@ -349,6 +351,27 @@ input::-webkit-search-cancel-button{display:none}
 <script>
 {
 /* One phone. root is its element, and $ finds the parts of this phone only. */
+/* The eyes. One solid shape is both the lids and the white. The upper lid slides down until the shape is a thick line along the lower lid. The iris is cut off by the lids, looks down when they close and rises with them.
+   Two pairs to choose from, traced from generated pictures. Each edge is a curve from the corner at the nose to the outer corner, open and closed. at: the height of the iris, open and closed. */
+const EYES={
+ 2:{top:[[.6,9.9,2.8,2,18,-2.4,20.6,7.7],[.6,10.6,5,12.7,16.3,12.2,20.6,9.4]],low:[[.6,9.9,-.1,13.5,18.7,18.5,20.6,7.7],[.6,10.6,4.5,14.6,16.5,14.2,20.6,9.4]],
+  itop:[[.9,9.2,4.4,5.3,16,3.2,20.2,7],[1,10.8,5,13.7,16.4,13.2,20,9.6]],ilow:[[.6,9.9,-.1,13.5,18.7,18.5,20.6,7.7],[1,10.8,5,13.7,16.4,13.2,20,9.6]],at:[8.3,12.6],
+  ball:'<circle r="5.150" fill="#393631"/><circle r="3.200" fill="#141312"/><circle cx="2.100" cy="-1.800" r=".95" fill="#fff"/>',shade:'band'},
+ 8:{top:[[.6,10.4,5.2,2,12.5,2.8,20.6,3.8],[.6,10.8,8,11.7,15.5,10.9,20.6,8.2]],low:[[.6,10.4,9,12.8,16.6,13.4,20.6,3.8],[.6,10.8,8,13.4,15.5,12.8,20.6,8.2]],
+  itop:[[2,10,6.2,3.3,12.3,4,19.1,4.5],[2.200,11,8,12.6,15.5,11.9,19,9]],ilow:[[2,10,9.2,12.7,16.300,13.200,19.1,4.5],[2.200,11,8,12.6,15.5,11.9,19,9]],at:[6.9,11.6],
+  ball:'<ellipse rx="3.400" ry="4.400" fill="url(#G)"/><ellipse rx="1.480" ry="2.200" fill="#0c0c0b"/><circle cx="-1.250" cy="-1.050" r="1.050" fill="#fff"/>',shade:'line'}};
+let pair=8;
+function eyes(b,rest,own){const e=b.querySelector('svg'),id='eye'+Math.random().toString(36).slice(2),all=q=>e.querySelectorAll(q);let E,lid=rest,ball=rest,run=0;
+ const edge=(n,back)=>{const p=E[n][0].map((v,i)=>E[n][1][i]+(v-E[n][1][i])*lid),q=[];for(let i=0;i<8;i+=2)q.push(p[i].toFixed(2)+' '+p[i+1].toFixed(2));if(back)q.reverse();return (back?'L':'M')+q[0]+'C'+q.slice(1).join(' ')};
+ const draw=()=>{const set=(q,k,v)=>all(q).forEach(x=>x.setAttribute(k,v));set('.white','d',edge('top')+edge('low',1)+'Z');set('clipPath path','d',edge('itop')+edge('ilow',1)+'Z');set('.shade','d',E.shade==='band'?edge('top')+edge('itop',1)+'Z':edge('itop'));set('.ball','transform',`translate(10.500 ${(E.at[1]+(E.at[0]-E.at[1])*ball).toFixed(2)})`)};
+ /* the second eye is a mirror image, but the light falls on both from the same side */
+ const build=()=>{E=EYES[own||pair];const band=E.shade==='band',sh=`<path class="shade" ${band?'fill="#000" opacity=".16"':'fill="none" stroke="#000" stroke-width="2" opacity=".1"'}/>`;
+  e.innerHTML=`<linearGradient id="${id}g" x1="0" y1="0" x2="0" y2="1"><stop offset=".2" stop-color="#191918"/><stop offset="1" stop-color="#7d7a72"/></linearGradient>`+['translate(28.200 0)','matrix(-1 0 0 1 21.800 0)'].map((t,k)=>`<g transform="${t}" stroke="none"><clipPath id="${id+k}"><path/></clipPath><path class="white" fill="currentColor"/>${band?sh:''}<g clip-path="url(#${id+k})"><g class="ball"><g${k?' transform="scale(-1 1)"':''}>${E.ball.replace('#G','#'+id+'g')}</g></g>${band?'':sh}</g></g>`).join('');draw()};
+ /* steps: where the lid goes and in how many ms. The ball trails the lid a little. */
+ const play=(...steps)=>{const me=++run;let from=lid,t0=performance.now(),k=0;const step=t=>{if(me!==run)return;const [goal,ms]=steps[k],p=Math.min(1,Math.max(0,(t-t0)/ms));lid=from+(goal-from)*(goal>from?1-(1-p)**3:p*p*(3-2*p));ball+=(lid-ball)*.28;
+   if(p===1&&k<steps.length-1){k++;from=lid;t0=t}else if(p===1&&Math.abs(ball-lid)<.004){ball=lid;return draw()}draw();requestAnimationFrame(step)};requestAnimationFrame(step)};
+ build();if(!own)addEventListener('pair',build);if(rest<1){b.addEventListener('pointerenter',()=>play([1,340]));b.addEventListener('pointerleave',()=>play([rest,420]));b.addEventListener('focus',()=>b.matches(':focus-visible')&&play([1,340]));b.addEventListener('blur',()=>play([rest,420]))}
+ else b.addEventListener('pointerdown',()=>play([0,90],[1,260]))}
 function mount(root){
 const $=i=>i==='phone'?root:root.querySelector(`[i=${i}]`),desk=root.classList.contains('desk');
 const P={
@@ -780,20 +803,6 @@ function drawMachines(){drawMenu();menu(false);
 const bar2=scroller($('sb2'),()=>$(tab),['sessions','machines']);
 function drawHead(){$('hh').hidden=tab!=='sessions';if(!desk)$('srail').hidden=tab==='sessions';$('hh').classList.toggle('look',looking);
  $('hh').innerHTML=looking?`<input i="q" type="search" placeholder="Search sessions" aria-label="Search sessions" value="${find}"><button class="rd" i="qx" aria-label="Close the search">${ic('x')}</button>`:`<button class="rd" i="qo" aria-label="Search sessions">${ic('find')}</button><button class="rd" i="inf" aria-label="Show relationships" aria-pressed="${info}">${ic('info')}</button><button class="rd" i="here" aria-label="Find the open chat">${ic('here')}</button>`;if(looking)$('q').focus()}
-/* The eyes. One solid shape is both the lids and the white. The upper lid slides down until the shape is a thick line along the lower lid. The iris is cut off by the lids, looks down when they close and rises with them.
-   Each edge is a curve from the corner at the nose to the outer corner, open and closed. */
-const LID={top:[[.6,10.4,3.6,3.4,13.4,.2,20.6,6.6],[.6,11.2,6,12.4,17,10.8,20.6,9]],low:[[.6,10.4,6,16,18.2,14.6,20.6,6.6],[.6,11.2,6,15,17.5,13.4,20.6,9]],
- itop:[[2.4,10.2,4.8,5.2,13,2.5,18.9,7.1],[2.4,11.3,6,13.7,17.3,12.1,18.9,9.4]],ilow:[[2.4,10.2,6.2,14.6,17,13.3,18.9,7.1],[2.4,11.3,6,13.7,17.3,12.1,18.9,9.4]]};
-function eyes(b,rest){const e=b.querySelector('svg'),id='eye'+Math.random().toString(36).slice(2);
- e.innerHTML=`<linearGradient id="${id}g" x1="0" y1="0" x2="0" y2="1"><stop offset=".2" stop-color="#191918"/><stop offset="1" stop-color="#7d7a72"/></linearGradient>`+['translate(28.200 0)','matrix(-1 0 0 1 21.800 0)'].map((t,k)=>`<g transform="${t}" stroke="none"><clipPath id="${id+k}"><path/></clipPath><path class="white" fill="currentColor"/><g clip-path="url(#${id+k})"><g class="ball"><ellipse rx="4.200" ry="5.300" fill="url(#${id}g)"/><ellipse rx="1.900" ry="2.600" cy="-.2" fill="#0c0c0b"/><g fill="#fff"><circle cx="${k?1.5:-1.5}" cy="-1.500" r="1.250"/><circle cx="${k?-1.6:1.6}" cy="2" r=".55" opacity=".8"/></g></g><path class="shade" fill="none" stroke="#000" stroke-width="2" opacity=".1"/></g></g>`).join('');
- const all=q=>e.querySelectorAll(q),holes=all('clipPath path'),balls=all('.ball'),whites=all('.white'),shades=all('.shade');let lid=rest,ball=rest,run=0;
- const edge=(n,back)=>{const p=LID[n][0].map((v,i)=>LID[n][1][i]+(v-LID[n][1][i])*lid),q=[];for(let i=0;i<8;i+=2)q.push(p[i].toFixed(2)+' '+p[i+1].toFixed(2));if(back)q.reverse();return (back?'L':'M')+q[0]+'C'+q.slice(1).join(' ')};
- const draw=()=>{for(const k of[0,1]){whites[k].setAttribute('d',edge('top')+edge('low',1)+'Z');holes[k].setAttribute('d',edge('itop')+edge('ilow',1)+'Z');shades[k].setAttribute('d',edge('itop'));balls[k].setAttribute('transform',`translate(10.600 ${(12-4.7*ball).toFixed(2)})`)}};
- /* steps: where the lid goes and in how many ms. The ball trails the lid a little. */
- const play=(...steps)=>{const me=++run;let from=lid,t0=performance.now(),k=0;const step=t=>{if(me!==run)return;const [goal,ms]=steps[k],p=Math.min(1,Math.max(0,(t-t0)/ms));lid=from+(goal-from)*(goal>from?1-(1-p)**3:p*p*(3-2*p));ball+=(lid-ball)*.28;
-   if(p===1&&k<steps.length-1){k++;from=lid;t0=t}else if(p===1&&Math.abs(ball-lid)<.004){ball=lid;return draw()}draw();requestAnimationFrame(step)};requestAnimationFrame(step)};
- draw();if(rest<1){b.addEventListener('pointerenter',()=>play([1,340]));b.addEventListener('pointerleave',()=>play([rest,420]));b.addEventListener('focus',()=>b.matches(':focus-visible')&&play([1,340]));b.addEventListener('blur',()=>play([rest,420]))}
- else b.addEventListener('pointerdown',()=>play([0,90],[1,260]))}
 nav('hrail',[['sessions','tree','Sessions',''],['new','eyes','New','','i="new"'],['machines','net','Systems','']]);eyes($('new'),desk&&matchMedia('(hover:hover)').matches?0:1);
 /* on a wide screen the button for Systems opens a menu, and carries the name of the open view */
 function menu(on){if(!desk)return;const b=$('hrail').querySelector('[data-v=machines]');$('srail').hidden=!on;b.ariaExpanded=String(on);b.childNodes[1].textContent=tab==='machines'?VW.find(v=>v[0]===sview)[1]:'Systems'}
@@ -910,8 +919,11 @@ function start(id,was){const pic=fig(id).querySelector('.pic'),v=VIEWS.find(v=>v
 let full='';
 function solo(id){if(full)fig(full).classList.remove('solo');full=id;document.body.classList.toggle('solo',!!id);if(id){fig(id).classList.add('solo');pick(fig(id))}dispatchEvent(new Event('resize'));save()}
 const pick=f=>{for(const o of document.querySelectorAll('.vw.on'))if(o!==f)o.classList.remove('on');f?.classList.add('on')};
-let sv;const keep=()=>{const inst={};for(const id in phones)if(touched[id])inst[id]=phones[id].snap();try{localStorage.setItem(KEY,JSON.stringify({x:by('board').scrollLeft,y:by('board').scrollTop,full,inst}))}catch{}},save=()=>{clearTimeout(sv);sv=setTimeout(keep,250)};
+let sv;const keep=()=>{const inst={};for(const id in phones)if(touched[id])inst[id]=phones[id].snap();try{localStorage.setItem(KEY,JSON.stringify({pair,x:by('board').scrollLeft,y:by('board').scrollTop,full,inst}))}catch{}},save=()=>{clearTimeout(sv);sv=setTimeout(keep,250)};
 by('cards').innerHTML=LEVELS.map(([h,say,vs,wide])=>`<div class="lv${wide?' wide':''}"><h2>${h}<span>${say}</span></h2>${vs.map(([id,name,col,f,more])=>`<figure class="vw" id="view-${id}" style="grid-column:${col}"><figcaption><b>${name}</b>${f?`<button class="big" data-big="${id}">Full screen</button><button class="reset" data-reset="${id}" hidden>Reset</button>`:''}</figcaption><div class="pic">${f?'':'<div class="none">Not designed yet</div>'}</div>${more?`<p class="more">${more}</p>`:''}</figure>`).join('')}</div>`).join('')+'<svg id="flow"></svg>';
+const choose=n=>{pair=n;for(const b of by('pair').querySelectorAll('button')){b.classList.toggle('on',+b.dataset.n===n);b.ariaPressed=+b.dataset.n===n}dispatchEvent(new Event('pair'))};
+for(const n of[2,8]){const b=document.createElement('button');b.dataset.n=n;b.innerHTML=n+'<svg viewBox="0 0 50 16" aria-hidden="true"></svg>';by('pair').append(b);eyes(b,1,n);b.onclick=()=>{choose(n);save()}}
+choose(kept.pair===2?2:8);
 for(const [id,,,f] of VIEWS)if(f)start(id,kept.inst?.[id]);
 drawFlow();if(kept.full&&phones[kept.full])solo(kept.full);by('board').scrollTo(kept.x||0,kept.y||0);
 const asked=fig(location.hash.slice(1));if(asked)asked.scrollIntoView();
