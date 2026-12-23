@@ -105,8 +105,8 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 .rail .cut{color:#ff8b8b}.rail .cut.on i{background:var(--dng);color:#fff}
 .sb{position:absolute;right:0;width:10px;top:calc(var(--h,140px) + 8px);bottom:calc(var(--nav) + 12px);touch-action:none;z-index:1}.sb i{position:absolute;right:3px;width:3px;border-radius:2px;background:var(--tx3);opacity:.5;transition:opacity .2s,width .2s}.sb.drag i{opacity:1;width:5px}
 .rail .on{color:var(--tx);font-weight:600}.rail .on i{background:var(--s3)}
-.big{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin:2px 0 8px}.big b{font-size:20px;font-weight:600}.big span{color:var(--tx2);font-size:14px}
-.g2{height:8px;border-radius:4px}
+.mt{display:flex;justify-content:space-between;gap:10px;width:100%;font-size:14px;line-height:20px;padding:0 0 6px}.g+.mt{padding-top:12px}.mt b{font-weight:600}.mt span{color:var(--tx2)}.mt .hot{color:#ff9d9d}
+.g2{height:6px;border-radius:3px}
 .fly{position:absolute;z-index:6;transform-origin:0 0}
 .note{color:var(--tx2);font-size:14px;margin:8px 0 0}
 .ev{padding:10px 0 14px}
@@ -375,11 +375,12 @@ function events(){
 $('exhibits').onclick=e=>{if(!settle(e)&&e.target.closest('.ex'))toast('Opening an exhibit is designed in its own session')};
 msgs.onclick=e=>{const q=e.target.closest('[data-q]');if(!q)return;show('exhibits');const x=$('exhibits').querySelector(`[data-e="${q.dataset.q}"]`);
  $('exhibits').scrollTop+=x.getBoundingClientRect().top-$('exhibits').getBoundingClientRect().top-12;x.classList.add('here');setTimeout(()=>x.classList.remove('here'),1600)};
+let why2=false;
 function drawStatus(){const [,u,e,say,why]=quota[qk],hot=e>105;
  $('status').innerHTML=`
-<h3>Context</h3><div class="big"><b>38% full</b><span>76k of 200k tokens</span></div><div class="g g2"><i class="c" style="width:38%"></i></div>
-<h3>Weekly quota, Claude</h3><div class="big"><b>${say}</b><span>${u}% used</span></div><div class="g g2"><i class="q" style="width:${u}%"></i><i class="t${hot?' hot':''}" style="width:${Math.min(100,e)-u}%"></i></div>
-<p class="note">${why[0].toUpperCase()+why.slice(1)}. ${hot?'At this pace it runs out before':`At this pace you reach ${e}% by`} the reset, Thursday 3 pm.</p>
+<div class="mt"><b>Context</b><span>38%, 76k of 200k</span></div><div class="g g2"><i class="c" style="width:38%"></i></div>
+<button class="mt" id="why" aria-expanded="${why2}"><b>Weekly quota</b><span class="${hot?'hot':''}">${u}%, ${say[0].toLowerCase()+say.slice(1)}</span></button><div class="g g2"><i class="q" style="width:${u}%"></i><i class="t${hot?' hot':''}" style="width:${Math.min(100,e)-u}%"></i></div>
+${why2?`<p class="note">${why[0].toUpperCase()+why.slice(1)}. ${hot?'At this pace it runs out before':`At this pace you reach ${e}% by`} the reset, Thursday 3 pm.</p>`:''}
 <h3>Now</h3><div class="ln">Drawing the bed layout<span>2m</span></div>
 <h3 class="sp2">To do<span>${todo.filter(t=>t[0]==='ok').length} of ${todo.length} done</span></h3>${todo.map(([c,t])=>`<div class="td ${c}"><i>${c==='ok'?ic('tick'):''}</i>${t}</div>`).join('')}
 ${Object.entries(run).map(([k,l])=>`<h3 class="sp2">${k}<span>${l.length} running</span></h3>${l.map(([n,t],i)=>`<button class="ln" data-w="${k}" data-i="${i}">${n}<span>${t}</span>${ic('chev')}</button>`).join('')}`).join('')}
@@ -391,7 +392,7 @@ function sub(k,i){const [n,t,body,now]=run[k][i],[,m,c,d]=harness[hk];$('stitle'
  $('sub').inert=false;$('sub').classList.add('on');$('smsgs').scrollTop=1e5}
 const unsub=()=>{$('sub').classList.remove('on');$('sub').inert=true};
 $('sback').innerHTML=ic('back');$('sback').onclick=unsub;
-$('status').onclick=e=>{const w=e.target.closest('[data-w]');if(w)sub(w.dataset.w,w.dataset.i);if(e.target.closest('#fork'))toast('The new session page opens with this session as its parent');if(e.target.closest('#term'))toast('The terminal opens in ~/garden/planner')};
+$('status').onclick=e=>{const w=e.target.closest('[data-w]');if(w)sub(w.dataset.w,w.dataset.i);if(e.target.closest('#why')){why2=!why2;drawStatus();bar()}if(e.target.closest('#fork'))toast('The new session page opens with this session as its parent');if(e.target.closest('#term'))toast('The terminal opens in ~/garden/planner')};
 const views=['status','exhibits'];let view='',kept='status';
 function show(v){
  const top=$('top'),was=view;view=v;sure(false);
