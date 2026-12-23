@@ -152,10 +152,10 @@ button.ln{width:100%;text-align:left;min-height:44px}button.ln svg{width:16px;he
 /* Home has no top bar. The buttons float over the wheel, below the time line. The search opens into a field. */
 :is([i=hh],#_){position:absolute;z-index:2;top:40px;right:0;padding:8px 10px;display:flex;flex-direction:column;gap:8px;align-items:center}:is([i=hh],#_).look{flex-direction:row;top:0;left:0;height:62px;background:var(--bg)}:is([i=hh],#_) .rd{background:var(--s2)}:is([i=hh],#_) .rd[aria-pressed=true]{background:var(--ac);color:#fff}
 :is([i=hh],#_) input{flex:1;min-width:0;height:46px;border:0;border-radius:23px;background:var(--s3);color:inherit;font:inherit;font-size:16px;padding:0 18px;outline:0}
-:is([i=home],#_)>.in{flex:1;min-height:0}:is([i=machines],#_).in{padding-bottom:44px}
+:is([i=home],#_)>.in{flex:1;min-height:0}
 input::-webkit-search-cancel-button{display:none}
-/* New is an action, not a view, so it is a round button that rises out of the bar */
-:is([i=new],#_){font-size:0}:is([i=new],#_) i{position:absolute;left:50%;bottom:-1px;margin-left:-39px;width:78px;height:78px;border-radius:50%;background:var(--s4);color:#fff;transition:background .15s}:is([i=new],#_):is(:hover,:active) i{background:#5a5a55}:is([i=new],#_) svg{width:56px;height:15px}
+/* New is an action, not a view: only a big pair of eyes, with no shape around it */
+:is([i=new],#_){font-size:0}:is([i=new],#_) i{width:80px;height:55px;color:var(--tx);transition:color .15s,transform .15s}:is([i=new],#_):hover i{color:#fff}:is([i=new],#_):active i{transform:scale(.94)}:is([i=new],#_) svg{width:80px;height:20.8px;stroke-width:1.7}
 :is([i=sessions],#_){position:relative;padding:0;overflow:hidden;display:flex;flex-direction:column}
 :is([i=spin],#_){flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none}:is([i=spin],#_)::-webkit-scrollbar{display:none}
 :is([i=stage],#_){position:sticky;top:0;overflow:hidden}:is([i=stage],#_)>svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;stroke:none}
@@ -165,7 +165,7 @@ input::-webkit-search-cancel-button{display:none}
 .pj{color:#fff;height:24px;line-height:24px;font-size:13px;font-weight:600;padding-left:8px}
 .ss{height:36px;padding:0 10px 0 8px;text-align:left;border-radius:12px}.ss.me2{background:var(--s3)}
 .ss b{display:flex;gap:7px;align-items:center;font-weight:400;line-height:1.3}.ss b span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-:is([i=conn],#_){position:absolute;left:8px;right:8px;bottom:32px;z-index:2;background:var(--s3);border-radius:20px;overflow:hidden;box-shadow:0 8px 40px 8px #000b}
+:is([i=conn],#_){position:absolute;left:8px;right:8px;bottom:8px;z-index:2;background:var(--s3);border-radius:20px;overflow:hidden;box-shadow:0 8px 40px 8px #000b}
 :is([i=pages],#_){display:flex;height:178px;overflow-x:auto;scroll-snap-type:x mandatory;overscroll-behavior:contain;scrollbar-width:none}:is([i=pages],#_)::-webkit-scrollbar{display:none}
 .pg{flex:0 0 100%;overflow-y:auto;scroll-snap-align:start;scroll-snap-stop:always;padding:12px 16px;font-size:14px;line-height:1.35;scrollbar-width:none}
 .pg h4{margin:0 0 2px;font-size:15px;font-weight:600}.ct{padding:6px 0}.ct small{display:block;color:var(--tx2);font-size:12px}.ct b{display:block;font-weight:500;margin:1px 0}.ct p{margin:1px 0 2px;color:var(--tx2)}
@@ -217,12 +217,12 @@ input::-webkit-search-cancel-button{display:none}
 .desk :is([i=home],#_){inset:0 auto 0 0;width:var(--wl);padding-top:var(--bar)}.desk :is([i=home],[i=drop],#_){--h:var(--bar)}
 /* one navigation bar runs across the top of all three columns. The open view's name is a tab that stands on its page. */
 .desk .rail{inset:0 0 auto;height:var(--bar);padding:0 14px;align-items:flex-end;gap:4px}
-.desk .rail button{flex-direction:row;gap:8px;height:38px;font-size:14px}.desk .rail i{width:24px}.desk .rail .cut i{width:32px;height:32px;border-radius:50%;margin:0 -4px}.desk .rail .bdg{right:-7px}
+.desk .rail button{flex:1 1 0;flex-direction:row;justify-content:flex-start;padding:0 14px;gap:8px;height:38px;font-size:14px}.desk .rail i{width:24px}.desk .rail .cut i{width:32px;height:32px;border-radius:50%;margin:0 -4px}.desk .rail .bdg{right:-7px}
 .desk .rail .on:not(.cut){border-radius:14px 14px 0 0}.desk .rail .on:not(.cut)::before,.desk .rail .on:not(.cut)::after{top:auto;bottom:0;background:radial-gradient(circle at 0 0,transparent 11.5px,var(--bg) 12px)}
-.desk :is([i=new],#_){order:-1;flex:none;width:68px;height:68px;align-self:flex-start;margin:5px 10px 0 -4px}.desk :is([i=new],#_) i{inset:0;margin:0;width:68px;height:68px}.desk :is([i=new],#_) svg{width:48px;height:13px}
+.desk :is([i=new],#_){order:-1;flex:none;width:84px;height:var(--bar);margin-right:6px}.desk :is([i=new],#_) i{width:72px;height:var(--bar)}.desk :is([i=new],#_) svg{width:72px;height:18.7px}
 /* the views of Systems are a menu under its name */
 .desk .tabs{z-index:8;inset:calc(var(--bar) + 6px) 12px auto auto;width:190px;height:auto;padding:6px;flex-direction:column;background:var(--s4);border-radius:16px;box-shadow:0 8px 30px #000a}.desk .tabs button{flex:none;height:40px;padding:0 14px;text-align:left;border-radius:11px;font-size:15px}.desk .tabs .on{background:var(--s3)}.desk .tabs .on::before,.desk .tabs .on::after{display:none}.desk .tabs button:hover{background:var(--s3)}
-.desk :is([i=machines],#_).in{padding-top:36px}.desk .rail [data-v=machines]>svg{width:15px;height:15px;transition:transform .2s}.desk .rail [aria-expanded=true]>svg{transform:rotate(180deg)}.desk :is([i=hh],#_){top:calc(var(--bar) + 40px)}.desk :is([i=hh],#_).look{top:var(--bar)}.desk :is([i=conn],#_){bottom:8px}
+.desk :is([i=machines],#_).in{padding-top:36px}.desk .rail:not([i=hrail]) button{padding:0 10px}.desk .rail [data-v=machines]>svg{margin-left:auto;width:15px;height:15px;transition:transform .2s}.desk .rail [aria-expanded=true]>svg{transform:rotate(180deg)}.desk :is([i=hh],#_){top:calc(var(--bar) + 40px)}.desk :is([i=hh],#_).look{top:var(--bar)}.desk :is([i=conn],#_){bottom:8px}
 .desk :is([i=sure],#_){inset:calc(var(--bar) + 10px) 10px auto;--at:calc((100% - 8px)/6 + 4px)}.desk :is([i=sure],#_)::after{top:auto;bottom:calc(100% - 1px);transform:scaleY(-1)}
 .desk.fresh .rail:not([i=hrail]) button{visibility:hidden}
 .desk :is([i=drop],#_){inset:0 0 0 auto;width:var(--wr)}.desk :is([i=sub],[i=picks],#_){inset:var(--bar) 0 0 auto;width:var(--wr)}
@@ -230,9 +230,12 @@ input::-webkit-search-cancel-button{display:none}
 .desk :is([i=back],[i=more],[i=gauge],[i=try],[i=kb],#_){display:none!important}
 .desk :is([i=top],#_){left:var(--wl);right:var(--wr);padding:10px max(18px,calc((100% - var(--wl) - var(--wr) - 736px)/2)) 0;height:var(--bar);background:var(--s2)}.desk .r1{height:100%}.desk :is([i=who],#_){min-height:0}
 /* the model has a strip of its own under the title */
-.desk :is([i=who],#_) small{position:absolute;inset:var(--bar) 0 auto;height:var(--strip);margin:0;padding:0 max(24px,calc((100% - 720px)/2));-webkit-backdrop-filter:blur(5px);backdrop-filter:blur(5px);background:color-mix(in srgb,var(--bg) 40%,transparent)}
+.desk :is([i=who],#_) small{position:absolute;inset:var(--bar) 0 auto;height:var(--strip);margin:0;padding:0 max(24px,calc((100% - 720px)/2))}
+/* the chat blurs little by little as it goes under the strip: three panes, each stronger and shorter than the one below it, as in Metasmith's plan view */
+.mist u{position:absolute;inset:var(--bar) 0 auto;pointer-events:none;height:var(--e);-webkit-backdrop-filter:blur(var(--b));backdrop-filter:blur(var(--b));background:color-mix(in srgb,var(--bg) 26%,transparent);-webkit-mask-image:linear-gradient(#000 var(--k),transparent);mask-image:linear-gradient(#000 var(--k),transparent)}
+.mist u:nth-child(1){--b:1.5px;--e:58px;--k:45%}.mist u:nth-child(2){--b:2.5px;--e:46px;--k:45%}.mist u:nth-child(3){--b:4px;--e:36px;--k:50%}.fresh .mist{display:none}
 .desk :is([i=who],#_){cursor:default}
-.desk :is([i=msgs],#_){padding:calc(var(--bar) + var(--strip) + 16px) max(24px,calc((100% - 720px)/2)) 18px}
+.desk :is([i=msgs],#_){padding:calc(var(--bar) + var(--strip) + 30px) max(24px,calc((100% - 720px)/2)) 18px}
 .desk :is([i=foot],#_),.desk.typing :is([i=foot],#_){width:min(752px,calc(100% - 32px));margin:0 auto 16px;border-radius:26px;padding:4px 6px}
 .desk :is([i=toast],#_){left:calc(50% + (var(--wl) - var(--wr))/2);max-width:420px}
 /* a new session has no Status yet, so its choices have the right column */
@@ -802,9 +805,9 @@ onquota=()=>{drawStatus();events();$('model').lastChild.textContent=run.Agents.l
 /* on a wide screen Enter sends, and the edges of the side columns drag */
 let cols=[420,380];
 const columns=()=>{['--wl','--wr'].forEach((n,i)=>root.style.setProperty(n,cols[i]+'px'));[...root.querySelectorAll('.hd')].forEach((h,i)=>h.style[i?'right':'left']=cols[i]-6+'px')};
-if(desk){text.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('send').click()}});
+if(desk){$('top').insertAdjacentHTML('afterbegin','<div class="mist" aria-hidden="true"><u></u><u></u><u></u></div>');text.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('send').click()}});
  for(const i of[0,1]){const h=document.createElement('div');h.className='hd';root.append(h);h.onpointerdown=e=>{h.setPointerCapture(e.pointerId);h.classList.add('drag')};h.onpointerup=h.onpointercancel=()=>h.classList.remove('drag');
-  h.onpointermove=e=>{if(!h.classList.contains('drag'))return;const n=near(),b=root.getBoundingClientRect();cols[i]=Math.round(Math.max(320,Math.min(b.width-cols[1-i]-420,i?b.right-e.clientX:e.clientX-b.left)));columns();if(n)bottom();if(tab==='sessions')drawTree();bar();bar2()}}
+  h.onpointermove=e=>{if(!h.classList.contains('drag'))return;const n=near(),b=root.getBoundingClientRect();cols[i]=Math.round(Math.max(i?320:380,Math.min(b.width-cols[1-i]-420,i?b.right-e.clientX:e.clientX-b.left)));columns();if(n)bottom();if(tab==='sessions')drawTree();bar();bar2()}}
  /* the chat's scroll bar, in view whenever there is more to scroll to */
  for(const n of['msgs','smsgs']){const m=$(n),s=document.createElement('div');s.className='sb';s.innerHTML='<i></i>';m.after(s);const b=scroller(s,()=>m,[n]),place=()=>{s.style.cssText=`top:${m.offsetTop+(n==='msgs'?80:4)}px;height:${m.clientHeight-(n==='msgs'?84:8)}px;bottom:auto;right:${n==='msgs'?'var(--wr)':0}`;b()};
   new ResizeObserver(place).observe(m);new MutationObserver(b).observe(m,{childList:true,subtree:true});place()}
@@ -856,7 +859,7 @@ let sv;const keep=()=>{const inst={};for(const id in phones)if(touched[id])inst[
 by('cards').innerHTML=LEVELS.map(([h,say,vs,wide])=>`<div class="lv${wide?' wide':''}"><h2>${h}<span>${say}</span></h2>${vs.map(([id,name,col,f,more])=>`<figure class="vw" id="view-${id}" style="grid-column:${col}"><figcaption><b>${name}</b>${f?`<button class="big" data-big="${id}">Full screen</button><button class="reset" data-reset="${id}" hidden>Reset</button>`:''}</figcaption><div class="pic">${f?'':'<div class="none">Not designed yet</div>'}</div>${more?`<p class="more">${more}</p>`:''}</figure>`).join('')}</div>${wide?'<div class="eyo" id="eyo"></div>':''}`).join('')+'<svg id="flow"></svg>';
 for(const [id,,,f] of VIEWS)if(f)start(id,kept.inst?.[id]);
 /* the looks of the New button that wait for a choice */
-by('eyo').innerHTML=[['1. As it is','A grey disc with eyes in the middle reads as a head.','background:#4a4a46',''],['2. Dark','No face to see, only eyes in the dark.','',''],['3. Close-up','Too near to see a face. The edge cuts the eyes off.','','width:70px;height:18.2px;stroke-width:1.7'],['4. Low','They look over the edge from below.','','top:72%;stroke-width:1.7']].map(([n,t,d,e])=>{const u=`<u style="${d}"><svg viewBox="0 0 50 13" style="${e}">${document.querySelector('[i=new] svg').innerHTML}</svg></u>`;return `<figure><div>${u+u}</div><b>${n}</b>${t}</figure>`}).join('');
+by('eyo').innerHTML=[['1. Grey','A grey disc with eyes in the middle reads as a head.','background:#4a4a46',''],['2. Dark','No face to see, only eyes in the dark.','',''],['3. Close-up','Too near to see a face. The edge cuts the eyes off.','','width:70px;height:18.2px;stroke-width:1.7'],['4. Low','They look over the edge from below.','','top:72%;stroke-width:1.7']].map(([n,t,d,e])=>{const u=`<u style="${d}"><svg viewBox="0 0 50 13" style="${e}">${document.querySelector('[i=new] svg').innerHTML}</svg></u>`;return `<figure><div>${u+u}</div><b>${n}</b>${t}</figure>`}).join('');
 drawFlow();if(kept.full&&phones[kept.full])solo(kept.full);by('board').scrollTo(kept.x||0,kept.y||0);
 const asked=fig(location.hash.slice(1));if(asked)asked.scrollIntoView();
 addEventListener('click',e=>{const d=e.target.dataset??{};if(d.big)return solo(d.big);if(d.reset)return start(d.reset),save();if(e.target.id==='views')return solo('');if(!full)pick(e.target.closest?.('.pic')?.parentNode)},true);
