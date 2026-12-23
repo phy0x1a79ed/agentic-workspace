@@ -609,7 +609,7 @@ function drawMachines(){
 const bar2=scroller($('sb2'),()=>$(tab),['sessions','machines']);
 function drawHead(){$('hh').hidden=tab!=='sessions';$('hh').classList.toggle('look',looking);
  $('hh').innerHTML=looking?`<input i="q" type="search" placeholder="Search sessions" aria-label="Search sessions" value="${find}"><button class="rd" i="qx" aria-label="Close the search">${ic('x')}</button>`:`<button class="rd" i="qo" aria-label="Search sessions">${ic('find')}</button><button class="rd" i="inf" aria-label="Show relationships" aria-pressed="${info}">${ic('info')}</button>`;if(looking)$('q').focus()}
-nav('hrail',[['sessions','tree','Sessions',''],['new','plus','New','','i="new"'],['machines','gear','Control','']]);
+nav('hrail',[['sessions','tree','Sessions',''],['new','plus','New','','i="new"'],['machines','gear','Systems','']]);
 function overview(t){tab=t;looking=false;find='';for(const b of $('hrail').children){const on=b.dataset.v===t;if(b.getAttribute('i')==='new')continue;b.classList.toggle('on',on);$(b.dataset.v).hidden=!on}drawHead();t==='sessions'?drawTree():drawMachines()}
 function home(on){text.blur();$('home').classList.toggle('off',!on);if(on)overview(tab);else bottom()}
 $('hrail').onclick=e=>{const v=e.target.closest('button')?.dataset.v;if(v==='new')toast('The new session page comes next');else if(v)overview(v)};
@@ -637,7 +637,7 @@ return {
 /* the board */
 const by=i=>document.getElementById(i);
 /* id, name, column, how to open it, what else it leads to */
-const LEVELS=[['Home','The bottom bar switches between Sessions, New, Control and Usage.',[['sessions','Sessions',1,m=>{m.home(true);m.overview('sessions')}],['new','New session',2],['machines','Control',3,m=>{m.home(true);m.overview('machines')},'Machines, services and connections, with Settings at the end.'],['usage','Usage',4],['settings','Settings',5,0,'From Control.']]],
+const LEVELS=[['Home','The bottom bar switches between Sessions, New, Systems and Usage.',[['sessions','Sessions',1,m=>{m.home(true);m.overview('sessions')}],['new','New session',2],['machines','Systems',3,m=>{m.home(true);m.overview('machines')},'Machines, services and connections, with Settings at the end.'],['usage','Usage',4],['settings','Settings',5,0,'From Systems.']]],
  ['Chat','Back goes to Home.',[['chat','Chat',1,()=>{}],['share','Share panel',2,m=>m.panel(true)]]],
  ['Pull-down','The bottom bar switches between them. Back, or the arrow, goes to the chat.',[['status','Status',1,m=>m.show('status'),'Seed new session opens New session.'],['exhibits','Exhibits',2,m=>m.show('exhibits')],['retire','Retire',3,m=>{m.show('status');m.sure(true)},'Retire ends the session and goes to Home.']]],
  ['Agent chat','Read only. Back goes to Status.',[['agent','Agent chat',1,m=>{m.show('status');m.sub('Agents',0)},'A command opens its output the same way.']]]];

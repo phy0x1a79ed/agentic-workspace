@@ -4,13 +4,13 @@ Goal: redesign Houston's GUI, walked through screen by screen with Tony. Decisio
 
 ## Current
 
-control
+systems
 
 ## Waiting on the user
 
 - status-requests: Tony's requests for the Status page.
 - run time in Status: from the start of the session, or only the time the agent worked. The mock shows the time since the start.
-- control: the name, with Settings folded in.
+- systems: whether the list of what the page covers is right.
 - exhibits/design has not been told that questions, plans and approvals are exhibits. Tony has not answered whether this session may pass such decisions on.
 - events-files: waits for exhibits/design and dataviz/standard. Tony, 2026-12-22: "I think we can wait for the other sessions and move on to the home page".
 
@@ -37,7 +37,11 @@ control
     - harness-logo: "Can I get a logo for each harness to the left of the model name?" Mocked.
     - terminal: the global place for the terminal, and the button in Status.
   - status-requests: "Im going to also make some requests for the status page". Done in the mock: context and quota on one line each, no Now section, a run time (the time since the start). Tony, on the filter row: "live should just get more focus. full sessions are viewable but diminished", "lets just remove needs you". The row is gone. A live session shows its logo and name, and an ended one only its small dot and thin branch ("dont name non-active sessions"). A tap on that dot shows the name, a tap on the name opens the session, and a search lists the names. Time is one radial cut near the top with a tick each for month, week, day and now ("no hour"), from edge to edge, and the wheel is blurred above it (Tony's sketch, "as a slice with ticks where the text should go", then "blur rather than hide the backgound under this"). A project's name is white on a band in its colour ("to more obviously separate projects"), from "now" to the right edge ("so it doesnt interfere with tree"). No row has times or states: "this should be visual from the tree structure. exact numbers are available in session status". He raised pins and dropped them in the same comment. On the dots: "colour already indicates project. so we want to use small dots for done, filled dots for needed, and rings for live agents that are fine to leave alone".
-  - control: "remove this bar. settings added to bottom as another button -> or maybe we fold into machines. machines will need to be renamed. "Control"?" Mocked: Home has no top bar, the search sits beside the filters, and Machines is Control, with Settings as its last row. Waits for Tony's yes on the name and the fold.
+  - systems (was control): "remove this bar. settings added to bottom as another button -> or maybe we fold into machines. machines will need to be renamed. "Control"?" Mocked: Home has no top bar, the search sits beside the filters, and Machines is Control, with Settings as its last row. Tony, 2026-12-23, on the button's name: "Systems". Settings is still its last row, and he has not said yes or no to that.
+    - Tony, 2026-12-23, on the page: "I need to be able to monitor full system health." "I dont think the current view is sucessful, beyond the system resources in the screenshot I sent you." The screenshot is the Trilium fleet status: per machine, graphs of CPU with memory and temperature, network and each disk.
+    - His questions: "if a machine just died, I need to some information to reason about what happened. did an agent just run a local process that broght the box down? what other boxes can I start agents on to rescue the failing box?" "what capabilities does each box have and how are they connected. how are key systems like those on alcor doing, etc." A dead machine "was just 1 example", so do not shape the page around it.
+    - Proposed, not answered: seven parts (machines, key systems, services, connections, agents, safety of work, compute jobs), each with its state, its history on one shared time axis, and what depends on it. Healthy parts stay as one quiet line.
+    - For the build: a node keeps five minutes of samples in memory, and alcor holds a copy only while someone watches (`core/plugins/telemetry/src/metrics.rs`), so a dead machine leaves no history. `core/plugins/cch/src/memwatch.rs` already names the biggest processes with their sessions, but only for a low-memory warning.
     - Tony, 2026-12-23, on the dots on the Sessions and Control buttons: "lets remove these dots until I have a case for them. the current cases will ahve these dots bascialyl permanently active". Removed from the mock.
   - usage-tab: "lets add usage tab to stack". A third overview on Home, with each harness's weekly quota and whether it will last the week.
   - new-session: the page behind New.
