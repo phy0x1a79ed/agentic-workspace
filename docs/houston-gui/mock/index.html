@@ -151,9 +151,9 @@ input::-webkit-search-cancel-button{display:none}
 :is([i=stage],#_) .t{fill:var(--tx3);font-size:11px;stroke:var(--bg);stroke-width:5px;paint-order:stroke}
 .pj,.ss{position:absolute;left:0;top:0;transform-origin:0 50%;will-change:transform}
 .pj{height:24px;line-height:24px;font-size:13px;font-weight:600;padding-left:8px}
-.ss{height:44px;padding:2px 8px;text-align:left;border-radius:12px}.ss.me2{background:var(--s3)}
+.ss{height:36px;padding:0 10px 0 8px;text-align:left;border-radius:12px}.ss.me2{background:var(--s3)}
 .ss b{display:flex;gap:7px;align-items:center;font-weight:400;line-height:1.3}.ss b span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ss .logo{width:13px;height:13px;flex:none}.ss small{display:block;color:var(--tx3);font-size:12px;line-height:1.35;padding-left:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ss.end{height:26px;padding:0 8px;display:flex;align-items:center;gap:8px;font-size:13px;color:var(--tx3)}.ss.end span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ss.end small{padding:0;font-size:11px;opacity:.75;flex:none}.ss small.w{color:var(--tx);font-weight:600}
+.ss .logo{width:13px;height:13px;flex:none}.ss.end{height:26px;padding:0 8px;display:flex;align-items:center;gap:8px;font-size:13px;color:var(--tx3)}.ss.end span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ss.end small{white-space:nowrap;font-size:11px;opacity:.75;flex:none}
 :is([i=map],#_){position:absolute;right:10px;bottom:10px;width:54px;height:54px;touch-action:none;cursor:pointer;border-radius:50%;z-index:1;transition:width .16s,height .16s,right .16s,bottom .16s}
 /* a press lifts the pie off the corner and enlarges it, so that a finger reaches every slice. GROWN in the script has the same sizes. */
 :is([i=map],#_).grown{width:200px;height:200px;right:30px;bottom:30px;background:var(--bg);box-shadow:0 0 0 8px var(--bg),0 8px 40px 8px #000b}:is([i=map],#_) svg{width:100%;height:100%;stroke:none}
@@ -485,8 +485,8 @@ function drawTree(){
  PJ.forEach((pj,p)=>{const got=SS.map((s,i)=>({s,i})).filter(w=>w.s[1]===p&&want(w.s));if(!got.length)return;
   /* children follow their parent */
   const out=[],add=w=>{out.push(w);got.filter(c=>c.s[3]===w.i).forEach(add)};got.filter(w=>!got.some(o=>o.i===w.s[3])).forEach(add);
-  const from=L;L+=10;rows.push({pj,y:L+12});L+=26;for(const w of out){w.h=w.s[6]==='end'?27:50;w.y=L+w.h/2;by[w.i]=w;w.up=by[w.s[3]];rows.push(w);L+=w.h}slices.push([pj[1],from,L])});
- $('sessions').innerHTML=`<div i="spin"><div i="stage"><svg i="web"></svg>${rows.map(({pj,s,i})=>pj?`<div class="pj" style="color:${pj[1]}">${pj[0]}</div>`:s[6]==='end'?`<button class="ss end" data-s="${i}"><span>${s[0].split('/')[1]}</span><small>${s[7].replace('ended ','')}</small></button>`:`<button class="ss ${i===0?'me2':''}" data-s="${i}"><b>${logo(s[2])}<span>${s[0].split('/')[1]}</span></b><small class="${s[6]==='ask'?'w':''}">${s[7]}</small></button>`).join('')||'<p class="note" style="padding:16px">No sessions match</p>'}<div i="map" role="slider" aria-label="Place on the wheel" aria-valuemin="0" aria-valuemax="100"></div></div><div i="turn"></div></div>`;
+  const from=L;L+=10;rows.push({pj,y:L+12});L+=26;for(const w of out){w.h=w.s[6]==='end'?27:42;w.y=L+w.h/2;by[w.i]=w;w.up=by[w.s[3]];rows.push(w);L+=w.h}slices.push([pj[1],from,L])});
+ $('sessions').innerHTML=`<div i="spin"><div i="stage"><svg i="web"></svg>${rows.map(({pj,s,i})=>pj?`<div class="pj" style="color:${pj[1]}">${pj[0]}</div>`:s[6]==='end'?`<button class="ss end" data-s="${i}"><span>${s[0].split('/')[1]}</span><small>${s[7].replace('ended ','')}</small></button>`:`<button class="ss ${i===0?'me2':''}" data-s="${i}"><b>${logo(s[2])}<span>${s[0].split('/')[1]}</span></b></button>`).join('')||'<p class="note" style="padding:16px">No sessions match</p>'}<div i="map" role="slider" aria-label="Place on the wheel" aria-valuemin="0" aria-valuemax="100"></div></div><div i="turn"></div></div>`;
  const H=$('spin').clientHeight,W=$('spin').clientWidth,R=H*1.7,x=W*.44;
  loops=L>H*1.25;wheel={H,W,R,c:[x-R,H/2],T:x-6};
  $('stage').style.height=H+'px';$('turn').style.height=(loops?L*TURNS:Math.max(0,L-H))+'px';$('map').hidden=!loops;
@@ -512,7 +512,7 @@ function turn(){
  $('web').innerHTML=g.map(v=>v[0]).join('')+links(w=>{const d=off(w.y),u=w.up?d-(w.y-w.up.y):undefined;return Math.min(d,u??d)>far||Math.max(d,u??d)<-far?null:[d/R,u===undefined?u:u/R]},rad,c)+g.map(v=>v[1]).join('');
  for(const w of rows){const d=off(w.y),a=d/R,on=Math.abs(d)<far;w.el.style.visibility=on?'':'hidden';if(!on)continue;
   const x=c[0]+(R+10)*Math.cos(a),y=c[1]+(R+10)*Math.sin(a),room=W-x-8-(loops&&y>H-84?58:0);
-  w.el.style.transform=`translate(${x}px,${y-(w.pj?12:w.h===27?13:22)}px) rotate(${a.toFixed(4)}rad)`;w.el.style.maxWidth=room+'px'}
+  w.el.style.transform=`translate(${x}px,${y-(w.pj?12:w.h===27?13:18)}px) rotate(${a.toFixed(4)}rad)`;w.el.style.maxWidth=room+'px'}
  if(!loops)return;
  const A=y=>y/L*2*Math.PI-Math.PI/2,h=(far-30)/L*2*Math.PI,m=A(mid),P=(r,a)=>`${56+r*Math.cos(a)} ${56+r*Math.sin(a)}`;
  $('map').ariaValueNow=Math.round(mid/L*100);
