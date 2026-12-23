@@ -517,6 +517,7 @@ Tony: "it looks like codex doesnt have "breaks" and a queued message can wait "f
 cases/send-and-read had already decided that Houston does not hold a message to the end of the turn. The Codex and DeepSeek plugins did, because they used each harness's end-of-turn queue.
 
 - Codex: the message waits in the server's queue, so Take back works. When a step ends, the plugin hands a copy to the running turn (`turn/steer`). The queued one goes only when the message shows in the conversation, because an interrupt drops what a turn was handed. This was tested against Codex 0.178.0.
+- The Codex plugin reads the server's queue when it attaches to a session, so a message that waited through a plugin restart still goes in.
 - DeepSeek: the message goes on the harness's own next-step list.
 - A step that runs one long command still holds the message until the command ends. Force now does not wait.
 
