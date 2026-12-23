@@ -57,6 +57,10 @@ impl MarketConfig {
     }
 }
 
+/// How long a restarted entry gives its providers to register before its rounds open. Each node
+/// restarts and is dialled on its own, and none says when the last one is in.
+const REGISTER_FOR: Duration = Duration::from_secs(30);
+
 /// Runs this node's service: its providers on the provider socket, and its entry, which reaches
 /// them in process and every other node's providers through `links`, and listens for callers.
 pub async fn serve(market: Market, hosted: Hosted, socket: PathBuf, links: Vec<String>) -> anyhow::Result<()> {
@@ -68,6 +72,11 @@ pub async fn serve(market: Market, hosted: Hosted, socket: PathBuf, links: Vec<S
     for cmd in links {
         tokio::spawn(keep_dialled(market.clone(), cmd));
     }
+    let m = market.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(REGISTER_FOR).await;
+        m.open();
+    });
     let listener = unix_listen(&socket)?;
     loop {
         let Link { tx, rx } = listener.accept().await?;

@@ -4,11 +4,12 @@
 //! provider and speed axis a factor on its run time, learned from batches that ran on several
 //! providers.
 
+use crate::store;
 use outsource_proto::scoring::{TIME, TIME_SPREAD, UTILIZATION};
 use outsource_proto::{Axis, ProviderId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// Keeps log₂ odds finite: a 0–1 value is read inside [ODDS_CLAMP, 1 - ODDS_CLAMP].
 const ODDS_CLAMP: f64 = 0.01;
@@ -94,15 +95,11 @@ fn mean(xs: impl Iterator<Item = f64>) -> f64 {
 
 impl Ledger {
     /// Loads `file` when it exists, and saves every later change there.
-    pub fn kept(file: PathBuf) -> std::io::Result<Ledger> {
-        let mut l: Ledger = match std::fs::read(&file) {
-            Ok(b) => serde_json::from_slice(&b)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ledger::default(),
-            Err(e) => return Err(e),
-        };
+    pub fn kept(file: PathBuf) -> Ledger {
+        let mut l: Ledger = store::read(&file);
         l.errors.retain(|k, _| !k.contains("/exec"));
         l.file = Some(file);
-        Ok(l)
+        l
     }
 
     /// How many times longer than its bid says `provider` runs a job bottlenecked by `axes`.
@@ -158,18 +155,8 @@ impl Ledger {
     }
 
     pub fn save(&self) {
-        let Some(file) = &self.file else { return };
-        if let Err(e) = write(file, &serde_json::to_vec_pretty(self).expect("ledger serializes")) {
-            tracing::error!("saving {}: {e}", file.display());
+        if let Some(file) = &self.file {
+            store::write(file, self);
         }
     }
-}
-
-fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(tmp, path)
 }
