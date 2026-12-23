@@ -29,12 +29,13 @@ Arguments: `session_id` (required, the R9 id), `limit` (default 60, at most 200)
 
 Result:
 
-> {ok: true, items: [Item], start: cursor | null, end: cursor, state, queued: [{text, at}], live: [{id, kind, text}], model, effort, context: {used, limit} | null}
+> {ok: true, items: [Item], start: cursor | null, end: cursor, state, queued: [{text, at}], live: [{id, kind, text}], model, effort, context: {used, limit} | null, task: string | null}
 
 - Items are in time order. `start` goes into `before` for the page before this one, and is null at the beginning of the conversation. `end` goes into `after`.
 - A cursor is an opaque string. A cursor that no longer fits the file, as after `/clear`, answers `{ok: false, code: "stale_cursor"}`, and the caller reads from the end again.
 - `state` is the contract's `idle`, `busy`, `waiting`, `stopped` or `unknown`.
 - `queued` lists the messages the session has not taken up yet. It leaves out the harness's own notices, such as the end of a background task, because nobody sent them.
+- `task` is the first task in progress on the session's own list, as its terminal names it.
 - `live` is the text still being written, for a harness that streams. Each entry replaces the entry with the same `id`, and an item with that `id` replaces both. cch leaves it empty.
 
 An `Item` has `id` (stable, unique in the session), `at` (epoch ms) and `kind`:

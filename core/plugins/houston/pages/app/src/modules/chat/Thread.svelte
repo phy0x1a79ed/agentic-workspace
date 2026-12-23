@@ -7,7 +7,7 @@
   import Composer from './Composer.svelte';
   import type { Delivery } from './draft';
   import { Conversation } from './conversation.svelte';
-  import { buildRows, type Row as RowData } from './fold';
+  import { buildRows, compactsItself, isCompact, type Row as RowData } from './fold';
   import Said from './Said.svelte';
   import Row from './Row.svelte';
 
@@ -38,13 +38,14 @@
     ? [...folded, ...conv.live.map((l): RowData => ({ kind: 'message', key: l.id, item: { id: l.id, at: Date.now(), kind: 'text', text: l.text }, live: true }))]
     : folded);
   const shown = $derived(rows.slice(from));
+  const waiting = $derived(compactsItself(conv.items) ? conv.queued.filter((q) => !isCompact(q.text)) : conv.queued);
   const lastFold = $derived(rows.at(-1)?.kind === 'fold' ? rows.at(-1)!.key : '');
   const percent = $derived(conv.context ? Math.round((conv.context.used / conv.context.limit) * 100) : null);
-  const tail = $derived(`${rows.length}:${conv.live.map((l) => l.text.length)}:${conv.queued.length}:${conv.pending.length}:${rows.at(-1)?.key}:${(rows.at(-1) as { steps?: unknown[] } | undefined)?.steps?.length}`);
+  const tail = $derived(`${rows.length}:${conv.live.map((l) => l.text.length)}:${waiting.length}:${conv.pending.length}:${rows.at(-1)?.key}:${(rows.at(-1) as { steps?: unknown[] } | undefined)?.steps?.length}`);
 
   // The turn runs from the last message that came in.
   const turnStart = $derived(conv.items.findLast((it) => it.kind === 'user')?.at ?? null);
-  const step = $derived.by(() => { const r = rows.at(-1); return r?.kind === 'fold' ? r.steps.at(-1)?.title ?? '' : ''; });
+  const step = $derived.by(() => { if (conv.task) return conv.task; const r = rows.at(-1); return r?.kind === 'fold' ? r.steps.at(-1)?.title ?? '' : ''; });
   let now = $state(Date.now());
   $effect(() => {
     if (conv.state !== 'busy') return;
@@ -214,10 +215,10 @@
       {:else}
         <p class="empty">No messages yet</p>
       {/each}
-      {#each conv.queued as q (q.at + q.text)}
+      {#each waiting as q (q.at + q.text)}
         <div class="m waiting"><Said message={q.text} {ctx} {node} /><span class="meta">Waiting, {when(q.at)}</span></div>
       {/each}
-      {#if conv.queued.length}
+      {#if waiting.length}
         <div class="force">
           <button disabled={taking} onclick={takeBack}>{taking ? 'Taking back' : 'Take back'}</button>
           <button onclick={() => act(() => ctx.api.interrupt(node, id))}>Force now</button>

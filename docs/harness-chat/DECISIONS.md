@@ -514,3 +514,25 @@ Tony: "A yes, subagents finishing are core".
 Each start and each end is one line of its own, "Agent finished: Build the hip form". A tap opens the task or the report. A background command's end stays in the fold. So does an agent that only waits on its own work, because it has not ended. All three harnesses do this. DeepSeek's reader had dropped the ends as setup text.
 
 **Where it landed.** The `agent` item in API.md, from the `read.rs` of cch, cxh and dsh. The page draws it in `AgentLine.svelte`. The browser check is `agents_act.py` in `~/.local/state/houston-tree-mock`.
+
+## chat/compact-and-task, 2026-12-23
+
+How should the chat show a compaction, and what should the working line name?
+
+Tony: "ok, have a go at fixing all 3, but for the attach bug, yuou have to try and identify the problem." and "dont make changes to fix bugs that are not supported by evidence".
+
+- `/compact` shows before the compaction it caused. Claude Code records it after.
+- A `/compact` that the session sent itself is left out of the chat and of the waiting messages. The session's own compact call, since the last compaction, is the sign. 160 of 177 recent compactions had one. Without it, the `/compact` shows as the person's.
+- The working line names the task in progress. With no task, it names the latest step.
+
+**Where it landed.** `settleCompactions` in `fold.ts`, and `task` in API.md. The browser check is `compact_act.py` in `~/.local/state/houston-tree-mock`.
+
+## browser-attach, 2026-12-23
+
+Why did a tab leave its window when an agent joined it?
+
+Tony: "you've closed my browser window".
+
+Chrome makes a new tab group in the current window unless the call names one, and moves the tab there. A window left with no tab closes. The extension now names the tab's own window. `attach_act.py` in `~/.local/state/houston-tree-mock` reproduces it: the old extension closes the window and the new one keeps it.
+
+**Where it landed.** The `group` operation in `core/plugins/browser/extension/background.js`.

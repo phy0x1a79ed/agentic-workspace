@@ -21,6 +21,7 @@ export class Conversation {
   model = $state<string | null>(null);
   effort = $state<string | null>(null);
   context = $state<ConvPage['context']>(null);
+  task = $state<string | null>(null);
   loaded = $state(false);
   error = $state('');
   pending = $state.raw<Pending[]>([]);
@@ -143,6 +144,7 @@ export class Conversation {
     this.model = news.model;
     this.effort = news.effort;
     this.context = news.context;
+    this.task = news.task ?? null;
     this.reconcile();
   }
 

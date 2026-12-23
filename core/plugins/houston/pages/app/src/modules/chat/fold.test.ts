@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildRows, summarize } from './fold.ts';
+import { buildRows, compactsItself, summarize } from './fold.ts';
 import type { Item } from '../../lib/types.ts';
 
 const steps = (tools: string[], failed: number[] = []) => {
@@ -55,4 +55,16 @@ test('a subagent that starts or ends stands outside the fold', () => {
   ] as Item[];
   const got = buildRows(items).map((r) => (r.kind === 'agent' ? `${r.event} ${r.title}` : r.kind));
   assert.deepEqual(got, ['fold', 'started behind', 'started waited for', 'finished waited for', 'fold', 'stopped behind']);
+});
+
+test('a compaction shows after the /compact that caused it, and only a person\'s /compact shows', () => {
+  const boundary = (id: string, at: number) => ({ id, at, kind: 'notice', text: 'The conversation was compacted' });
+  const typed = (id: string, at: number) => ({ id, at, kind: 'user', from: 'person', text: '/compact' });
+  const call = { id: 'c', at: 1, kind: 'tool', tool: 'mcp__awm__reflection', title: 'reflection compact', input: '', cut: false };
+  const keys = (items: unknown[]) => buildRows(items as Item[]).map((r) => r.key);
+  assert.deepEqual(keys([boundary('b', 9), typed('u', 2)]), ['u', 'b']);
+  assert.deepEqual(keys([call, boundary('b', 9), typed('u', 2)]), ['f:c', 'b']);
+  assert.deepEqual(keys([call, boundary('b', 9), typed('u', 2), boundary('b2', 20), typed('u2', 12)]), ['f:c', 'b', 'u2', 'b2']);
+  assert.equal(compactsItself([call] as Item[]), true);
+  assert.equal(compactsItself([call, boundary('b', 9)] as Item[]), false);
 });
