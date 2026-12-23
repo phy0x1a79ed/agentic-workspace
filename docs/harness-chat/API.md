@@ -111,7 +111,9 @@ Houston's plugin serves a second tool, `basic`, to the agents of every node. An 
 
 ### The handover
 
-A handover is `{node, session_id, title, journal: {title, text, at} | null, todos: [Todo], tail: [{from: person|agent, text, at}], text}`. `text` is the whole of it as markdown, at most 24,000 characters, and is what an agent gets. `basic continue` and a seeded start use one function. A private session gives no handover to another node.
+A handover is `{node, session_id, title, journal: {title, text, at} | null, todos: [Todo], tail: [{from: person|agent, text, at}], text}`. `text` is the whole of it as markdown, at most 24,000 characters, and is what an agent gets. `basic continue` and a seeded start use one function. `tail` holds the newest whole messages that fit in `text`, without the tool calls. A private session gives no handover to another node.
+
+`basic continue` answers `{ok, node, session_id, title, text, recorded}`, and only a trusted session. `recorded` is false when the parent could not be recorded, and the text is good all the same.
 
 ## Houston's notes to the agent
 
@@ -248,13 +250,15 @@ A `TreeEdge` is `{from, to, kind, main, at, title}`. `from` is the older session
 | `opened` | `to` opened a journal of `from` | no |
 | `alike` | the two are about the same things. It also has `score`, from 0 to 1 | no |
 
-A session has at most one `main` edge to it, which places it in the tree. The page shows the others only for a selected session. A title that names something private is left out of every edge.
+A session has at most one `main` edge to it, which places it in the tree. The page shows the others only for a selected session. A parent in another project never is `main`, and a scope needs a project, so `scope` never links two sessions of the lobby.
 
-`projects` only grows, and the index of a project gives its colour. `order` places the projects round the circle and the families, by the id of their root, inside them. It is stable between reads: a new one slots in beside its closest match, and a full sort runs once a week at most. `node` is empty when no record names the machine.
+An edge holds the handover, the cited or opened journal, or the last journal that `from` wrote before `to` began. For `alike` it is the last journal of `from`. `title` is null when there is no journal, and when the journal or its title is about something private. `join` then gives an empty `text`. A node whose title names something private has an empty `title`.
+
+`projects` only grows, and the index of a project gives its colour. `order` places the projects round the circle and the families, by the id of their root, inside them. It is stable between reads: a new one slots in beside its closest match, and a full sort runs once a week at most. The sort runs behind the answer, so what is new comes last until the next read. The sessions with no project are the project `""` in `order`. `node` is empty when no record names the machine.
 
 A node's `project` is null for a session that stands apart from the projects. The rules are in `DECISIONS.md` § tree/parents.
 
-The records come from the journals of every node that answers. `journal vectors {sessions}` gives the average vector of each session's journals, `{dim, vectors: {<id>: <base64 of little-endian f32>}}`, for a plugin only. `journal session_parent` takes the `how` `continued` and `seeded` beside `start` and `clear`, and `text`, what was handed over.
+The records come from the journals of every node that answers. `reads`, `lineage` and `vectors` answer another node only when the plugin `houston` asks at the trusted level. Houston records a handover in the journal of its own node, beside the session's start or clear, and only that node gives its text. `journal vectors {sessions}` gives the average vector of each session's journals, `{dim, vectors: {<id>: <base64 of little-endian f32>}}`, for a plugin only. A session with no journal gets the vector of its transcript's first message when the index holds it. `journal fetch {session}` gives the posts that cover one session. `journal session_parent` takes the `how` `continued` and `seeded` beside `start` and `clear`, and `text`, what was handed over.
 
 Houston notes the projects that it sees each session work in, in `places.json` in its state folder. No other record says where a session worked before it moved. Without the file, an open in a former project places nothing.
 

@@ -13,12 +13,15 @@ use awm_index::sql::{id_list, quote};
 use awm_index::{Class, Field, Fields, Kind, Spec};
 use awm_pycompat::pystr::{head, splitlines, strip};
 use awm_pycompat::time::ms_to_iso;
+use awm_sight::Sight;
 use futures_util::TryStreamExt;
 use lancedb::arrow::arrow_array::RecordBatch;
 use lancedb::query::{ExecutableQuery, QueryBase, Select};
 use serde_json::{json, Map, Value};
 
+use crate::caller::hides_post;
 use crate::changes::thread_changes;
+use crate::schema::JOURNAL;
 use crate::{Journals, Result};
 
 pub const SOURCE: &str = "journals";
@@ -347,6 +350,28 @@ impl Journals {
             out.extend(cells::rows(&batches).iter().map(Post::from_row));
         }
         Ok(out)
+    }
+
+    /// The average vector of each session's journals that `sight` may see. A session with none is absent.
+    pub async fn session_vectors(&self, sessions: &[String], sight: &Sight) -> Result<HashMap<String, Vec<f32>>> {
+        let names = self.tag_names()?;
+        let mut author: HashMap<String, String> = HashMap::new();
+        for batch in sessions.chunks(BATCH) {
+            let of = format!("session IN ({})", batch.iter().map(|s| quote(s)).collect::<Vec<_>>().join(", "));
+            for p in self.scan(&and(&[of, has_tag(JOURNAL)])).await?.into_iter().filter(|p| !hides_post(sight, p, &names)) {
+                if let Some(s) = p.meta().get("session").and_then(Value::as_str) {
+                    author.insert(p.id.clone(), s.to_string());
+                }
+            }
+        }
+        let ids: Vec<String> = author.keys().cloned().collect();
+        let mut sums: HashMap<String, (Vec<f32>, f32)> = HashMap::new();
+        for (id, v) in self.index.vectors(&ids).await? {
+            let (sum, n) = sums.entry(author[&id].clone()).or_insert_with(|| (vec![0.0; v.len()], 0.0));
+            sum.iter_mut().zip(v).for_each(|(s, x)| *s += x);
+            *n += 1.0;
+        }
+        Ok(sums.into_iter().map(|(s, (sum, n))| (s, sum.into_iter().map(|x| x / n).collect())).collect())
     }
 
     pub async fn get_post(&self, id: &str) -> Result<Option<Post>> {

@@ -325,7 +325,7 @@ impl Journals {
         }
         let db = Store::open(&path)?;
         db.init(&schema::FRESH, schema::SCHEMA_VERSION, &schema::MIGRATIONS)?;
-        db.blocking_read(|c| c.execute_batch(&schema::builtins_sql()).map_err(Fail::from))?;
+        db.blocking_read(|c| c.execute_batch(&(schema::builtins_sql() + lineage::SQL)).map_err(Fail::from))?;
         let lance = Lance::open(&Self::lance_path(awm_dir)).await?;
         let index = lance.index(posts::spec()).await?;
         let here = awm_plugin_sdk::config::label(&opts.node);

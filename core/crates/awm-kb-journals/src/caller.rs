@@ -30,6 +30,8 @@ pub struct Who {
     /// The calling session's R9 id, for a local caller only.
     pub session: Option<String>,
     pub lane: Lane,
+    /// The calling plugin, proved by its key. None for an agent's call.
+    pub plugin: Option<String>,
 }
 
 impl Who {
@@ -50,6 +52,7 @@ impl Who {
             scope: call.caller.scope.clone().or_else(|| arg(awm_plugin_sdk::service::SCOPE_KEY)),
             session,
             lane: call.caller.lane,
+            plugin: call.caller_plugin().map(str::to_string),
         }
     }
 
@@ -60,6 +63,12 @@ impl Who {
     /// The caller as a stored author or editor: `peer:<node>` over an edge.
     pub fn principal(&self) -> Option<String> {
         self.remote.as_ref().map(|n| format!("peer:{n}"))
+    }
+
+    /// Whether the caller may read what sessions opened and came from: any caller on this node, and
+    /// from another of Tony's nodes only the plugin `houston`, at the trusted level.
+    pub fn reads_history(&self) -> bool {
+        !self.peer() || (self.plugin.as_deref() == Some("houston") && self.trust.as_deref() == Some("trusted"))
     }
 
     /// What the caller may read.
