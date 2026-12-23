@@ -6,11 +6,11 @@ Track open questions about the information that manuscripts, figures and other p
 
 ## Current
 
-**data-analysis** — “how does this adapt to other use cases like data analysis questions?”
+**present** — “just design how I want the system to work now … the agent wants to present additional exhibits beyond just the linear chat.” Exhibits are “anything but they are like things”: questions, documents worked on together, approval requests, images, HTML pages, figures. The agent can pull something from another scope or project: “more like file system based, and it's like it works through a link in the background … here, look at this, for anything arbitrary.” Tony gives feedback on the thing itself: a click opens a comment box, the comment posts into the chat, with telemetry of what he clicked and the text a little before and after. Desktop: the exhibit is the main page, the chat narrows to a side column “like Twitch chat”, and a floating message button at the bottom right opens a text box.
 
 ## Waiting on the user
 
-- Treat a data analysis answer as a small manuscript: claims link to figures or numbers, which link to their data and code?
+- To present, does the agent name a file path in any scope plus a title, and Houston picks the viewer by file type?
 
 ## Preferences
 
@@ -22,8 +22,12 @@ Track open questions about the information that manuscripts, figures and other p
 
 ## Stack
 
+- **present** — current.
+  - **feedback** — click, comment, telemetry, post into the chat.
+  - **cross-scope** — pull from another scope or project through a link.
+  - **desk-layout** — exhibit as the main page, Twitch-style chat, floating message button.
 - **stories** — “work out what the ideal end state should look like”
-  - **data-analysis** — current.
+  - **data-analysis** — “how does this adapt to other use cases like data analysis questions?” Deferred with the piping: “We can worry about how they're created and how they connect later.” Proposed: an analysis answer is a small manuscript tree.
   - **manuscript** — “one of the primary cases is writing a manuscript.” Toggle, tap a sentence, a side panel shows its tree of facts, decisions and deductions. A node opens as a figure (dataviz/standard templates), as data that can generate a figure, or as a document. A node can quote one decision from a document such as a DECISIONS.md.
   - **design-doc** — an itemized list of the exhibits to design, as a design doc that is itself an exhibit.
   - **dex** — “the dex visualizer”. Revisit navigator journal c3a8e5b3-5433-433d-a430-0a9f433a88af for shared selections and dd9fc5fb-c3be-4209-bb1b-7445276ed7d9 for the move to scopeview.
