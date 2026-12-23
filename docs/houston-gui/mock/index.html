@@ -138,8 +138,8 @@ button.ln{width:100%;text-align:left;min-height:44px}button.ln svg{width:16px;he
 /* home: two overviews */
 :is([i=home],#_){padding-bottom:var(--nav);--h:0px;position:absolute;inset:0;z-index:7;background:var(--bg);display:flex;flex-direction:column;transition:transform .24s,visibility 0s}
 :is([i=home],#_).off{transform:translateX(-101%);visibility:hidden;transition:transform .24s,visibility 0s .24s}
-/* Home has no top bar. The search button floats over the wheel, and opens into a field. */
-:is([i=hh],#_){position:absolute;z-index:2;top:0;right:0;height:62px;padding:8px 10px;display:flex;gap:8px;align-items:center}:is([i=hh],#_).look{left:0;background:var(--bg)}:is([i=hh],#_) .rd{background:var(--s2)}:is([i=hh],#_) .rd[aria-pressed=true]{background:var(--ac);color:#fff}
+/* Home has no top bar. The buttons float over the wheel, below the time line. The search opens into a field. */
+:is([i=hh],#_){position:absolute;z-index:2;top:40px;right:0;padding:8px 10px;display:flex;flex-direction:column;gap:8px;align-items:center}:is([i=hh],#_).look{flex-direction:row;top:0;left:0;height:62px;background:var(--bg)}:is([i=hh],#_) .rd{background:var(--s2)}:is([i=hh],#_) .rd[aria-pressed=true]{background:var(--ac);color:#fff}
 :is([i=hh],#_) input{flex:1;min-width:0;height:46px;border:0;border-radius:23px;background:var(--s3);color:inherit;font:inherit;font-size:16px;padding:0 18px;outline:0}
 :is([i=home],#_)>.in{flex:1;min-height:0}
 .rail .al i::after{content:"";position:absolute;right:10px;top:2px;width:8px;height:8px;border-radius:50%;background:var(--c)}
@@ -529,7 +529,7 @@ function turn(){
  const axis=`<path d="M${at(-c[0]/Math.cos(cut)-20)}L${at(R+W)}${marks.map(([,t])=>`M${at(rad(t))}L${at(rad(t),7)}`).join('')}" fill="none" stroke="var(--tx3)" stroke-width="1.500"/>`+marks.map(([n,t])=>`<text class="t" text-anchor="middle" transform="translate(${at(Math.max(rad(t),19-c[0]/Math.cos(cut)),12)}) rotate(${(cut*180/Math.PI).toFixed(2)})">${n}</text>`).join('');
  $('web').innerHTML=rings+links(w=>{const d=off(w.y),u=w.up?d-(w.y-w.up.y):undefined;return Math.min(d,u??d)>far||Math.max(d,u??d)<-far?null:[d/R,u===undefined?u:u/R]},rad,c)+knots();$('axis').innerHTML=axis;const edge=x=>c[1]+(x-c[0])*Math.tan(cut);$('haze').style.clipPath=`polygon(0 0,100% 0,100% ${Math.max(0,edge(W))}px,0 ${edge(0)}px)`;
  for(const w of rows){const d=off(w.y),a=d/R,on=Math.abs(d)<far;w.el.style.visibility=on?'':'hidden';if(!on)continue;
-  const r=(w.s?.[6]==='end'&&!find&&sel<0?rad(w.s[5]):R)+10,x=c[0]+r*Math.cos(a),y=c[1]+r*Math.sin(a),room=W-x-8-(loops&&y>H-84?58:0);
+  const r=(w.s?.[6]==='end'&&!find&&sel<0?rad(w.s[5]):R)+10,x=c[0]+r*Math.cos(a),y=c[1]+r*Math.sin(a),room=W-x-8-(loops&&y>H-84||!looking&&y<166?58:0);
   w.el.style.transform=`translate(${x}px,${y-(w.pj?12:w.h<42?13:w.h>50?22:18)}px) rotate(${a.toFixed(4)}rad)`;w.el.style.maxWidth=room+'px'}
  if(!loops)return;
  const A=y=>y/L*2*Math.PI-Math.PI/2,h=(far-30)/L*2*Math.PI,m=A(mid),m0=A(mid+cut*R),P=(r,a)=>`${56+r*Math.cos(a)} ${56+r*Math.sin(a)}`;
@@ -549,7 +549,7 @@ function drawMachines(){
  bar2()}
 const bar2=scroller($('sb2'),()=>$(tab),['sessions','machines']);
 function drawHead(){$('hh').hidden=tab!=='sessions';$('hh').classList.toggle('look',looking);
- $('hh').innerHTML=looking?`<input i="q" type="search" placeholder="Search sessions" aria-label="Search sessions" value="${find}"><button class="rd" i="qx" aria-label="Close the search">${ic('x')}</button>`:`<button class="rd" i="inf" aria-label="Show relationships" aria-pressed="${info}">${ic('info')}</button><button class="rd" i="qo" aria-label="Search sessions">${ic('find')}</button>`;if(looking)$('q').focus()}
+ $('hh').innerHTML=looking?`<input i="q" type="search" placeholder="Search sessions" aria-label="Search sessions" value="${find}"><button class="rd" i="qx" aria-label="Close the search">${ic('x')}</button>`:`<button class="rd" i="qo" aria-label="Search sessions">${ic('find')}</button><button class="rd" i="inf" aria-label="Show relationships" aria-pressed="${info}">${ic('info')}</button>`;if(looking)$('q').focus()}
 nav('hrail',[['sessions','tree','Sessions','al','style="--c:var(--warn)"'],['new','plus','New','','i="new"'],['machines','gear','Control','al','style="--c:var(--dng)"']]);
 function overview(t){tab=t;looking=false;find='';for(const b of $('hrail').children){const on=b.dataset.v===t;if(b.getAttribute('i')==='new')continue;b.classList.toggle('on',on);$(b.dataset.v).hidden=!on}drawHead();t==='sessions'?drawTree():drawMachines()}
 function home(on){text.blur();$('home').classList.toggle('off',!on);if(on)overview(tab);else bottom()}
