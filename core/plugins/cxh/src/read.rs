@@ -45,8 +45,9 @@ const CUT_AT: usize = 4000;
 const TITLE_MAX: usize = 120;
 const COMPACTED: &str = "The conversation was compacted";
 
+/// Who a line is from. A peer's line comes through channel, which names the peer after itself.
 static SENDER_LINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\Afrom ([^\n@]+)@[A-Za-z0-9_.-]+(?: \[[^\]]*\])?: ").expect("valid regex"));
+    LazyLock::new(|| Regex::new(r"\A(?:from channel@[A-Za-z0-9_.-]+(?: \([a-z]+\))?: )?from ([^\n@]+)@[A-Za-z0-9_.-]+(?: \[[^\]]*\])?(?: \([a-z]+\))?: ").expect("valid regex"));
 static TASK_HEADER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\AYour task, from the session (\S+)(?: \([^)]*\))?:\n\n").expect("valid regex"));
 /// Text the harness or a hook wrapped, which no person typed.
@@ -183,6 +184,15 @@ fn classify(raw: &str) -> Said {
         (Some(line), _) => agent(&line[1], &body[line[0].len()..]),
         (None, Some(session)) => agent(&session, body),
         (None, None) => Said::User { text: body.into(), from: "person", sender: None },
+    }
+}
+
+/// A waiting message and who sent it; None for the harness's own.
+fn queued_item(raw: &str, at: i64) -> Option<Value> {
+    match classify(raw) {
+        Said::User { from: "system", .. } => None,
+        Said::User { text, from: "agent", sender } => Some(json!({"text": text, "at": at, "from": "agent", "sender": sender})),
+        _ => Some(json!({"text": raw, "at": at, "from": "person"})),
     }
 }
 
@@ -598,7 +608,7 @@ impl Convo<'_> {
 
     fn snap(&self) -> Snap {
         let (state, live) = (self.app.state_of(&self.rec), self.app.live(&self.rec));
-        let queued = live.queued.iter().map(|q| json!({"text": q.text, "at": q.at})).collect();
+        let queued = live.queued.iter().filter_map(|q| queued_item(&q.text, q.at)).collect();
         let task = live.todos.iter().find(|(_, state)| *state == "in_progress").map(|(step, _)| step.clone());
         let live = live.drafts.iter().map(|d| json!({"id": d.id, "kind": "text", "text": d.text})).collect();
         Snap { state, queued: if matches!(state, "busy" | "waiting") { queued } else { vec![] }, live, task }
@@ -895,8 +905,8 @@ mod tests {
             message("user", "input_text", "# AGENTS.md instructions for /w"),
             message("user", "input_text", "hello there"),
             user("u1", "hello there"),
-            message("user", "input_text", "from sam jones@mizar [cx0a]: do it"),
-            user("u2", "from sam jones@mizar [cx0a]: do it"),
+            message("user", "input_text", "from channel@mizar: from sam jones@mizar [cx0a] (untrusted): do it"),
+            user("u2", "from channel@mizar: from sam jones@mizar [cx0a] (untrusted): do it"),
             user("u3", "Your task, from the session peer/one:\n\nbuild it"),
             user("u4", "<system-reminder>\nnote\n</system-reminder>"),
             done(json!({"type": "UserMessage", "id": "u5", "client_id": null, "content": [{"type": "text", "text": "look"}, {"type": "image", "url": "data:image/png;base64,AA"}, {"type": "local_image", "path": "/x/a.jpg"}]})),
@@ -985,11 +995,11 @@ mod tests {
         let delta = |text: &str| fx.notice("item/agentMessage/delta", json!({"threadId": THREAD, "turnId": "t1", "itemId": "a1", "delta": text}));
         delta("Hel");
         delta("lo");
-        fx.app.server.tracker.enqueued(THREAD, Queued { entry: "e1".into(), client_id: "q1".into(), text: "next".into(), at: 5 });
+        fx.app.server.tracker.enqueued(THREAD, Queued { entry: "e1".into(), client_id: "q1".into(), text: "from lead/x@mizar [cx0a]: next".into(), at: 5 });
         fx.notice("turn/plan/updated", json!({"threadId": THREAD, "plan": [{"step": "First", "status": "completed"}, {"step": "Second", "status": "inProgress"}]}));
         let page = fx.read(json!({})).await;
         assert_eq!(page["task"], "Second");
-        assert_eq!((page["state"].clone(), page["live"].clone(), page["queued"].clone()), (json!("busy"), json!([{"id": "a1", "kind": "text", "text": "Hello"}]), json!([{"text": "next", "at": 5}])));
+        assert_eq!((page["state"].clone(), page["live"].clone(), page["queued"].clone()), (json!("busy"), json!([{"id": "a1", "kind": "text", "text": "Hello"}]), json!([{"text": "next", "at": 5, "from": "agent", "sender": "lead/x"}])));
         fx.notice("item/completed", json!({"threadId": THREAD, "item": {"type": "agentMessage", "id": "a1", "text": "Hello"}}));
         fx.notice("item/completed", json!({"threadId": THREAD, "item": {"type": "userMessage", "id": "u9", "clientId": "q1", "content": []}}));
         let after = fx.read(json!({})).await;

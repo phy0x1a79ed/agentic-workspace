@@ -8,6 +8,7 @@
   import type { Delivery } from './draft';
   import { Conversation } from './conversation.svelte';
   import { buildRows, compactsItself, isCompact, type Row as RowData } from './fold';
+  import Peer from './Peer.svelte';
   import Said from './Said.svelte';
   import Row from './Row.svelte';
 
@@ -216,11 +217,15 @@
         <p class="empty">No messages yet</p>
       {/each}
       {#each waiting as q (q.at + q.text)}
-        <div class="m waiting"><Said message={q.text} {ctx} {node} /><span class="meta">Waiting, {when(q.at)}</span></div>
+        {#if q.from === 'agent'}
+          <Peer sender={q.sender} text={q.text} note="Waiting, {when(q.at)}" waiting />
+        {:else}
+          <div class="m waiting"><Said message={q.text} {ctx} {node} /><span class="meta">Waiting, {when(q.at)}</span></div>
+        {/if}
       {/each}
       {#if waiting.length}
         <div class="force">
-          <button disabled={taking} onclick={takeBack}>{taking ? 'Taking back' : 'Take back'}</button>
+          {#if waiting.some((q) => q.from !== 'agent')}<button disabled={taking} onclick={takeBack}>{taking ? 'Taking back' : 'Take back'}</button>{/if}
           <button onclick={() => act(() => ctx.api.interrupt(node, id))}>Force now</button>
         </div>
       {/if}

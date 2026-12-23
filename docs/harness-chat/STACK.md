@@ -212,6 +212,7 @@ Session journal-sync/plan reported on 2026-12-17: done, live in release 78566fd4
 - chat/missing-narration: Claude's messages between steps show again.
 - chat/subagent-lines: a subagent's start and end show outside the fold.
 - chat/compact-and-task: `/compact` shows before its compaction, and the working line names the task.
+- chat/waiting-sender: a waiting message from another agent shows as the agent's, and the context bar drops at a compaction.
 - browser-attach: a tab keeps its window when an agent joins it.
 
 - scope, front-end (tentative), cases/send-and-read, cases/images-and-files, names, cases/voice, cases/session-tree (first version), cases/files-and-terminal, cases/questions-plans-approvals, cases/subagents-and-status, cases/workspace-view, names/events, cases/model-and-effort, cases/new-session, cases/notification, cases/module-update, migrate-panel, deneb-endpoint, order, harness-side, layout, tree/layout, tree/active, columns, single-sign-in, tree/unlinked, replaced-summary (given in the chat, nothing to record)

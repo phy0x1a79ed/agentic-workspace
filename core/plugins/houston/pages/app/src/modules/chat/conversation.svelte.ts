@@ -88,7 +88,7 @@ export class Conversation {
   async takeBack(): Promise<string> {
     const { texts } = await this.api.takeBack(this.node, this.id);
     const back = texts.join('\n\n');
-    this.queued = this.queued.filter((q) => !holds(back, q.text.trim()));
+    this.queued = this.queued.filter((q) => q.from === 'agent' || !holds(back, q.text.trim()));
     this.pending = this.pending.filter((p) => p.status !== 'sent' || !holds(back, p.text.trim()));
     return back;
   }
@@ -156,7 +156,7 @@ export class Conversation {
   private reconcile(): void {
     if (!this.pending.length) return;
     const taken = new Set<string>();
-    const queued = this.queued.map((q) => q.text.trim());
+    const queued = this.queued.filter((q) => q.from !== 'agent').map((q) => q.text.trim());
     const left = this.pending.filter((p) => {
       if (p.status === 'failed') return true;
       const text = p.text.trim();
