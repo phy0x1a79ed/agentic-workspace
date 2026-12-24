@@ -210,6 +210,7 @@ Session journal-sync/plan reported on 2026-12-17: done, live in release 78566fd4
 - chat/subagent-lines: a subagent's start and end show outside the fold.
 - chat/compact-and-task: `/compact` shows before its compaction, and the working line names the task.
 - events/organization, with artifacts and files: handed to the redesign.
+- chat/ghost-waiting: a message Claude took out of turn no longer stays waiting.
 - chat/mid-turn-delivery: Codex and DeepSeek take a waiting message when a step ends.
 - chat/long-agent-messages: an agent's message shows four lines, with Show all.
 - chat/waiting-sender: a waiting message from another agent shows as the agent's, and the context bar drops at a compaction.

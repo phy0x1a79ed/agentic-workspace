@@ -34,7 +34,7 @@ Result:
 - Items are in time order. `start` goes into `before` for the page before this one, and is null at the beginning of the conversation. `end` goes into `after`.
 - A cursor is an opaque string. A cursor that no longer fits the file, as after `/clear`, answers `{ok: false, code: "stale_cursor"}`, and the caller reads from the end again.
 - `state` is the contract's `idle`, `busy`, `waiting`, `stopped` or `unknown`.
-- `queued` lists the messages the session has not taken up yet. It leaves out the harness's own notices, such as the end of a background task, because nobody sent them. `from` and `sender` mean the same as on a `user` item.
+- `queued` lists the messages the session has not taken up yet. It leaves out the harness's own notices, such as the end of a background task, because nobody sent them. `from` and `sender` mean the same as on a `user` item. A message from the session's own subagent names `a subagent`.
 - `context.used` drops at a compaction, before the next reply. For Claude it is then an estimate: the size Claude Code recorded for what it kept, plus the size of the session's first turn, which stands for the system prompt and the tools.
 - `task` is the first task in progress on the session's own list, as its terminal names it.
 - `live` is the text still being written, for a harness that streams. Each entry replaces the entry with the same `id`, and an item with that `id` replaces both. cch leaves it empty.
