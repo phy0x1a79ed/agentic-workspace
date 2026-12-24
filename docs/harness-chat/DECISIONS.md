@@ -542,3 +542,18 @@ Tony: "Current behaviour is fine. Only the chrome bars are annoying." So Houston
 Chrome offered him only a shortcut. It reads the web manifest without cookies, and Houston answered 401. The manifest and the three icons now need no sign-in. They hold the name, the colours and the icon. Every other file still needs the sign-in. Whether this was the whole cause shows only on his phone. An app of our own that wraps the page stays the fallback.
 
 **Where it landed.** `OPEN` in `houston/src/web.rs`.
+
+## chat/false-dialog, 2026-12-24
+
+Why did Houston refuse a message because of a dialog when the session showed none?
+
+Tony: "I try sending a message, but Houston says that it's showing a modal prompt."
+
+Before it types, the Claude reader looks for dialog words below the prompt box. Claude Code's daemon hands a new connection only the latest output. After enough small redraws that output no longer holds the lines of the box, so the reader searched the agent's own words. An agent's question with "do you want to" was enough. On 2026-12-24, 7 of 15 live sessions had lost their box this way.
+
+- When the words show, the reader has the session redraw its whole screen and looks again. It refuses only when the redrawn screen still shows them.
+- The session's own `waiting` status still refuses first.
+- The word list stays, because `waiting` alone was never proven to cover every dialog.
+- A refusal quotes the line that was taken for a dialog.
+
+**Where it landed.** `Screen::dialog` in `cch/src/control.rs`, `modal_on_screen` in `cch/src/guards.rs`.

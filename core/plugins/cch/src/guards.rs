@@ -135,6 +135,7 @@ const MODAL_MARKERS: [&str; 8] = [
     "switch model?",
 ];
 const SCREEN_TAIL_CHARS: usize = 2500;
+const SEEN_CHARS: usize = 120;
 const PROMPT_BOX_MAX_LINES: usize = 12;
 
 /// The text a terminal would show after `screen`, a pty stream or a capture. A stream holds
@@ -201,13 +202,16 @@ pub fn below_prompt_box(screen: &str) -> String {
     under_prompt_box(screen).unwrap_or_else(|| screen.to_string())
 }
 
-/// The marker that shows a modal or permission prompt on `screen`, or `None`.
-pub fn modal_on_screen(screen: &str) -> Option<&'static str> {
+/// The last line on `screen` that marks a modal or permission prompt, or `None`.
+pub fn modal_on_screen(screen: &str) -> Option<String> {
     let below = below_prompt_box(&current_screen(screen));
     let chars: Vec<char> = below.chars().collect();
     let tail: String = chars[chars.len().saturating_sub(SCREEN_TAIL_CHARS)..].iter().collect();
-    let tail = tail.to_lowercase();
-    MODAL_MARKERS.iter().copied().find(|m| tail.contains(m))
+    let marks = |line: &&str| {
+        let line = line.to_lowercase();
+        MODAL_MARKERS.iter().any(|m| line.contains(m))
+    };
+    tail.lines().rev().find(marks).map(|line| line.trim().chars().take(SEEN_CHARS).collect())
 }
 
 /// Python's `repr` of a short string, as the refusal texts quote the command.
@@ -357,7 +361,7 @@ mod tests {
              to do differently (esc)",
             rule()
         );
-        assert_eq!(modal_on_screen(&format!("{QUOTING_REPLY}\n{dialog}")), Some("do you want to"));
+        assert_eq!(modal_on_screen(&format!("{QUOTING_REPLY}\n{dialog}")), Some("Do you want to proceed?".to_string()));
     }
 
 }
