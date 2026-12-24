@@ -83,6 +83,9 @@ pub struct SeatBook {
 
 /// The New Tab page, which no extension may attach to: a seat starts it as a blank page.
 const NEW_TAB: [&str; 2] = ["chrome://newtab", "chrome://new-tab-page"];
+/// The title of a group whose tabs hold a secret mid sign-in. No agent may join it. Chrome keeps
+/// the title, so a tab stays sealed after this plugin restarts.
+const SEALED: &str = "awm sign-in";
 const WHEN_DONE: &str = "Close this channel when you are done: its tab group and tabs close. They also close when this session ends.";
 
 fn fresh_name(taken: &[String]) -> String {
@@ -120,6 +123,16 @@ impl Page for TabPage {
     fn send<'a>(&'a self, method: &'a str, params: Value) -> CdpFuture<'a> {
         Box::pin(self.links.call(&self.browser, "send", json!({"tabId": self.tab, "method": method, "params": params})))
     }
+}
+
+/// A tab only this plugin drives, opened for the seat's tab `from` to sign in.
+pub struct Sealed {
+    pub page: TabPage,
+    pub name: String,
+    pub session: String,
+    group: i64,
+    generation: u64,
+    from: i64,
 }
 
 impl SeatBook {
@@ -248,6 +261,7 @@ impl SeatBook {
         let groups = self.groups(browser).await?;
         let hits: Vec<(i64, String)> = groups.into_iter().filter(|(id, title)| title == group || id.to_string() == group).collect();
         let (id, title) = match hits.as_slice() {
+            [(_, title)] if title == SEALED => return Err(seat_err("that group is a sign-in under way: no session joins it")),
             [one] => one.clone(),
             [] => return Err(seat_err(format!("no tab group named {group:?} is open: channel list shows them"))),
             _ => return Err(seat_err(format!("several tab groups are named {group:?}: name one by its id"))),
@@ -283,6 +297,11 @@ impl SeatBook {
         let held = self.seats.lock().await.iter().any(|s| s.browser == browser && in_group == Some(s.group));
         if group.is_none() && held {
             return Err(seat_err("that tab is in another session's group"));
+        }
+        if let Some(g) = in_group {
+            if self.groups(browser).await?.iter().any(|(id, title)| *id == g && title == SEALED) {
+                return Err(seat_err("that tab is a sign-in under way: no session joins it"));
+            }
         }
         let url = tab["url"].as_str().unwrap_or_default();
         if NEW_TAB.iter().any(|p| url.starts_with(p)) {
@@ -439,6 +458,51 @@ impl SeatBook {
         Ok((seat.browser, id))
     }
 
+    /// Open a blank sealed tab beside the seat's tab `tab`, attached, and that tab's address. It
+    /// is a new tab, so nothing an agent planted in the old one reaches it.
+    pub async fn seal(&self, name: &str, session: &str, tab: Option<&str>) -> Result<(Sealed, String), BookError> {
+        let (seat, from, row) = self.in_group(name, session, tab).await?;
+        let call = |op: &'static str, args: Value| self.links.call(&seat.browser, op, args);
+        let id = call("create", json!({"url": "about:blank", "windowId": row["windowId"]})).await?["id"].as_i64().ok_or_else(|| seat_err("Chrome opened no tab"))?;
+        call("group", json!({"tabIds": [id], "title": SEALED, "color": "grey"})).await?;
+        call("attach", json!({"tabId": id})).await?;
+        let page = TabPage { links: self.links.clone(), browser: seat.browser.clone(), tab: id };
+        Ok((Sealed { page, name: name.into(), session: session.into(), group: seat.group, generation: seat.generation, from }, row["url"].as_str().unwrap_or_default().into()))
+    }
+
+    /// Give a sealed tab, clean by now, to its seat in place of the tab it came from. The
+    /// debugger detaches first, so nothing it recorded reaches the agent.
+    pub async fn unseal(&self, s: &Sealed) -> Result<String, BookError> {
+        self.fresh(&s.name, &s.session).await?;
+        let (b, id) = (&s.page.browser, s.page.tab);
+        self.links.call(b, "detach", json!({"tabId": id})).await?;
+        self.links.call(b, "join", json!({"tabIds": [id], "groupId": s.group})).await?;
+        self.links.call(b, "activate", json!({"tabId": id})).await?;
+        // The agent may have closed or moved the old tab meanwhile.
+        let _ = self.tab_close(&s.name, &s.session, Some(&s.from.to_string())).await;
+        Ok(id.to_string())
+    }
+
+    /// Close a sealed tab with whatever it holds.
+    pub async fn discard(&self, s: &Sealed) {
+        if self.links.generation(&s.page.browser) == Some(s.generation) {
+            if let Err(e) = self.links.call(&s.page.browser, "close", json!({"tabId": s.page.tab})).await {
+                tracing::warn!(tab = s.page.tab, "could not close a sealed tab: {e}");
+            }
+        }
+    }
+
+    /// Close every sealed tab of `browser` that is not in `live`, as a restart leaves behind.
+    pub async fn sweep_sealed(&self, browser: &str, live: &[i64]) -> Result<(), BookError> {
+        for (id, _) in self.groups(browser).await?.into_iter().filter(|(_, t)| t == SEALED) {
+            let old: Vec<i64> = self.tabs(browser, Some(id)).await?.iter().filter_map(|t| t["id"].as_i64()).filter(|t| !live.contains(t)).collect();
+            if !old.is_empty() {
+                self.links.call(browser, "close", json!({"tabIds": old})).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// Hand a tab to Tony, on a desktop: it leaves the group and the seat, and stays open.
     pub async fn publish(&self, name: &str, session: &str, tab: Option<&str>) -> Result<Value, BookError> {
         if !self.desktop() {
@@ -519,6 +583,9 @@ impl SeatBook {
             let connected = self.links.generation(&b).is_some();
             let mut groups = vec![];
             for (id, title) in if connected { self.groups(&b).await.unwrap_or_default() } else { vec![] } {
+                if title == SEALED {
+                    continue;
+                }
                 let seat = seats.iter().find(|s| s.browser == b && s.group == id);
                 if !who.tony && seat.is_none_or(|s| s.session != who.key) {
                     continue;

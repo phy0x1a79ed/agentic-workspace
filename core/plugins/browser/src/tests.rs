@@ -20,6 +20,46 @@ struct Fake {
     titles: Vec<(i64, String)>,
     next: i64,
     ops: Vec<String>,
+    /// The sign-in page every tab shows: `in` lets the login in, `keeps` does and keeps the password.
+    page: String,
+    enters: usize,
+}
+
+/// What the sign-in's scripts read from the page after `enters` presses of Enter.
+fn fake_page(page: &str, enters: usize, js: &str) -> Value {
+    if js.contains("sessionStorage") {
+        return json!(if page == "keeps" { "<p>hunter2</p>" } else { "<p>hello</p>" });
+    }
+    if !js.contains("new_password") {
+        return json!("We sent a code. hunter2");
+    }
+    let (pass, code) = (enters == 0 || page == "refuses", page == "code" && enters == 1);
+    json!({"host": "bank.example", "https": true, "url": "https://bank.example/in", "page": enters, "ready": true, "user": false, "pass": pass, "code": code,
+           "length": if enters == 0 { 7 } else { 6 }, "bad": if page == "refuses" && enters > 0 { "Wrong password" } else { "" }, "did": true})
+}
+
+/// The secrets plugin's door: it hands `bank` over, says `slow` waits for Tony, and records each call.
+fn fake_door(path: &Path) -> Arc<Mutex<Vec<Value>>> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let listener = tokio::net::UnixListener::bind(path).unwrap();
+    let calls: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let seen = calls.clone();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            let mut line = String::new();
+            tokio::io::BufReader::new(&mut s).read_line(&mut line).await.unwrap();
+            let call: Value = serde_json::from_str(&line).unwrap();
+            let out = match (call["op"].as_str().unwrap(), call["item"].as_str().unwrap()) {
+                ("take", "bank") => json!({"secret": {"username": "ann", "password": "hunter2"}, "kind": "login"}),
+                ("take", "slow") => json!({"wait": "req1", "url": "https://auth.example/req1"}),
+                ("take", _) => json!({"refused": "no such item"}),
+                _ => json!({"ok": true}),
+            };
+            seen.lock().unwrap().push(call);
+            s.write_all(format!("{out}\n").as_bytes()).await.unwrap();
+        }
+    });
+    calls
 }
 
 impl Fake {
@@ -65,6 +105,28 @@ impl Fake {
             "read" => {
                 let (at, len) = (a["offset"].as_u64().unwrap() as usize, a["length"].as_u64().unwrap() as usize);
                 json!(base64::engine::general_purpose::STANDARD.encode(&FILE[at.min(FILE.len())..(at + len).min(FILE.len())]))
+            }
+            "join" => {
+                let g = a["groupId"].as_i64().unwrap();
+                for t in self.tabs.iter_mut().filter(|t| a["tabIds"].as_array().unwrap().contains(&json!(t.0))) {
+                    t.2 = g;
+                }
+                json!(true)
+            }
+            "send" if a["method"] == "Page.navigate" => {
+                self.ops.push(format!("send Page.navigate {}", a["params"]));
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.0 == id) {
+                    t.1 = a["params"]["url"].as_str().unwrap().into();
+                }
+                json!({"frameId": "f"})
+            }
+            "send" if a["method"] == "Runtime.evaluate" && !self.page.is_empty() => {
+                let js = a["params"]["expression"].as_str().unwrap();
+                json!({"result": {"value": fake_page(&self.page, self.enters, js)}})
+            }
+            "send" if a["method"] == "Input.dispatchKeyEvent" && a["params"]["key"] == "Enter" && a["params"]["type"] == "keyUp" => {
+                self.enters += 1;
+                json!({})
             }
             "send" => {
                 self.ops.push(format!("send {} {}", a["method"].as_str().unwrap_or(""), a["params"]));
@@ -124,14 +186,18 @@ struct Fx {
 impl Fx {
     /// A host on `node` whose one browser is Tony's: a desktop, or alcor's shared Chrome.
     async fn new(node: &str, alcor: bool) -> Fx {
+        Fx::with_door(node, alcor, None).await
+    }
+
+    async fn with_door(node: &str, alcor: bool, secrets_door: Option<PathBuf>) -> Fx {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let links = Links::new(link::code_hash(), tx);
         let tmp = std::env::temp_dir().join(format!("browser-test-{}-{node}-{}", std::process::id(), uuid::Uuid::new_v4().simple()));
         let colors = Arc::new(Colors::new(tmp.join("settings.json")));
         std::fs::create_dir_all(&tmp).unwrap();
         let chrome = alcor.then(|| Arc::new(Chrome::new(None, node, links.clone(), &tmp, "", None)));
-        let settings = Settings { viewer: "https://viewer".into(), service_sites: vec![("teams".into(), "https://teams.example/".into())], ..Settings::default() };
-        let host: H = Arc::new(Host { book: SeatBook::new(node, links.clone(), chrome.clone(), colors.clone()), settings, chrome });
+        let settings = Settings { viewer: "https://viewer".into(), service_sites: vec![("teams".into(), "https://teams.example/".into())], secrets_door, ..Settings::default() };
+        let host: H = Arc::new(Host { book: SeatBook::new(node, links.clone(), chrome.clone(), colors.clone()), settings, chrome, logins: Default::default() });
         tokio::spawn(follow(host.clone(), rx));
         let env = Env::new("http://127.0.0.1:1", TOOL, node, "/nonexistent");
         let svc = service(Service::new(env), host.clone(), colors).into_test().await.unwrap();
@@ -175,7 +241,7 @@ async fn the_ready_api_matches_the_golden_manifest() {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let links = Links::new(link::code_hash(), tx);
         let colors = Arc::new(Colors::new("/nonexistent/settings.json".into()));
-        let host: H = Arc::new(Host { book: SeatBook::new("lyra", links, None, colors.clone()), settings: Settings::default(), chrome: None });
+        let host: H = Arc::new(Host { book: SeatBook::new("lyra", links, None, colors.clone()), settings: Settings::default(), chrome: None, logins: Default::default() });
         let env = Env::new("http://127.0.0.1:1", TOOL, "lyra", "/nonexistent");
         assert_eq!(service(Service::new(env), host, colors).manifest(), golden);
     }
@@ -351,4 +417,91 @@ async fn alcors_shared_chrome_serves_trusted_sessions_on_every_node_and_the_serv
     assert!(svc("service_cdp", json!({"site": "teams", "method": "Target.createTarget"})).await.unwrap()["error"].as_str().unwrap().contains("not open"));
     assert_eq!(svc("service_close", json!({"site": "teams"})).await.unwrap(), json!({"closed": true}));
     let _ = std::fs::remove_file(&sock);
+}
+
+#[tokio::test]
+async fn a_login_is_filled_in_a_tab_no_session_reaches_and_handed_over_clean() {
+    let tmp = tempfile::tempdir().unwrap();
+    let door = tmp.path().join("door.sock");
+    let calls = fake_door(&door);
+    let fx = Fx::with_door("alcor", true, Some(door)).await;
+    fx.connect("alcor", Some(&tmp.path().join("link.sock"))).await;
+    let me = || who("mizar", "sess-a", "trusted");
+    let name = fx.call("open", json!({}), me()).await.unwrap()["name"].as_str().unwrap().to_string();
+    let post = |mut args: Value| {
+        args["name"] = json!(name);
+        fx.call("post", args, me())
+    };
+    let show = |page: &str| {
+        let mut c = fx.chrome.lock().unwrap();
+        (c.page, c.enters) = (page.into(), 0);
+    };
+    let sealed = || {
+        let c = fx.chrome.lock().unwrap();
+        c.tabs.iter().filter(|t| c.titles.iter().any(|(g, title)| *g == t.2 && title == "awm sign-in")).map(|t| t.0).collect::<Vec<_>>()
+    };
+    let error = |v: Value| v["error"].as_str().unwrap_or_default().to_string();
+
+    assert!(error(post(json!({"action": "login", "item": "bank"})).await.unwrap()).contains("https page"));
+    post(json!({"action": "navigate", "url": "https://bank.example/login"})).await.unwrap();
+    let wait = post(json!({"action": "login", "item": "slow"})).await.unwrap();
+    assert_eq!((wait["wait"].clone(), sealed().len()), (json!("req1"), 0), "nothing opens before Tony approves: {wait}");
+    assert_eq!(calls.lock().unwrap()[0], json!({"op": "take", "item": "slow", "host": "bank.example", "asker": {"session": "sess-a", "node": "mizar", "name": "sess-a-name"}}));
+
+    // The tab that comes back replaces the old one, with its history and its debugger dropped.
+    show("in");
+    let old = fx.call("get", json!({"name": name, "action": "tabs"}), me()).await.unwrap()["tabs"][0]["tab"].clone();
+    let done = post(json!({"action": "login", "item": "bank"})).await.unwrap();
+    assert!(done["signed_in"] == json!(true) && done["tab"] != old, "{done}");
+    let tabs = fx.call("get", json!({"name": name, "action": "tabs"}), me()).await.unwrap();
+    assert_eq!(tabs["tabs"].as_array().unwrap().iter().map(|t| t["tab"].clone()).collect::<Vec<_>>(), [done["tab"].clone()]);
+    let id = done["tab"].as_str().unwrap().to_string();
+    let ops = fx.ops();
+    let at = |what: String| ops.iter().position(|o| *o == what).unwrap_or_else(|| panic!("no {what}: {ops:?}"));
+    assert!(at("send Page.resetNavigationHistory {}".into()) < at(format!("detach {id}")) && at(format!("detach {id}")) < at("join -1".into()));
+
+    // A page that keeps the password goes, and the agent keeps its own tab.
+    show("keeps");
+    let kept = error(post(json!({"action": "login", "item": "bank"})).await.unwrap());
+    assert!(kept.contains("still holds the password") && !kept.contains("hunter2"), "{kept}");
+    assert!(sealed().is_empty());
+
+    // While a code is due the tab stays sealed, to its own session too.
+    show("code");
+    let due = post(json!({"action": "login", "item": "bank"})).await.unwrap();
+    assert_eq!((due["needs"].clone(), due["page"].clone()), (json!("code"), json!("We sent a code. …")), "{due}");
+    let tab = sealed()[0].to_string();
+    for (action, verb) in [("snapshot", "get"), ("screenshot", "get"), ("cdp", "post")] {
+        let out = fx.call(verb, json!({"name": name, "action": action, "tab": tab, "method": "Runtime.evaluate"}), me()).await.unwrap();
+        assert_eq!(out["error"], "that tab is not in this channel's group", "{action}");
+    }
+    let other = |args: Value| fx.call("open", args, who("mizar", "sess-b", "trusted"));
+    assert!(error(other(json!({"tab": tab})).await.unwrap()).contains("sign-in under way"));
+    assert!(error(other(json!({"group": "awm sign-in"})).await.unwrap()).contains("sign-in under way"));
+    let list = fx.call("list", json!({}), me()).await.unwrap();
+    assert!(!list.to_string().contains("awm sign-in"), "{list}");
+    let done = post(json!({"action": "login", "item": "bank", "code": "123456"})).await.unwrap();
+    assert_eq!(done["tab"], json!(tab), "{done}");
+
+    // A refusal reaches the secrets plugin, and closing the channel closes a tab that waits.
+    show("refuses");
+    let refused = error(post(json!({"action": "login", "item": "bank"})).await.unwrap());
+    assert!(refused.contains("Wrong password") && refused.contains("Tony was asked"), "{refused}");
+    assert_eq!(calls.lock().unwrap().last().unwrap()["op"], "refused");
+    show("code");
+    post(json!({"action": "login", "item": "bank"})).await.unwrap();
+    assert_eq!(sealed().len(), 1);
+    fx.call("close", json!({"name": name}), me()).await.unwrap();
+    assert!(sealed().is_empty());
+
+    // A tab left by a restart is closed by the next sign-in.
+    {
+        let mut c = fx.chrome.lock().unwrap();
+        c.tabs.push((900, "https://bank.example/in".into(), 77, 1));
+        c.titles.push((77, "awm sign-in".into()));
+    }
+    let b = fx.call("open", json!({"tab": PAGE_URL}), me()).await.unwrap()["name"].clone();
+    show("in");
+    fx.call("post", json!({"name": b, "action": "login", "item": "bank"}), me()).await.unwrap();
+    assert!(!fx.chrome.lock().unwrap().tabs.iter().any(|t| t.0 == 900));
 }

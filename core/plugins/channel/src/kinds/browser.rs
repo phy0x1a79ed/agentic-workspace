@@ -42,6 +42,14 @@ const ACTIONS: &[Action] = &[
     Action { verb: "post", name: "publish", about: "on capella or lyra, hand a tab to Tony: it leaves the group and stays open in his Chrome", params: &[TAB], default: false, level: C },
     Action {
         verb: "post",
+        name: "login",
+        about: "on alcor, sign in on the tab's page with the vault login `item`; you never see the password. Open the site's sign-in page first. It answers `wait` when Tony's passkey is due: send the same call again once he approves. It answers `needs` code when the site wants one: call again with `code`",
+        params: &[TAB, param("item", "string", "The login's name, from secrets list."), param("code", "string", "The code the site sent, for a sign-in that asked for one.")],
+        default: false,
+        level: C,
+    },
+    Action {
+        verb: "post",
         name: "pick_login",
         about: "on alcor, fill field `selector` from the logins Chrome saved, as a person picks one from its list; you never see the password",
         params: &[TAB, param("selector", "string", "A CSS selector for the username or password field."), param("choice", "integer", "Which saved login, from 1 at the top.")],
@@ -75,7 +83,7 @@ const ACTIONS: &[Action] = &[
     },
 ];
 
-const POSTED: [&str; 13] = ["tab", "url", "ref", "text", "submit", "key", "method", "params", "selector", "choice", "site", "reason", "action"];
+const POSTED: [&str; 15] = ["item", "code", "tab", "url", "ref", "text", "submit", "key", "method", "params", "selector", "choice", "site", "reason", "action"];
 const GOT: [&str; 7] = ["tab", "url", "filename", "id", "offset", "total", "action"];
 
 /// The browser channels each session opened through this node's channel, for a call that names none.

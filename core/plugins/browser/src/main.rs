@@ -8,7 +8,9 @@
 
 mod chrome;
 mod cue;
+mod fill;
 mod link;
+mod login;
 mod seats;
 mod settings;
 mod words;
@@ -37,6 +39,8 @@ struct Settings {
     service_sites: Vec<(String, String)>,
     seat_image: String,
     tony_profile: Option<PathBuf>,
+    /// The secrets plugin's socket, on alcor alone.
+    secrets_door: Option<PathBuf>,
     /// alcor's shared Chrome. None on a desktop.
     chrome: Option<chrome::Run>,
 }
@@ -55,6 +59,7 @@ impl Settings {
             service_sites: sites,
             seat_image: s("seat_image", "awm-browser-seat:latest"),
             tony_profile: cfg.get("tony_profile").and_then(Value::as_str).filter(|p| !p.is_empty()).map(PathBuf::from),
+            secrets_door: cfg.get("secrets_door").and_then(Value::as_str).filter(|p| !p.is_empty()).map(PathBuf::from),
             chrome: cfg.get("chrome").and_then(chrome::Run::from_json),
         })
     }
@@ -108,6 +113,7 @@ struct Host {
     book: SeatBook,
     settings: Settings,
     chrome: Option<Arc<Chrome>>,
+    logins: login::Logins,
 }
 
 type H = Arc<Host>;
@@ -124,7 +130,7 @@ impl Host {
         self.book.open(&who, &ask).await
     }
 
-    async fn post(&self, call: &Call) -> Result<Value, BookError> {
+    async fn post(self: &Arc<Self>, call: &Call) -> Result<Value, BookError> {
         let who = who(call)?;
         let (name, s) = (need(call, "name")?, who.key.as_str());
         let tab = self.tab(call);
@@ -154,9 +160,10 @@ impl Host {
             "tab_close" => b.tab_close(&name, s, tab).await,
             "tab_activate" => b.tab_activate(&name, s, tab).await,
             "publish" => b.publish(&name, s, tab).await,
+            "login" => self.login(call, &name, s, tab).await,
             "pick_login" => self.pick_login(call, &name, s, tab).await,
             "signin" => self.signin(call, &name, s, tab).await,
-            other => Err(BookError::Usage(format!("post takes action navigate, click, type, key, cdp, tab_open, tab_close, tab_activate, publish, pick_login or signin, not {other:?}"))),
+            other => Err(BookError::Usage(format!("post takes action navigate, click, type, key, cdp, tab_open, tab_close, tab_activate, publish, login, pick_login or signin, not {other:?}"))),
         }
     }
 
@@ -276,16 +283,19 @@ fn service(svc: Service, host: H, colors: Arc<Colors>) -> Service {
         |h, call| async move { tokio::spawn(async move { h.open(&call).await }).await.map_err(|e| BookError::Other(e.into()))? });
     let svc = verb(svc, &host, "close", "Close a browser channel: its tab group's tabs close.", json!([name()]), |h, call| async move {
         let who = who(&call)?;
-        h.book.close(&need(&call, "name")?, &who.key).await
+        let name = need(&call, "name")?;
+        h.drop_login(&name, &who.key).await;
+        h.book.close(&name, &who.key).await
     });
     let svc = verb(svc, &host, "list", "Each browser here the caller can reach, with its tab groups and the session holding each, or nobody.", json!([]), |h, call| async move {
         let who = who(&call)?;
         Ok(json!({"browsers": h.book.list(&who).await}))
     });
-    let svc = verb(svc, &host, "post", "Act on a channel's tab: navigate, click, type, key, cdp, tab_open, tab_close, tab_activate, publish, pick_login, signin.",
+    let svc = verb(svc, &host, "post", "Act on a channel's tab: navigate, click, type, key, cdp, tab_open, tab_close, tab_activate, publish, login, pick_login, signin.",
         json!([name(), action(), tab(), p("url", "string", false, ""), p("ref", "integer", false, "An element's [n] from the latest snapshot."), p("text", "string", false, ""),
                p("submit", "boolean", false, ""), p("key", "string", false, ""), p("method", "string", false, ""), p("params", "object", false, ""),
-               p("selector", "string", false, ""), p("choice", "integer", false, ""), p("site", "string", false, ""), p("reason", "string", false, "")]),
+               p("selector", "string", false, ""), p("choice", "integer", false, ""),
+               p("item", "string", false, "The login's name, from secrets list."), p("code", "string", false, "The code a sign-in under way waits for."), p("site", "string", false, ""), p("reason", "string", false, "")]),
         |h, call| async move { h.post(&call).await });
     let svc = verb(svc, &host, "get", "Read a channel's tab: snapshot, screenshot, tabs, download.",
         json!([name(), action(), tab(), p("url", "string", false, "The file's URL."), p("filename", "string", false, "The file name to save as."),
@@ -373,7 +383,7 @@ async fn main() -> anyhow::Result<()> {
         None => Some(std::net::TcpListener::bind(("127.0.0.1", link::PORT))?),
     };
     let book = SeatBook::new(&node, links.clone(), chrome.clone(), colors.clone());
-    let host: H = Arc::new(Host { book, settings, chrome: chrome.clone() });
+    let host: H = Arc::new(Host { book, settings, chrome: chrome.clone(), logins: Default::default() });
     let h = host.clone();
     service(svc, host, colors)
         .on_ready(async move {

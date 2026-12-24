@@ -1,6 +1,7 @@
 //! The Unix socket that hands secrets to the browser plugin. The kernel names the caller's
 //! account, so a process that only knows the browser's name or token gets nothing. One JSON
-//! line in, one out: `{op: take|refused, …Use}`, and `{secret}`, `{wait, url}` or `{refused}`.
+//! line in, one out: `{op: take|site|refused, …Use}`, and `{secret}`,
+//! `{wait, url}`, `{ok}` or `{refused}`.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -61,10 +62,14 @@ async fn handle(desk: &Desk, call: Value) -> Value {
             Answer::Wait { request, url } => json!({"wait": request, "url": url}),
             Answer::Refused(why) => json!({"refused": why}),
         },
+        "site" => match desk.site(&u).await {
+            Ok(()) => json!({"ok": true}),
+            Err(e) => json!({"refused": e}),
+        },
         "refused" => match desk.refused(&u).await {
             Ok(()) => json!({"ok": true}),
             Err(e) => json!({"refused": e}),
         },
-        _ => json!({"refused": "op is take or refused"}),
+        _ => json!({"refused": "op is take, site or refused"}),
     }
 }

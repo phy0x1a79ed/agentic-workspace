@@ -87,7 +87,7 @@
     {
       "name": "post",
       "tool": "browser_post",
-      "description": "Act on a channel's tab: navigate, click, type, key, cdp, tab_open, tab_close, tab_activate, publish, pick_login, signin.",
+      "description": "Act on a channel's tab: navigate, click, type, key, cdp, tab_open, tab_close, tab_activate, publish, login, pick_login, signin.",
       "params": [
         {
           "name": "name",
@@ -160,6 +160,18 @@
           "type": "integer",
           "required": false,
           "description": ""
+        },
+        {
+          "name": "item",
+          "type": "string",
+          "required": false,
+          "description": "The login's name, from secrets list."
+        },
+        {
+          "name": "code",
+          "type": "string",
+          "required": false,
+          "description": "The code a sign-in under way waits for."
         },
         {
           "name": "site",

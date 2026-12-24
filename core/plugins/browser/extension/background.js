@@ -96,6 +96,7 @@ function awm() {
         await chrome.tabGroups.update(g, {title: a.title, color: a.color});
         return g;
       }
+      case "join": await chrome.tabs.group({tabIds: a.tabIds, groupId: a.groupId}); return true;
       case "ungroup": await chrome.tabs.ungroup(a.tabIds); return true;
       case "raise": {
         const t = await chrome.tabs.update(a.tabId, {active: true});

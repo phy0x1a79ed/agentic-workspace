@@ -250,6 +250,16 @@ impl Desk {
         Ok(Some(Answer::Wait { request: id, url: filed["modal_url"].as_str().map(str::to_string) }))
     }
 
+    /// Whether a page on this host may take the item: a sign-in can move to another of its hosts.
+    pub async fn site(&self, u: &Use) -> Result<(), String> {
+        let (items, _) = self.items().await;
+        match items.iter().find(|(_, i)| i.name.eq_ignore_ascii_case(&u.item)) {
+            Some((_, i)) if on_site(&u.host, &i.hosts) => Ok(()),
+            Some((_, i)) => Err(format!("{:?} belongs to {}, and the sign-in moved to {}. Tony can add that address to the login in the vault", i.name, i.hosts.join(", "), u.host)),
+            None => Err("no such item".into()),
+        }
+    }
+
     /// A site refused the item's secret: hold the item until Tony changes it, and tell him once.
     pub async fn refused(&self, u: &Use) -> Result<(), String> {
         let (items, _) = self.items().await;
