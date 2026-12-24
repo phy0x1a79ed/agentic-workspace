@@ -412,6 +412,7 @@ impl Seat {
             "breaker": if self.breaker.hold_until > 0.0 { json!({"hold_until": self.breaker.hold_until}) } else { Value::Null },
             "id": self.id(), "remote_control": self.remote_control, "rc_url": self.rc_url,
             "refresh": self.refresh,
+            "last_session": if self.previous.session_id.is_empty() { Value::Null } else { json!(self.previous.session_id) },
             "project": self.decl.project, "room_link": self.room_link, "title": self.title,
             "front": if !self.is_room() { Value::Null } else if self.houston() { json!(HOUSTON) } else { json!("room") },
         })

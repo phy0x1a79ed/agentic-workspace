@@ -475,7 +475,9 @@ async fn an_agent_that_vanished_sleeps_and_the_next_message_resumes_it() {
     t.world.w().up.remove("job-1");
     t.tick().await;
     let s = t.seat().await;
-    assert_eq!((s.state, s.asleep(), t.seats.public(&s).await["state"].clone()), (State::Empty, true, json!("asleep")), "a reboot or the daemon took it: it sleeps");
+    let public = t.seats.public(&s).await;
+    assert_eq!((s.state, s.asleep(), public["state"].clone()), (State::Empty, true, json!("asleep")), "a reboot or the daemon took it: it sleeps");
+    assert_eq!((public["session_id"].clone(), public["last_session"].clone()), (Value::Null, json!("job-1")), "Houston shows the last conversation");
     assert!(t.world.w().said.iter().any(|(c, x)| c == "NOTICE" && x.contains("job-1@altair) ended. The next message resumes its conversation")));
     t.tick().await;
     assert!(t.world.w().resumed.is_empty(), "nothing waits, so nothing wakes");
