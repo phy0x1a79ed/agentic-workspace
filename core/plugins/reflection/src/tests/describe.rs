@@ -103,6 +103,7 @@ fn the_describe_differs_from_the_baseline_only_by_the_listed_changes() {
         "interrupt: drops param job",
         "link: adds param to",
         "link: drops param job",
+        "list_other: adds param brief",
         "list_other: adds param include_stopped",
         "mcp: adds param to",
         "mcp: drops param job",

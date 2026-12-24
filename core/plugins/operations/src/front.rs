@@ -329,7 +329,8 @@ impl Front {
             (Some(_), Some(s)) => Some(norm_arg(&s)?),
             _ => c.session_id.clone(),
         };
-        let node = st.node.clone().unwrap_or_else(|| self.node.clone());
+        let filed_for = st.plugin.as_ref().and_then(|_| str_of(a, "session_node"));
+        let node = filed_for.or_else(|| st.node.clone()).unwrap_or_else(|| self.node.clone());
         let reason = str_of(a, "reason").unwrap_or_default();
         let out = self.relay.write("approval_request", json!({
             "type": a.get("type"), "node": a.get("node"), "reason": reason,

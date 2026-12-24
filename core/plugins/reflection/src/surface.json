@@ -447,6 +447,11 @@
      "name": "include_stopped",
      "type": "boolean",
      "description": "List stopped sessions too."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "description": "One short row for each session: name, id, scope, state, what it needs, and its link. Use it to find a session."
     }
    ]
   },

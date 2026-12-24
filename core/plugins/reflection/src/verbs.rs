@@ -81,6 +81,14 @@ fn over_limit(level: Option<&Value>) -> Option<Value> {
     awm_trust::trust::check_effort(level).err().map(|e| reason(&e.to_string()))
 }
 
+/// What finds a session and says what it waits for, without the empty fields.
+fn brief_row(r: &Value) -> Value {
+    let scope = [text(r, "project"), text(r, "scope")].into_iter().flatten().collect::<Vec<_>>().join("/");
+    let link = r["open"]["value"].as_str().or(text(r, "link"));
+    let all = [("name", text(r, "name")), ("id", text(r, "session_id")), ("node", text(r, "node")), ("scope", Some(scope.as_str())), ("state", text(r, "state")), ("needs", text(r, "needs")), ("link", link)];
+    Value::Object(all.into_iter().filter_map(|(k, v)| Some((k.to_string(), json!(v.filter(|v| !v.is_empty())?)))).collect())
+}
+
 impl<G: Gateway> App<G> {
     /// Run `verb` for `frame`'s caller. Every failure answers `{ok: false, error}`.
     pub async fn handle(self: &Arc<Self>, verb: &str, frame: &Frame, args: &Value) -> Value {
@@ -568,7 +576,9 @@ impl<G: Gateway> App<G> {
     /// Every session of every provider. A provider that fails, or that a failed call left marked
     /// down, adds an entry to `errors`, and the verb still answers.
     async fn list_other(&self, frame: &Frame, args: &Value) -> Value {
-        let fwd = Value::Object(declared(args));
+        let mut fwd = declared(args);
+        let brief = truthy(fwd.remove("brief").as_ref());
+        let fwd = Value::Object(fwd);
         let (providers, down) = self.providers_and_down().await;
         let asks = providers.iter().map(|p| self.harness_call(p, "list", fwd.clone()));
         let answers = join_all(asks).await;
@@ -627,6 +637,10 @@ impl<G: Gateway> App<G> {
                     r[key] = Value::Null;
                 }
             }
+        }
+        if brief {
+            rows = rows.iter().map(brief_row).collect();
+            extras.clear();
         }
         let mut out = json!({"ok": true, "sessions": rows});
         if !errors.is_empty() {
