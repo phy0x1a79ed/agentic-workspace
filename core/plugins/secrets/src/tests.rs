@@ -6,7 +6,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use super::*;
 use crate::desk::{on_site, Answer, Purchase, Use};
-use crate::vault::{item_of, Item, Level, Secret, Vault};
+use crate::vault::{item_of, Item, Kind, Level, Secret, Vault};
 
 struct Place(Level, Mutex<Vec<Value>>);
 
@@ -201,4 +201,27 @@ fn a_page_is_the_items_site_only_on_a_saved_host_or_under_it() {
     ] {
         assert_eq!(on_site(host, &saved), want, "{host}");
     }
+}
+
+/// Against a real Vaultwarden and Bitwarden's client: `AWM_SECRETS_TEST` names the server and the
+/// client, and the plugin's own credentials come from the environment. Without it this passes.
+#[tokio::test]
+async fn bitwardens_client_reads_each_place_and_only_its_own() {
+    let Ok(at) = std::env::var("AWM_SECRETS_TEST") else {
+        eprintln!("skipped: no test vault");
+        return;
+    };
+    let (server, bw) = at.split_once(' ').unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = crate::Config { server: server.into(), bw: bw.into(), door: "/x".into(), browser_uid: 0, seat: "s".into(), seat_node: "n".into() };
+    let (everyday, ask) = (vault::Bw::new(Level::Everyday, &cfg, dir.path()), vault::Bw::new(Level::Ask, &cfg, dir.path()));
+    let (a, b) = tokio::join!(everyday.items(), ask.items());
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_eq!(a.iter().map(|i| (i.name.as_str(), i.kind, i.hosts.clone())).collect::<Vec<_>>(), [("bank", Kind::Login, vec!["bank.example".to_string()])]);
+    assert_eq!(b.iter().map(|i| (i.name.as_str(), i.kind)).collect::<Vec<_>>(), [("card", Kind::Card)]);
+    let at = std::time::Instant::now();
+    assert_eq!(everyday.secret(&a[0].id).await.unwrap().0, json!({"username": "ann", "password": "hunter2"}));
+    eprintln!("one secret took {:.1?}", at.elapsed());
+    assert_eq!(ask.secret(&b[0].id).await.unwrap().0["number"], "4242424242424242");
+    assert!(everyday.secret(&b[0].id).await.is_err(), "a place does not read the other's items");
 }
