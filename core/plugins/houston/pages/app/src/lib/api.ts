@@ -1,6 +1,6 @@
 import { Live } from './live';
 import type {
-  Accounts, ConvPage, EventAnswer, EventEntry, FileText, Fleet, FolderList, History, Job, Join, LivePush, Me, ModelsAnswer, NodeStatus,
+  Accounts, ConvPage, EventAnswer, EventEntry, Exhibit, FileText, Fleet, FolderList, Gallery, History, Job, Join, LivePush, Me, ModelsAnswer, NodeStatus, Pick,
   Platform, SeatRow, Selected, Session, Settings, Tree, WorkList, WorkOutput,
 } from './types';
 
@@ -153,6 +153,18 @@ export class Api {
     return this.request('POST', `${this.sessionPath(node, id)}/work/${encodeURIComponent(work)}/stop`, {});
   }
 
+  // Exhibits.
+  gallery(node: string, id: string): Promise<Gallery> { return this.request('GET', `${this.sessionPath(node, id)}/exhibits`); }
+  /** One exhibit by its id or its place, of any project. */
+  exhibit(node: string, id: string, ref: string): Promise<Exhibit> { return this.request('GET', `${this.sessionPath(node, id)}/exhibits/one/${encodeURIComponent(ref)}`); }
+  seenExhibit(node: string, id: string, exhibit: string, version: number): Promise<unknown> {
+    return this.request('POST', `${this.sessionPath(node, id)}/exhibits/seen`, { id: exhibit, version });
+  }
+  /** `waits` says that Houston holds the comment until the session's plan is answered. */
+  comment(node: string, id: string, c: Pick & { text: string; exhibit?: string; title: string; path: string }): Promise<{ waits: boolean }> {
+    return this.request('POST', `${this.sessionPath(node, id)}/comment`, c);
+  }
+
   // Systems.
   history(after?: number): Promise<History> { return this.request('GET', `/api/history?${qs({ after })}`); }
   accounts(): Promise<Accounts> { return this.request('GET', '/api/accounts'); }
@@ -184,8 +196,13 @@ export class Api {
   }
 
   /** Where a file's bytes are served: an image shows inline, anything else downloads. */
-  rawUrl(node: string, path: string, download = false): string {
-    return this.filesPath(node, 'raw', download ? { path, download: '1' } : { path });
+  rawUrl(node: string, path: string, download = false, version: number | null = null): string {
+    return this.filesPath(node, 'raw', { path, ...(download && { download: '1' }), ...(version !== null && { v: String(version) }) });
+  }
+
+  /** An HTML or SVG file as a page that runs in an origin of its own. The version makes the browser read a changed file again. */
+  sealedUrl(node: string, path: string, version: number | null = null): string {
+    return this.filesPath(node, 'sealed', version === null ? { path } : { path, v: String(version) });
   }
 
   /** The status the server gives a file's raw route, read from the headers alone. */

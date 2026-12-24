@@ -762,6 +762,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "awm-icons"
+version = "0.1.0"
+
+[[package]]
 name = "awm-index"
 version = "0.1.0"
 dependencies = [
@@ -1207,6 +1211,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "awm-icons",
  "awm-plugin-sdk 0.4.0",
  "awm-trust 0.4.0",
  "axum",
@@ -1217,6 +1222,7 @@ dependencies = [
  "hex",
  "mime_guess",
  "rand 0.8.8",
+ "regex",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1254,6 +1260,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "awm-embed",
+ "awm-icons",
  "awm-kb-guide",
  "awm-kb-journals",
  "awm-kb-papers",
@@ -1267,6 +1274,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
 ]

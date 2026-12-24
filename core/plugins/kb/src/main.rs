@@ -4,6 +4,7 @@
 //! Each search source keeps its own LanceDB database under `services/kb/lance/<source>/`, and
 //! search federates them in-process and asks peers over the hub. The model loads once here.
 
+mod icons;
 mod vectors;
 
 use std::path::Path;
@@ -124,12 +125,14 @@ async fn run(awm_dir: &Path) -> anyhow::Result<()> {
     sources.extend(papers.clone().map(|p| p as Arc<dyn Source>));
     let papers_spec = awm_kb_papers::spec();
     let known = awm_kb_search::request::Kinds([(papers_spec.name, (papers_spec.fields, papers_spec.hit))].into_iter().collect());
-    let search = awm_kb_search::Search::with_hub(&services.join("search"), sources, known, model, hub.clone())?;
+    let search = awm_kb_search::Search::with_hub(&services.join("search"), sources, known, model.clone(), hub.clone())?;
+    let icons = icons::Icons::new(awm_dir, model);
 
     let svc = awm_kb_journals::register(svc, journals.clone());
     let svc = awm_kb_search::register(svc, Arc::new(search));
     let svc = awm_kb_transcripts::register(svc, transcripts.clone());
     let svc = vectors::register(svc, journals.clone(), transcripts.clone());
+    let svc = icons::register(svc, icons.clone());
     let start_ctx = ctx.clone();
     svc.on_start(async move {
         awm_kb_transcripts::start(&transcripts).await?;
@@ -144,6 +147,11 @@ async fn run(awm_dir: &Path) -> anyhow::Result<()> {
                 Ok(())
             });
         }
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = icons.load() {
+                tracing::warn!("kb: no icon search: {e:#}");
+            }
+        });
         journals.start(ctx);
         guide.follow(hub);
         trilium.start();

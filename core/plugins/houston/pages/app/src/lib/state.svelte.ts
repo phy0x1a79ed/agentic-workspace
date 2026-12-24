@@ -3,13 +3,14 @@ import { Conversation } from '../chat/conversation.svelte';
 import { store } from './format';
 import { forecast } from './quota';
 import { hashOf, parseHash, type Tab, type View } from './route';
-import type { Account, EventEntry, Fleet, ModelsAnswer, NodeStatus, Platform, QuotaRow, SeatRow, Selected, Session, Work, WorkList } from './types';
+import type { Account, EventEntry, Exhibit, Fleet, Gallery, ModelsAnswer, NodeStatus, Platform, QuotaRow, SeatRow, Selected, Session, Work, WorkList } from './types';
 import { labelOf } from '../home/seats';
 
-/** What slides over Status: one agent's chat, a command's output, an exhibit, or a file. */
+/** What slides over Status: one agent's chat, a command's output, a question or plan, an exhibit by its id or place, or a file. */
 export type Sub =
   | { kind: 'work'; work: Work }
   | { kind: 'entry'; id: string }
+  | { kind: 'exhibit'; ref: string }
   | { kind: 'file'; node: string; path: string };
 
 export interface Choice { node: string; platform: Platform; model: string; effort: string }
@@ -62,6 +63,13 @@ class App {
   conv = $state.raw<Conversation | null>(null);
   work = $state.raw<WorkList | null>(null);
   workError = $state('');
+  /** The exhibits of the open session's project. */
+  gallery = $state.raw<Gallery | null>(null);
+  galleryError = $state('');
+  /** Exhibits that a link named, by the link's own words. Null is one that is gone. */
+  private linked = $state.raw<Record<string, Exhibit | null>>({});
+  /** The open group of the gallery. Empty is the questions and approvals. */
+  group = $state('');
 
   desk = $state(false);
   home = $state(true);
@@ -90,9 +98,6 @@ class App {
   /** The share panel stands where the keyboard was. */
   sharing = $state(false);
 
-  /** The exhibit that a line of the chat led to. */
-  focus = $state('');
-
   // What one part asks of another: the chat to go to its end, the message box to take text, the top bar where its bars are.
   follow?: () => void;
   putBack?: (text: string) => void;
@@ -116,6 +121,13 @@ class App {
   asking = $derived(new Set(this.open.filter((e) => e.waiting).map((e) => e.session)));
   running = $derived((this.work?.work ?? []).filter((w) => w.state === 'running'));
   sub = $derived(this.subs.at(-1) ?? null);
+  /** On a wide screen, a document takes the middle and the chat stands beside it. */
+  stage = $derived.by(() => {
+    const s = this.sub;
+    if (!this.desk || !s || s.kind === 'work') return false;
+    const kind = s.kind === 'entry' ? this.entry(s.id)?.kind : null;
+    return kind !== 'question' && kind !== 'approval';
+  });
 
   /** The session whose retire went out, and the ended one that the person opened again. */
   private leavingId = $state('');
@@ -155,6 +167,7 @@ class App {
         if (this.seatsDue()) void this.loadSeats();
       }
       else if (p.t === 'events') this.takeOpen(p.open);
+      else if (p.t === 'exhibits') { if (this.gallery?.project === p.project || this.subs.some((s) => s.kind === 'exhibit')) void this.exhibitsChanged(); }
       else if (p.t === 'conv' && p.node === this.selected?.node && p.id === this.selected.id) this.workSoon();
     });
     this.api.startLive();
@@ -250,7 +263,7 @@ class App {
   private workSoon(): void {
     clearTimeout(this.workTimer);
     if (!this.desk && !this.view && !this.subs.length) return;
-    this.workTimer = setTimeout(() => void this.loadWork(), WORK_AFTER_MS);
+    this.workTimer = setTimeout(() => { void this.loadWork(); void this.exhibitsChanged(); }, WORK_AFTER_MS);
   }
 
   async loadWork(): Promise<void> {
@@ -262,6 +275,60 @@ class App {
     } catch (e) {
       if (this.selected === s) this.workError = e instanceof ApiError && e.status === 501 ? '' : problem(e);
     }
+  }
+
+  /** Whether the gallery is on the screen. */
+  private browsing = () => (this.desk ? this.view || this.last : this.view) === 'exhibits';
+
+  /** A file changes without a word to Houston, so the exhibits on the screen are read again when the session does something. */
+  private async exhibitsChanged(): Promise<void> {
+    if (this.browsing()) await this.loadGallery();
+    // What the gallery just read needs no read of its own.
+    const read = (ref: string) => this.browsing() && !!this.gallery?.exhibits.some((x) => x.id === ref);
+    const open = this.subs.flatMap((s) => (s.kind === 'exhibit' && !read(s.ref) ? [s.ref] : []));
+    this.linked = Object.fromEntries(Object.entries(this.linked).filter(([ref]) => open.includes(ref)));
+    for (const ref of open) void this.readExhibit(ref);
+  }
+
+  async loadGallery(): Promise<void> {
+    const s = this.selected;
+    if (!s) return;
+    try {
+      const got = await this.api.gallery(s.node, s.id);
+      if (this.selected === s) { this.gallery = got; this.galleryError = ''; }
+    } catch (e) { if (this.selected === s) this.galleryError = problem(e); }
+  }
+
+  /** An exhibit by its id or place. Undefined is not known yet, and null is gone. */
+  exhibit(ref: string): Exhibit | null | undefined {
+    return ref in this.linked ? this.linked[ref] : this.gallery?.exhibits.find((x) => x.id === ref || x.place === ref);
+  }
+  async readExhibit(ref: string): Promise<Exhibit | null | undefined> {
+    const s = this.selected;
+    if (!s) return undefined;
+    try {
+      const x = await this.api.exhibit(s.node, s.id, ref);
+      if (this.selected === s) this.linked = { ...this.linked, [ref]: x, [x.id]: x };
+      return x;
+    } catch (e) {
+      if (!(e instanceof ApiError) || e.status !== 404) return undefined;
+      if (this.selected === s) this.linked = { ...this.linked, [ref]: null };
+      return null;
+    }
+  }
+  async openExhibit(ref: string): Promise<void> {
+    const x = this.exhibit(ref) ?? (await this.readExhibit(ref));
+    if (x) this.push({ kind: 'exhibit', ref: x.id });
+    else this.toast(x === null ? 'This exhibit is gone' : 'The exhibit did not load');
+  }
+  /** Takes the dot away, here and on the person's other devices. */
+  seen(x: Exhibit): void {
+    const s = this.selected;
+    if (!s || !x.fresh || x.version === null) return;
+    const read = (y: Exhibit) => (y.id === x.id ? { ...y, fresh: false } : y);
+    if (this.gallery) this.gallery = { ...this.gallery, exhibits: this.gallery.exhibits.map(read) };
+    this.linked = Object.fromEntries(Object.entries(this.linked).map(([ref, y]) => [ref, y && read(y)]));
+    void this.api.seenExhibit(s.node, s.id, x.id, x.version).catch(() => {});
   }
 
   async loadSeats(): Promise<void> {
@@ -302,6 +369,10 @@ class App {
       if (said && s) this.born = s.id;
       this.work = null;
       this.plan = null;
+      this.gallery = null;
+      this.galleryError = '';
+      this.linked = {};
+      this.group = '';
       this.subs = [];
       this.conv = s ? new Conversation(this.api, s.node, s.id, said) : null;
       if (!this.isMachine) this.tty = false;

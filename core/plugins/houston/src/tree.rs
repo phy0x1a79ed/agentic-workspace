@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 use self::likeness::{pair, Item, Known, Links, Order, Vectors};
 use crate::fleet::Fleet;
 use crate::sessions::{platform_of, RunState, Session, Snapshot};
-use crate::util::{self, cut, lock, now_ms, text};
+use crate::util::{self, cut, kept, lock, now_ms, text};
 
 const TTL: Duration = Duration::from_secs(300);
 const PAGE: usize = 200;
@@ -231,7 +231,7 @@ struct Places {
 
 impl Places {
     fn open(file: PathBuf) -> Places {
-        let kept = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let kept = kept(&file);
         Places { file, kept: Mutex::new(kept) }
     }
 
@@ -540,10 +540,6 @@ fn give_hues(hues: &mut BTreeMap<String, u16>, row: &[&String]) -> bool {
         given = true;
     }
     given
-}
-
-fn kept<T: Default + serde::de::DeserializeOwned>(file: &Path) -> T {
-    std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
 impl TreeCache {

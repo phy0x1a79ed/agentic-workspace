@@ -1,5 +1,5 @@
 # The genai core plugin binary (static musl) that a deploy places at <AWM_DIR>/bin/genai.
 # Written by the deploy on mizar (scripts/refresh-pins.sh). Do not edit.
-version=genai-c41931375291
-file=awm-plugin-genai-c41931375291-linux-x86_64-musl
-sha256=fab4080cd3cd939c223bbdd540f676eadbafac3711b46246e0d3026777748235
+version=genai-095603975927
+file=awm-plugin-genai-095603975927-linux-x86_64-musl
+sha256=ec3ddd21d35b5271c26ab036322b387de1abd51e3ae1d708b85607e8a0d0695d

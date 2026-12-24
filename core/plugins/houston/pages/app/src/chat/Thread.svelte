@@ -49,6 +49,14 @@
     last = box.scrollTop;
   }
 
+  function toRow({ key, off = 0 }: { key?: string; off?: number }): boolean {
+    const row = key && box?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`);
+    if (!row || !box) return false;
+    box.scrollTop += row.getBoundingClientRect().top - box.getBoundingClientRect().top - off;
+    last = box.scrollTop;
+    return true;
+  }
+
   // First load: put the reader where they left, else at the end.
   $effect(() => {
     if (conv.loaded && !ready) void restore();
@@ -64,10 +72,7 @@
     from = at >= 0 ? Math.max(0, at - 20) : Math.max(0, rows.length - START_ROWS);
     ready = true;
     await tick();
-    const target = at >= 0 ? box?.querySelector<HTMLElement>(`[data-key="${CSS.escape(saved!.key!)}"]`) : null;
-    if (target && box) box.scrollTop += target.getBoundingClientRect().top - box.getBoundingClientRect().top - (saved?.off ?? 0);
-    else toEnd();
-    if (box) last = box.scrollTop;
+    if (at < 0 || !toRow(saved!)) toEnd();
     atEnd = isEnd();
   }
 
@@ -79,7 +84,15 @@
   });
   $effect(() => {
     if (!box) return;
-    const resized = new ResizeObserver(() => { if (ready && atEnd) toEnd(); });
+    // Another width breaks the lines anew, so the row that the reader was at goes back to where it was.
+    let wide = box.clientWidth;
+    const resized = new ResizeObserver(() => {
+      if (!ready || !box) return;
+      const turned = box.clientWidth !== wide;
+      wide = box.clientWidth;
+      if (atEnd) toEnd();
+      else if (turned && place.get()) toRow(JSON.parse(place.get()!));
+    });
     resized.observe(box);
     return () => resized.disconnect();
   });

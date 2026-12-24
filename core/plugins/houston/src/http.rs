@@ -16,8 +16,10 @@ use serde_json::{json, Value};
 use tower_http::compression::{CompressionLayer, CompressionLevel};
 
 use crate::conv::{self, Failure, ReadQuery, Target};
+use crate::comments::{self, Comments};
 use crate::drafts::{Draft, Drafts};
 use crate::events::{self, Entry, Events, Kind, State as Closed};
+use crate::exhibits::{self, Exhibits};
 use crate::files;
 use crate::fleet::Fleet;
 use crate::gate::{Browser, Gate, Refusal, SUBJECT};
@@ -74,6 +76,8 @@ pub struct App {
     pub facts: facts::Facts,
     pub expiry: crate::expiry::Expiry,
     pub seats: Seats,
+    pub exhibits: Exhibits,
+    pub comments: Comments,
 }
 
 /// An error answer, `{error, detail}`.
@@ -86,6 +90,10 @@ pub struct ApiError {
 impl ApiError {
     pub fn new(status: u16, code: &str, detail: &str) -> ApiError {
         ApiError { status, body: json!({"error": code, "detail": detail}) }
+    }
+
+    pub fn detail(&self) -> String {
+        self.body["detail"].as_str().unwrap_or("refused").into()
     }
 
     pub fn with(mut self, key: &str, value: Value) -> ApiError {
@@ -384,17 +392,19 @@ fn said(text: &Option<String>) -> Option<&str> {
     text.as_deref().map(str::trim).filter(|t| !t.is_empty())
 }
 
-/// Put `message` into the session: its seat's line, `send`, or `resume` with it as the prompt when the session has stopped.
 async fn tell(app: &App, entry: &Entry, message: &str) -> Result<(), ApiError> {
-    let target = app.target(&entry.node, &entry.session)?;
-    let message = &notes::write(message, &[]);
-    if let Some(seat) = app.seats.of(app, &entry.node, &entry.session).await {
+    deliver(app, &app.target(&entry.node, &entry.session)?, &notes::write(message, &[])).await
+}
+
+/// Put `message` into the session: its seat's line, `send`, or `resume` with it as the prompt when the session has stopped.
+pub async fn deliver(app: &App, target: &Target, message: &str) -> Result<(), ApiError> {
+    if let Some(seat) = app.seats.of(app, &target.node, &target.id).await {
         return app.seats.post(app, &seat, message).await.map(drop);
     }
-    if ended(app, &target) {
-        return Ok(conv::resume(app.fleet.as_ref(), &target, message).await?);
+    if ended(app, target) {
+        return Ok(conv::resume(app.fleet.as_ref(), target, message).await?);
     }
-    match conv::send(app.fleet.as_ref(), &target, message).await? {
+    match conv::send(app.fleet.as_ref(), target, message).await? {
         sent if sent["submitted"] == json!(true) => Ok(()),
         _ => Err(ApiError::new(502, "not_sent", "the session did not take the message")),
     }
@@ -569,7 +579,7 @@ async fn portal(State(app): State<Arc<App>>, Query(q): Query<Portal>) -> Respons
 
 fn csp(settings: &Settings) -> String {
     format!(
-        "default-src 'self'; frame-src {approver}; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; connect-src 'self' wss://{host}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "default-src 'self'; frame-src 'self' {approver}; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; connect-src 'self' wss://{host}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
         approver = settings.approver,
         host = settings.host
     )
@@ -639,6 +649,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/history", get(facts::history))
         .route("/api/live", get(live::upgrade))
         .merge(files::routes())
+        .merge(exhibits::routes())
+        .merge(comments::routes())
         .route("/api/term/{node}", get(term::upgrade))
         .route("/api/term/{node}/shell", get(term::running).post(term::end_shell))
         .route("/api/voice", get(voice::upgrade))
@@ -695,6 +707,8 @@ pub mod tests {
             facts: Default::default(),
             expiry: crate::expiry::Expiry::open(state.path().join("sign-ins-seen.json")),
             seats: Default::default(),
+            exhibits: Exhibits::open(state.path()),
+            comments: Comments::open(state.path()),
             fleet,
         });
         Site { router: router(app.clone()), app, fake, signed_in, _state: state }
@@ -720,7 +734,7 @@ pub mod tests {
         let site = site();
         let (status, headers, body) = ask(&site, Method::GET, "/api/me", &HeaderMap::new(), HOST, "").await;
         assert_eq!((status, body["error"].as_str()), (StatusCode::UNAUTHORIZED, Some("signin")));
-        assert!(headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains("frame-src https://auth.example.test"));
+        assert!(headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains("frame-src 'self' https://auth.example.test"));
         let mut page = HeaderMap::new();
         page.insert(header::ACCEPT, HeaderValue::from_static("text/html"));
         let (status, headers, _) = ask(&site, Method::GET, "/", &page, HOST, "").await;

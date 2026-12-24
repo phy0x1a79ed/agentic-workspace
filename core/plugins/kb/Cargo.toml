@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 awm-embed.workspace = true
+awm-icons.workspace = true
 awm-kb-guide = { path = "../../crates/awm-kb-guide" }
 awm-kb-journals = { path = "../../crates/awm-kb-journals" }
 awm-kb-papers = { path = "../../crates/awm-kb-papers" }
@@ -28,3 +29,6 @@ clap.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
