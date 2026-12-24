@@ -261,6 +261,6 @@ This file holds one section per closed topic of the helper agent interview, in t
 
 **Tony's words.** "defer conversation to another session". Calls through Discord "may be awkward due toi the multiple hops of STT, TTS, etc".
 
-**Design.** Deferred to another session. The open state is in the journal post of 2026-12-23 tagged `conversation`.
+**Design.** Deferred to another session. The open state is in journal post f732f25f-268d-4913-a6ee-e03f970b18ed (tag `deferred`).
 
 **Where it landed.** Not built.
