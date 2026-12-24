@@ -10,7 +10,7 @@ Track open questions about the information that manuscripts, figures and other p
 
 ## Waiting on the user
 
-- Feedback: a tap captures the exhibit, the spot (a sentence with a little before and after, a figure mark and its data row, an HTML element and its text) and posts the comment to the chat as a quote with a link back?
+- Feedback: a tap captures the exhibit, the spot (a sentence with a little before and after, a figure mark and its data row, an HTML element and its text) and posts the comment to the chat as a quote with a link back, while the agent gets the same spot as structured data? Asked, not yet answered.
 
 ## Preferences
 
@@ -43,6 +43,10 @@ Track open questions about the information that manuscripts, figures and other p
 ## Workers
 
 None active.
+
+## Side work
+
+- 2026-12-23 — Tony's Houston mock comments on the board, Home and Seats were done here: Reset all, frosted search, Seats changes. With Tony's OK, the Seats/Secretary work went to secretary/design as journal post 3dac90ed-b602-47bb-92d0-17edae1f166e in awm/feat-secretary. That session sat at a modal prompt and could not be messaged live. Mock version 1798081726-0885. houston-gui/redesign has retired with no successor.
 
 ## Closed
 
