@@ -114,7 +114,7 @@ soft = true
 # alcor's open approval requests, for the Events list.
 [[calls]]
 tool = "operations"
-verbs = ["open_requests"]
+verbs = ["open_requests", "approval_request"]
 soft = true
 
 # alcor's machine samples and roster, for the Systems page. The verbs answer this plugin and the plugins of alcor only.

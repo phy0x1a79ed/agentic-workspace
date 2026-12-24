@@ -11,59 +11,54 @@ use crate::fleet::Fleet;
 
 const AHEAD_MS: i64 = 14 * 24 * 3600 * 1000;
 
-/// The open ask about each sign-in seen, by `<node>/<platform>`, in a file that outlives a
+/// The last warning about each sign-in seen, by `<node>/<platform>`, in a file that outlives a
 /// restart. A machine nobody signed in on has no entry.
 pub struct Expiry {
     file: PathBuf,
-    known: tokio::sync::Mutex<BTreeMap<String, Option<String>>>,
+    warned: tokio::sync::Mutex<BTreeMap<String, Option<String>>>,
 }
 
-/// Why this sign-in needs Tony, or None while it is good.
-fn due(row: &Value, now_ms: i64) -> Option<String> {
+/// The stage a sign-in is at and what Tony reads about it, or None while it is good.
+fn due(row: &Value, now_ms: i64) -> Option<(&'static str, String)> {
     let (node, claude) = (row["node"].as_str().unwrap_or_default(), row["platform"] == "cc");
     let (who, login) = if claude { ("Claude", "claude auth login") } else { ("Codex", "codex login") };
     let fix = format!("Run `{login}` there. Agents on it stop without it.");
     if row["signed_in"] == json!(false) {
-        return Some(format!("{who}'s sign-in on {node} has ended. {fix}"));
+        return Some(("ended", format!("{who}'s sign-in on {node} has ended. {fix}")));
     }
     let ends = row["expires_at"].as_i64().filter(|t| t - now_ms <= AHEAD_MS)?;
     let local = chrono::DateTime::from_timestamp_millis(ends)?.with_timezone(&chrono::FixedOffset::west_opt(7 * 3600)?);
-    Some(format!("{who}'s sign-in on {node} ends on {}. {fix}", local.format("%A %-d %B at %-H:%M")))
+    Some(("soon", format!("{who}'s sign-in on {node} ends on {}. {fix}", local.format("%A %-d %B at %-H:%M"))))
 }
 
 impl Expiry {
     pub fn open(file: PathBuf) -> Expiry {
-        let known = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Expiry { file, known: tokio::sync::Mutex::new(known) }
+        let warned = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        Expiry { file, warned: tokio::sync::Mutex::new(warned) }
     }
 
-    /// Ask Tony once about each sign-in that ends soon or has ended, and withdraw the ask once
-    /// it is good again. A row that says nothing, as of a machine that is away, changes nothing.
+    /// Tell Tony once when a sign-in ends soon, and once when it has ended. A row that says
+    /// nothing, as of a machine that is away, changes nothing.
     pub async fn watch(&self, fleet: &dyn Fleet, accounts: &Value, now_ms: i64) {
-        let mut known = self.known.lock().await;
-        let before = known.clone();
+        let mut warned = self.warned.lock().await;
+        let before = warned.clone();
         for row in accounts["accounts"].as_array().into_iter().flatten().filter(|r| r["signed_in"].is_boolean() && (r["platform"] == "cc" || r["platform"] == "cx")) {
             let key = format!("{}/{}", row["node"].as_str().unwrap_or_default(), row["platform"].as_str().unwrap_or_default());
             if row["signed_in"] == json!(true) {
-                known.entry(key.clone()).or_default();
+                warned.entry(key.clone()).or_default();
             }
-            let Some(asked) = known.get_mut(&key) else { continue };
-            match (due(row, now_ms), asked.clone()) {
-                (Some(reason), None) => match fleet.call("operations", "approval_request", json!({"type": "ask", "reason": reason}), APPROVER_NODE, CALL_TIMEOUT).await {
-                    Ok(out) if out["request_id"].is_string() => *asked = out["request_id"].as_str().map(str::to_string),
+            let Some(last) = warned.get_mut(&key) else { continue };
+            match due(row, now_ms) {
+                None => *last = None,
+                Some((stage, _)) if last.as_deref() == Some(stage) => {}
+                Some((stage, reason)) => match fleet.call("operations", "approval_request", json!({"type": "ask", "reason": reason}), APPROVER_NODE, CALL_TIMEOUT).await {
+                    Ok(out) if out["request_id"].is_string() => *last = Some(stage.into()),
                     other => tracing::warn!("houston: Tony was not told that a sign-in ends ({key}): {other:?}"),
                 },
-                (None, Some(id)) => {
-                    *asked = None;
-                    if let Err(e) = fleet.call("operations", "approval_cancel", json!({"request_id": id}), APPROVER_NODE, CALL_TIMEOUT).await {
-                        tracing::info!("houston: the ask about {key} stays open: {e}");
-                    }
-                }
-                _ => {}
             }
         }
-        if *known != before {
-            if let Err(e) = crate::util::save(&self.file, &*known) {
+        if *warned != before {
+            if let Err(e) = crate::util::save(&self.file, &*warned) {
                 tracing::warn!("houston: could not keep the sign-ins seen: {e}");
             }
         }
@@ -76,7 +71,7 @@ mod tests {
     use crate::fleet::tests::Fake;
 
     #[tokio::test]
-    async fn tony_is_asked_once_two_weeks_before_a_sign_in_ends_and_the_ask_goes_when_he_renews() {
+    async fn tony_is_told_once_two_weeks_before_a_sign_in_ends_and_once_when_it_has() {
         const DAY: i64 = 24 * 3600 * 1000;
         // 17 January 2027, 09:55 in British Columbia.
         let ends = 1_800_204_900_000;
@@ -84,7 +79,6 @@ mod tests {
         let file = dir.path().join("sign-ins-seen.json");
         let fake = Fake::new(&[("mizar", true)]);
         fake.say("alcor", "approval_request", json!({"ok": true, "request_id": "q1"}));
-        fake.say("alcor", "approval_cancel", json!({"ok": true}));
         let row = |signed_in: Value, expires_at: Value| json!({"accounts": [
             {"node": "mizar", "platform": "cc", "signed_in": signed_in, "expires_at": expires_at},
             {"node": "deneb", "platform": "cc", "signed_in": false, "expires_at": null},
@@ -101,13 +95,18 @@ mod tests {
             watch(row(json!(true), json!(ends)), now).await;
         }
         watch(row(Value::Null, Value::Null), ends - 11 * DAY).await;
-        watch(row(json!(false), Value::Null), ends + DAY).await;
         let got = asked();
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!(got[0].1["reason"], "Claude's sign-in on mizar ends on Sunday 17 January at 9:55. Run `claude auth login` there. Agents on it stop without it.");
-        watch(row(json!(true), json!(ends + 60 * DAY)), ends + DAY).await;
-        assert_eq!(asked(), [("approval_cancel".to_string(), json!({"request_id": "q1"}))]);
-        watch(row(json!(false), Value::Null), ends + 2 * DAY).await;
-        assert_eq!(asked()[0].1["reason"], "Claude's sign-in on mizar has ended. Run `claude auth login` there. Agents on it stop without it.");
+        for now in [ends + DAY, ends + 2 * DAY] {
+            watch(row(json!(false), Value::Null), now).await;
+        }
+        let got = asked();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].1["reason"], "Claude's sign-in on mizar has ended. Run `claude auth login` there. Agents on it stop without it.");
+        watch(row(json!(true), json!(ends + 60 * DAY)), ends + 3 * DAY).await;
+        assert!(asked().is_empty(), "a renewed sign-in says nothing");
+        watch(row(json!(true), json!(ends + 60 * DAY)), ends + 50 * DAY).await;
+        assert_eq!(asked().len(), 1, "and its own end is warned about anew");
     }
 }
