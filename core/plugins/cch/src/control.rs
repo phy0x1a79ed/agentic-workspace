@@ -185,8 +185,19 @@ impl<L: Lane> Screen<L> {
         Ok(self.lane.press(key).await?)
     }
 
-    /// What is typed in the prompt box, or `None` when no box shows. The daemon replays only the
-    /// latest output, which can hold part of a box, so any answer but an empty one is asked for again.
+    /// The line that marks an open dialog, or `None`. The daemon replays only the latest output, which
+    /// can lack the prompt box, and then the agent's own words can look like a dialog. So a dialog
+    /// counts only when it still shows after a repaint.
+    async fn dialog(&mut self) -> Result<Option<String>, ControlError> {
+        let seen = guards::modal_on_screen(&self.lane.read().await?);
+        if seen.is_none() || !self.lane.repaint().await? {
+            return Ok(seen);
+        }
+        Ok(guards::modal_on_screen(&self.lane.read().await?))
+    }
+
+    /// What is typed in the prompt box, or `None` when no box shows. As in [`Screen::dialog`], the
+    /// replay can hold part of a box, so any answer but an empty one is asked for again.
     async fn typed(&mut self) -> Result<Option<String>, ControlError> {
         let seen = guards::typed_in_prompt(&self.lane.read().await?);
         if seen.as_deref() == Some("") || !self.lane.repaint().await? {
@@ -553,11 +564,11 @@ async fn modal_refusal<E: Effects>(
         );
         return Ok(Some(with(refused(t, &why), json!({"kind": "modal"}))));
     }
-    if let Some(marker) = guards::modal_on_screen(&screen.read().await?) {
+    if let Some(line) = screen.dialog().await? {
         let why = format!(
             "{} is showing a modal or permission prompt (seen: {}), and a keystroke would answer it; nothing was sent",
             t.label(),
-            py_repr(marker)
+            py_repr(&line)
         );
         return Ok(Some(with(refused(t, &why), json!({"kind": "modal"}))));
     }
@@ -1785,7 +1796,7 @@ async fn answer_on<E: Effects>(
     if let Some(other) = guards::modal_on_screen(&screen) {
         return Ok(json!({
             "ok": false, "answered": false, "dialog": false,
-            "reason": format!("a different prompt was showing instead ({}); nothing was pressed", py_repr(other)),
+            "reason": format!("a different prompt was showing instead ({}); nothing was pressed", py_repr(&other)),
         }));
     }
     Ok(json!({"ok": true, "answered": false, "dialog": false, "detail": "no confirm dialog appeared"}))
@@ -1952,6 +1963,8 @@ mod tests {
         // What the session paints after each Up or Down, appended to the stream.
         repaints: VecDeque<String>,
         presses: Vec<Key>,
+        // The whole screen, which a session paints when asked to redraw.
+        redraw: Option<String>,
         closed: bool,
         on_press: Option<OnPress>,
     }
@@ -2019,7 +2032,10 @@ mod tests {
             Ok(self.render())
         }
         async fn repaint(&mut self) -> Result<bool, LaneError> {
-            Ok(false)
+            let mut s = self.0.lock().unwrap();
+            let Some(whole) = s.redraw.clone() else { return Ok(false) };
+            s.frames = VecDeque::from([whole]);
+            Ok(true)
         }
         async fn press(&mut self, key: Key) -> Result<(), LaneError> {
             let hook = {
@@ -2424,6 +2440,20 @@ mod tests {
             }
             assert!(w.typed().is_empty() && w.screen().presses().is_empty() && w.sent().is_empty());
             assert!(w.screen().closed());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn words_that_look_like_a_dialog_block_only_when_a_redraw_still_shows_one() {
+        let words = "● 1. Which colour?\n  2. Do you want to see it from the side?";
+        for (whole, blocked) in [(format!("{words}\n{}", boxed("")), false), (format!("{words}\n{PROMPT}"), true)] {
+            let w = World::new();
+            let screen = FakeScreen::new(&[words]);
+            screen.0.lock().unwrap().redraw = Some(whole);
+            w.set_screen(screen);
+            let out = message(&w, Some(&sid(OTHER_JOB)), "hello", me_(), false).await.unwrap();
+            assert_eq!(out["refused"] == json!(true), blocked, "{out}");
+            assert!(!text(&out, "reason").contains("from the side"), "{out}");
         }
     }
 
