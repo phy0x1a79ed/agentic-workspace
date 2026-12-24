@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { problem } from '../lib/api';
   import { app } from '../lib/state.svelte';
   import { isPicture, withFiles } from '../lib/attached';
@@ -34,7 +34,7 @@
   let picker: HTMLInputElement | undefined = $state();
   let open = $state(false);
   let dictated = false;
-  const welcome = conv ? 'Message' : greeting();
+  const welcome = $derived(!conv && app.openings >= 0 ? untrack(() => greeting()) : '');
   const placeholder = $derived(!conv ? welcome : app.reopened ? 'A message wakes it' : 'Message');
 
   function change(t: string) {

@@ -132,7 +132,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - The New button is a pair of eyes traced from Tony's reference drawing. Home goes up like a curtain to show the page, and Back brings it down.
 - The page is an empty chat with the keyboard up. The first message starts the session. No project is asked for.
 - A line above the message box says what the session will run on, from the last choices. A tap on it opens machine, model and effort where the keyboard was. Models sit under their harness with the quota left. Each family shows once, by name, and means its latest version. Tony: "no versions, just latest like claude code". The efforts are the ones the chosen model offers.
-- The placeholder is a short welcome filled from what Houston knows, so it costs no tokens. It changes at each opening.
+- The placeholder is a short welcome filled from what Houston knows, so it costs no tokens. It changes at each opening, and a line comes back after 20 others at the earliest.
 - "Seed new session" in Status opens the page with its parent on it, which can be dropped. "New session here" in Network opens it on that machine.
 - A draft stays when Tony leaves the page.
 - Tony may start a session above High effort. Agents stay capped at High, so only the Houston service may pass the limit.
