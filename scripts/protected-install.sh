@@ -19,7 +19,7 @@ while read -r name have; do
     pin="$(plugin_pin "$root" "$name")"
     want="$(pin_field "$pin" version)"
     [ "$have" = "$want" ] || { behind+=("$name"); echo "$node: $name runs $have, and this release has $want"; }
-done < <(ssh -n "$node" 'cd /opt/awm && for d in */; do echo "${d%/} $(cat "$d/version" 2>/dev/null || echo none)"; done')
+done < <(ssh -n "$node" 'cd /opt/awm && for d in */; do [ ! -d "$d" ] || echo "${d%/} $(cat "$d/version" 2>/dev/null || echo none)"; done')
 [ "${#behind[@]}" -gt 0 ] || { echo "$node: every protected plugin is current"; exit 0; }
 [ -z "$check" ] || exit 3
 
@@ -31,7 +31,7 @@ for name in "${behind[@]}"; do
     git -C "$root" show "HEAD:core/plugins/$name/awm-plugin.toml" > "$stage/$name/awm-plugin.toml"
     pin_field "$pin" version > "$stage/$name/version"
 done
-tar -C "$stage" --owner=0 --group=0 -cz "${behind[@]}" | ssh "$node-admin" '
+tar -C "$stage" --owner=0 --group=0 -cz "${behind[@]}" | ssh -o BatchMode=yes "$node-admin" '
     set -e
     new="$(sudo mktemp -d /opt/awm/.new-XXXXXX)"
     sudo tar -xz --no-same-permissions -C "$new"
