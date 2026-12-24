@@ -13,6 +13,7 @@ use axum::{Json, Router};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use tower_http::compression::{CompressionLayer, CompressionLevel};
 
 use crate::conv::{self, Failure, ReadQuery, Target};
 use crate::drafts::{Draft, Drafts};
@@ -22,7 +23,7 @@ use crate::fleet::Fleet;
 use crate::gate::{Browser, Gate, Refusal, SUBJECT};
 use crate::handover;
 use crate::live::{self, Live};
-use crate::machines;
+use crate::facts;
 use crate::models;
 use crate::notes::{self, Note};
 use crate::services;
@@ -67,11 +68,11 @@ pub struct App {
     pub live: Live,
     pub prefs: Prefs,
     pub models: models::Held,
-    pub accounts: services::Held,
+    pub facts: facts::Facts,
 }
 
 /// An error answer, `{error, detail}`.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ApiError {
     pub status: u16,
     body: Value,
@@ -593,9 +594,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/tree", get(tree))
         .route("/api/join", get(join))
         .route("/api/models", get(models::models))
-        .route("/api/accounts", get(services::accounts))
+        .route("/api/accounts", get(facts::accounts))
         .route("/api/accounts/default", post(services::set_default))
-        .route("/api/jobs", get(services::jobs))
+        .route("/api/jobs", get(facts::jobs))
         .route("/api/settings", get(settings::read).post(settings::save))
         .route("/api/where/{id}", get(whereabouts))
         .route("/api/session/{node}/{id}/read", get(read))
@@ -616,8 +617,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/session/{node}/{id}/work/{wid}/output", get(work_output))
         .route("/api/session/{node}/{id}/work/{wid}/stop", post(work_stop))
         .route("/api/start", post(start::start))
-        .route("/api/fleet", get(machines::fleet))
-        .route("/api/history", get(machines::history))
+        .route("/api/fleet", get(facts::fleet))
+        .route("/api/history", get(facts::history))
         .route("/api/live", get(live::upgrade))
         .merge(files::routes())
         .route("/api/term/{node}", get(term::upgrade))
@@ -626,6 +627,7 @@ pub fn router(app: Arc<App>) -> Router {
         .fallback(web::serve)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
+        .layer(CompressionLayer::new().quality(CompressionLevel::Fastest))
         .with_state(app)
 }
 
@@ -672,7 +674,7 @@ pub mod tests {
             live: Live::new(),
             prefs: Prefs::open(state.path().join("settings.json")).unwrap(),
             models: Default::default(),
-            accounts: Default::default(),
+            facts: Default::default(),
             fleet,
         });
         Site { router: router(app.clone()), app, fake, signed_in, _state: state }
@@ -951,22 +953,17 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn the_machines_and_fleet_reads_need_the_sign_in_and_go_to_alcors_telemetry() {
+    async fn a_large_answer_is_compressed_for_a_browser_that_takes_it() {
         let site = site();
-        site.fake.say("alcor", "fleet", json!({"nodes": [], "services": [], "edges": [], "mesh": {"nodes": []}}));
-        site.fake.say("alcor", "history", json!({"at": 9, "step_s": 30, "nodes": {}}));
-        for uri in ["/api/history", "/api/fleet"] {
-            assert_eq!(ask(&site, Method::GET, uri, &HeaderMap::new(), HOST, "").await.0, StatusCode::UNAUTHORIZED, "{uri} signed out");
-        }
-        assert_eq!(ask(&site, Method::GET, "/api/fleet", &site.signed_in, HOST, "").await.0, StatusCode::OK);
-        let sent = site.fake.calls.lock().unwrap().iter().map(|c| (c.0.clone(), c.1.clone(), c.2.clone(), c.3.clone())).collect::<Vec<_>>();
-        assert_eq!(sent, [("alcor".into(), "telemetry".into(), "fleet".into(), json!({}))]);
-        assert_eq!(ask(&site, Method::GET, "/api/history?after=7", &site.signed_in, HOST, "").await.2["step_s"], 30);
-        assert_eq!(site.fake.calls.lock().unwrap().last().unwrap().3, json!({"after": 7}));
-        site.fake.script("alcor", "fleet", vec![Err(CallError::Unsupported)]);
-        assert_eq!(ask(&site, Method::GET, "/api/fleet", &site.signed_in, HOST, "").await.0, StatusCode::BAD_GATEWAY);
-        site.fake.say("alcor", "fleet", json!({"ok": false, "error": "refused"}));
-        assert_eq!(ask(&site, Method::GET, "/api/fleet", &site.signed_in, HOST, "").await.0, StatusCode::BAD_GATEWAY);
+        site.fake.say("alcor", "fleet", json!({"nodes": vec!["the same again"; 500]}));
+        let mut headers = site.signed_in.clone();
+        headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+        headers.insert(header::HOST, HeaderValue::from_static(HOST));
+        let mut request = Request::builder().uri("/api/fleet").body(Body::empty()).unwrap();
+        *request.headers_mut() = headers;
+        let res = site.router.clone().oneshot(request).await.unwrap();
+        assert_eq!(res.headers()[header::CONTENT_ENCODING], "gzip");
+        assert!(to_bytes(res.into_body(), 1 << 20).await.unwrap().len() < 1000);
     }
 
     #[tokio::test]

@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { build, colours, place } from './model.ts';
+import { build, colour, place } from './model.ts';
 import type { Session, Tree, TreeEdge, TreeNode } from '../lib/types.ts';
 
 const node = (id: string, project: string | null, first: number, live = false) => ({ id, title: id, node: 'oak', platform: 'cc', project, scope: null, first, last: first + 1, live, state: 'idle', private: false }) as TreeNode;
@@ -23,12 +23,10 @@ test('children follow their parent, newest first, and a branch into another proj
   assert.deepEqual(m.joins.get('b')!.map((j) => [j.other, j.how, j.out, j.edges.length]), [['a', 'from', true, 1], ['c', 'read', false, 2]]);
 });
 
-test('projects side by side differ in colour, also when the quiet ones between them are left out', () => {
-  const all = Array.from({ length: 23 }, (_, i) => `p${i}`);
-  const shown = all.filter((_, i) => i % 3 === 0);
-  const c = colours(all, shown);
-  const hue = (p: string) => Number(/\((\d+)/.exec(c.get(p)!)![1]);
-  for (let i = 1; i < shown.length; i++) assert.ok(Math.abs(((hue(shown[i]) - hue(shown[i - 1]) + 540) % 360) - 180) >= 40, `${shown[i]}`);
+test('a project has the colour that the server keeps for it, whatever else shows', () => {
+  assert.equal(colour('garden', { garden: 120 }), 'hsl(120 52% 68%)');
+  assert.equal(colour('lobby', { lobby: 120 }), 'hsl(45 8% 66%)');
+  assert.equal(colour('new', {}), colour('new', { garden: 120 }));
 });
 
 test('the radius marks a day, a week and a month', () => {

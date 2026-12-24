@@ -136,6 +136,8 @@ pub struct Join {
 pub struct Placing {
     pub projects: Vec<String>,
     pub families: Vec<String>,
+    /// The colour of each project, in degrees. A project keeps the one it got first.
+    pub hues: BTreeMap<String, u16>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -509,9 +511,35 @@ pub struct TreeCache {
     /// The order is kept across a restart.
     sorted: Mutex<Sorted>,
     order_file: PathBuf,
+    hues: Mutex<BTreeMap<String, u16>>,
+    hues_file: PathBuf,
     sorting: AtomicBool,
     /// Per window, the edges last given to a page, for [`TreeCache::join`].
     edges: Mutex<HashMap<u32, Arc<Vec<TreeEdge>>>>,
+}
+
+fn apart(a: u16, b: u16) -> u16 {
+    let d = a.abs_diff(b) % 360;
+    d.min(360 - d)
+}
+
+/// Give each of `row` that has no hue one far from its neighbours', and then far from all others'. Whether any was given.
+fn give_hues(hues: &mut BTreeMap<String, u16>, row: &[&String]) -> bool {
+    let mut given = false;
+    for (i, project) in row.iter().enumerate().filter(|(_, p)| !p.is_empty()) {
+        if hues.contains_key(*project) {
+            continue;
+        }
+        let beside = [row[..i].iter().rev().find_map(|p| hues.get(*p)), row[i + 1..].iter().find_map(|p| hues.get(*p))];
+        let score = |h: u16| {
+            let near = beside.iter().flatten().map(|b| apart(h, **b)).min().unwrap_or(180).min(60);
+            (near, hues.values().map(|other| apart(h, *other)).min().unwrap_or(180))
+        };
+        let best = (0..360).step_by(5).rev().max_by_key(|h| score(*h)).unwrap_or(0);
+        hues.insert((*project).clone(), best);
+        given = true;
+    }
+    given
 }
 
 fn kept<T: Default + serde::de::DeserializeOwned>(file: &Path) -> T {
@@ -520,7 +548,7 @@ fn kept<T: Default + serde::de::DeserializeOwned>(file: &Path) -> T {
 
 impl TreeCache {
     pub fn new(fleet: Arc<dyn Fleet>, node: &str, state_dir: &Path, private: PrivateCheck) -> Arc<TreeCache> {
-        let order_file = state_dir.join("order.json");
+        let (order_file, hues_file) = (state_dir.join("order.json"), state_dir.join("hues.json"));
         Arc::new(TreeCache {
             fleet,
             node: node.into(),
@@ -533,6 +561,8 @@ impl TreeCache {
             opens: Mutex::default(),
             sorted: Mutex::new(Sorted { order: kept(&order_file), ..Sorted::default() }),
             order_file,
+            hues: Mutex::new(kept(&hues_file)),
+            hues_file,
             sorting: AtomicBool::new(false),
             edges: Mutex::default(),
         })
@@ -605,10 +635,23 @@ impl TreeCache {
             (tree, items, links)
         };
         let (projects, families) = lock(&self.sorted).order.of(&items);
-        tree.order = Placing { projects, families };
+        let hues = self.hues(&projects, live);
+        tree.order = Placing { projects, families, hues };
         self.sort_behind(days, items, links);
         lock(&self.edges).insert(days, Arc::new(tree.edges.clone()));
         Ok(tree)
+    }
+
+    /// The colour of each of `projects`, which are in their order round the wheel.
+    fn hues(&self, projects: &[String], live: &Snapshot) -> BTreeMap<String, u16> {
+        let working: HashSet<&str> = live.sessions.iter().map(|s| s.project.as_deref().unwrap_or_default()).collect();
+        let shown: Vec<&String> = projects.iter().filter(|p| working.contains(p.as_str())).collect();
+        let mut hues = lock(&self.hues);
+        // The wheel folds away what has nothing live, so those that show get theirs first.
+        if give_hues(&mut hues, &shown) | give_hues(&mut hues, &projects.iter().collect::<Vec<_>>()) {
+            save(&self.hues_file, &*hues);
+        }
+        projects.iter().filter_map(|p| Some((p.clone(), *hues.get(p)?))).collect()
     }
 
     /// What an edge of the last tree holds: a journal, or what was handed over. None when no tree had the edge.
@@ -1040,6 +1083,23 @@ mod tests {
         let alike: Vec<_> = sorted.edges.iter().filter(|e| e.kind == EdgeKind::Alike).map(|e| (&e.from, &e.to, e.main, e.title.as_deref())).collect();
         assert_eq!(alike, [(&id(1), &id(3), false, Some("Done"))]);
 
-        assert_eq!(families(&cache(&fake, dir.path()).get(30, &EMPTY).await.unwrap()), families(&sorted));
+        let again = cache(&fake, dir.path()).get(30, &EMPTY).await.unwrap();
+        assert_eq!((families(&again), &again.order.hues), (families(&sorted), &tree.get(30, &EMPTY).await.unwrap().order.hues));
+    }
+
+    #[test]
+    fn a_project_keeps_its_hue_and_neighbours_differ() {
+        let names: Vec<String> = (0..24).map(|i| format!("p{i}")).collect();
+        let row: Vec<&String> = names.iter().collect();
+        let mut hues = BTreeMap::new();
+        assert!(give_hues(&mut hues, &row[..20]));
+        for pair in row[..20].windows(2) {
+            assert!(apart(hues[pair[0]], hues[pair[1]]) >= 45, "{pair:?} {hues:?}");
+        }
+        let before = hues.clone();
+        let turned: Vec<&String> = row.iter().rev().copied().collect();
+        assert!(give_hues(&mut hues, &turned));
+        assert!(before.iter().all(|(p, h)| hues[p] == *h), "new projects and another order change no colour");
+        assert!(!give_hues(&mut hues, &row));
     }
 }

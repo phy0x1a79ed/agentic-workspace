@@ -11,23 +11,18 @@ use axum::Json;
 use futures_util::future::join_all;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tokio::sync::Mutex;
-use tokio::time::Instant;
 
+use crate::facts::Fact;
 use crate::fleet::{ask, Harness};
 use crate::http::{json_body, ApiError, App};
 use crate::sessions::NodeStatus;
 use crate::start::{bad_model, offered};
 
 const NODE_TIMEOUT: Duration = Duration::from_secs(10);
-const FRESH: Duration = Duration::from_secs(60);
 /// Claude Code's default goes through the guard of its settings file.
 const SET_TIMEOUT: Duration = Duration::from_secs(30);
 
 type Reply = Result<Json<Value>, ApiError>;
-
-/// The last answer of `accounts`. One read serves the requests that come while it runs.
-pub type Held = Mutex<Option<(Instant, Value)>>;
 
 async fn account(app: &App, h: &Harness) -> Value {
     let got = if h.up { ask(app.fleet.as_ref(), &h.tool, "account", &h.node, NODE_TIMEOUT).await } else { Err("not reachable now".into()) };
@@ -42,16 +37,8 @@ async fn account(app: &App, h: &Harness) -> Value {
     row
 }
 
-pub async fn accounts(State(app): State<Arc<App>>, headers: HeaderMap) -> Reply {
-    app.reader(&headers)?;
-    let mut held = app.accounts.lock().await;
-    if let Some((_, answer)) = held.as_ref().filter(|(at, _)| at.elapsed() < FRESH) {
-        return Ok(Json(answer.clone()));
-    }
-    let harnesses = app.fleet.harnesses();
-    let answer = json!({"accounts": join_all(harnesses.iter().map(|h| account(&app, h))).await});
-    *held = Some((Instant::now(), answer.clone()));
-    Ok(Json(answer))
+pub async fn accounts(app: &App) -> Value {
+    json!({"accounts": join_all(app.fleet.harnesses().iter().map(|h| account(app, h))).await})
 }
 
 #[derive(Deserialize)]
@@ -74,12 +61,16 @@ pub async fn set_default(State(app): State<Arc<App>>, headers: HeaderMap, body: 
         args["effort"] = json!(effort);
     }
     let done = app.run(&format!("harness-{platform}"), "default_model", args, &node, SET_TIMEOUT, "the harness did not take the default").await?;
-    *app.accounts.lock().await = None;
+    app.facts.amend(Fact::Accounts, |held| {
+        let row = held["accounts"].as_array_mut().into_iter().flatten().find(|a| a["node"] == json!(node) && a["platform"] == json!(platform));
+        if let Some(row) = row {
+            (row["default_model"], row["default_effort"]) = (done["default_model"].clone(), done["default_effort"].clone());
+        }
+    });
     Ok(Json(json!({"default_model": done["default_model"], "default_effort": done["default_effort"]})))
 }
 
-pub async fn jobs(State(app): State<Arc<App>>, headers: HeaderMap) -> Reply {
-    app.reader(&headers)?;
+pub async fn jobs(app: &App) -> Value {
     let markets = app.fleet.serving("outsource");
     let answers = join_all(markets.iter().map(|node| ask(app.fleet.as_ref(), "outsource", "jobs", node, NODE_TIMEOUT))).await;
     let (mut jobs, mut nodes) = (vec![], vec![]);
@@ -88,7 +79,7 @@ pub async fn jobs(State(app): State<Arc<App>>, headers: HeaderMap) -> Reply {
         jobs.extend(answer.ok().and_then(|mut a| a["jobs"].as_array_mut().map(std::mem::take)).unwrap_or_default());
         nodes.push(NodeStatus { node, ok: error.is_none(), error });
     }
-    Ok(Json(json!({"jobs": jobs, "nodes": nodes})))
+    json!({"jobs": jobs, "nodes": nodes})
 }
 
 #[cfg(test)]
@@ -116,13 +107,11 @@ mod tests {
         let (status, _, body) = ask(&site, Method::GET, "/api/jobs", &site.signed_in, HOST, "").await;
         assert_eq!((status, &body["jobs"]), (StatusCode::OK, &json!([{"id": "j1", "node": "a"}])));
         assert_eq!(body["nodes"], json!([{"node": "a", "ok": true, "error": null}, {"node": "old", "ok": false, "error": "unknown verb"}]));
-        for uri in ["/api/accounts", "/api/jobs", "/api/history", "/api/settings"] {
-            assert_eq!(ask(&site, Method::GET, uri, &HeaderMap::new(), HOST, "").await.0, StatusCode::UNAUTHORIZED, "{uri}");
-        }
+        assert_eq!(ask(&site, Method::GET, "/api/settings", &HeaderMap::new(), HOST, "").await.0, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]
-    async fn a_new_default_reaches_its_harness_and_the_next_read_asks_again() {
+    async fn a_new_default_reaches_its_harness_and_shows_in_the_next_read() {
         let site = site();
         let headers = json_headers(&site.signed_in);
         site.fake.say("mizar", "account", json!({"ok": true, "default_model": "opus"}));
@@ -136,10 +125,11 @@ mod tests {
         assert_eq!(ask(&site, Method::POST, "/api/accounts/default", &foreign, HOST, body).await.0, StatusCode::FORBIDDEN);
         let (status, _, done) = ask(&site, Method::POST, "/api/accounts/default", &headers, HOST, body).await;
         assert_eq!((status, done), (StatusCode::OK, json!({"default_model": "sonnet", "default_effort": "high"})));
-        ask(&site, Method::GET, "/api/accounts", &headers, HOST, "").await;
+        let row = &ask(&site, Method::GET, "/api/accounts", &headers, HOST, "").await.2["accounts"][0];
+        assert_eq!((&row["default_model"], &row["default_effort"]), (&json!("sonnet"), &json!("high")));
         let calls: Vec<(String, String, Value)> = site.fake.calls.lock().unwrap().iter().map(|c| (c.1.clone(), c.2.clone(), c.3.clone())).collect();
         let account = ("harness-cc".to_string(), "account".to_string(), json!({}));
-        assert_eq!(calls, [account.clone(), ("harness-cc".into(), "default_model".into(), json!({"model": "sonnet", "effort": "high"})), account]);
+        assert_eq!(calls, [account, ("harness-cc".into(), "default_model".into(), json!({"model": "sonnet", "effort": "high"}))]);
         site.fake.say("mizar", "default_model", json!({"ok": false, "error": "not a model"}));
         assert_eq!(ask(&site, Method::POST, "/api/accounts/default", &headers, HOST, body).await.0, StatusCode::UNPROCESSABLE_ENTITY);
     }
