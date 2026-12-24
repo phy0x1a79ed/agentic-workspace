@@ -2,7 +2,7 @@
 //! the agent gets the tab once the password is gone from it.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,6 +23,40 @@ const CODE_WAIT: Duration = Duration::from_secs(600);
 const DOOR: Duration = Duration::from_secs(45);
 const WAIT: &str = "Tony was asked for his passkey. Send this same call again once he approves.";
 
+/// How long Tony has to confirm a code on his phone, which is as long as Latchkey keeps a request.
+const CONFIRM: u64 = 55;
+
+/// One JSON line to a door, and its one-line answer.
+async fn talk(path: &Path, line: Value, wait: Duration) -> Result<Value, String> {
+    let said = async {
+        let mut s = tokio::net::UnixStream::connect(path).await?;
+        s.write_all(format!("{line}\n").as_bytes()).await?;
+        let mut out = String::new();
+        BufReader::new(s).read_line(&mut out).await?;
+        Ok::<Value, std::io::Error>(serde_json::from_str(&out)?)
+    };
+    match tokio::time::timeout(wait, said).await {
+        Ok(Ok(v)) => Ok(v),
+        Ok(Err(e)) => Err(format!("{} does not answer: {e}", path.display())),
+        Err(_) => Err(format!("{} did not answer in time", path.display())),
+    }
+}
+
+/// The code of the login `name` from Tony's phone, by Latchkey. None when the phone gives none.
+async fn phone_code(door: &Path, name: &str) -> Option<String> {
+    let got = async {
+        let asked = talk(door, json!({"do": "request", "site": name}), DOOR).await?;
+        talk(door, json!({"do": "result", "request": asked["request"], "wait_s": CONFIRM}), Duration::from_secs(CONFIRM + 10)).await
+    };
+    match got.await {
+        Ok(v) => v["code"].as_str().map(str::to_string),
+        Err(e) => {
+            tracing::warn!("no code from the phone: {e}");
+            None
+        }
+    }
+}
+
 /// The secrets plugin's door, for one session and one item.
 #[derive(Clone)]
 struct Door {
@@ -33,19 +67,9 @@ struct Door {
 
 impl Door {
     async fn ask(&self, op: &str, host: &str) -> Result<Value, String> {
-        let talk = async {
-            let mut s = tokio::net::UnixStream::connect(&self.path).await?;
-            let line = json!({"op": op, "asker": self.asker, "item": self.item, "host": host});
-            s.write_all(format!("{line}\n").as_bytes()).await?;
-            let mut out = String::new();
-            BufReader::new(s).read_line(&mut out).await?;
-            Ok::<Value, std::io::Error>(serde_json::from_str(&out)?)
-        };
-        match tokio::time::timeout(DOOR, talk).await {
-            Ok(Ok(v)) => v["refused"].as_str().map_or(Ok(v.clone()), |e| Err(e.to_string())),
-            Ok(Err(e)) => Err(format!("the secrets plugin does not answer: {e}")),
-            Err(_) => Err("the secrets plugin did not answer in time".into()),
-        }
+        let line = json!({"op": op, "asker": self.asker, "item": self.item, "host": host});
+        let v = talk(&self.path, line, DOOR).await?;
+        v["refused"].as_str().map_or(Ok(v.clone()), |e| Err(e.to_string()))
     }
 }
 
@@ -138,7 +162,17 @@ impl Host {
 
     async fn run(self: Arc<Self>, run: Run, code: Option<String>) -> Result<Value, BookError> {
         let page = &run.tab.page;
-        let end = match fill::sign_in(page, &run.door, &run.login, code.as_deref()).await {
+        let signed = async {
+            let end = fill::sign_in(page, &run.door, &run.login, code.as_deref()).await?;
+            // One try: a code the site refuses ends the sign-in, so it never asks the phone again.
+            if let (End::Code, None, Some(door)) = (&end, &code, &self.settings.codes_door) {
+                if let Some(c) = phone_code(door, &run.door.item).await {
+                    return fill::sign_in(page, &run.door, &run.login, Some(&c)).await;
+                }
+            }
+            Ok(end)
+        };
+        let end = match signed.await {
             Ok(e) => e,
             Err(e) => {
                 self.end(run).await;
@@ -184,7 +218,7 @@ impl Host {
                         me.end(r).await;
                     }
                 });
-                Ok(json!({"needs": "code", "page": text, "next": "Find the code, then send this same call with `code`. The sign-in waits 10 minutes."}))
+                Ok(json!({"needs": "code", "page": text, "next": "Tony's phone gave no code. If the site sent one by email, read it there and send this same call with `code`. Otherwise use signin to ask Tony. The sign-in waits 10 minutes."}))
             }
             End::Refused(why) => {
                 let told = run.door.ask("refused", &run.host).await;

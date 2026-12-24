@@ -185,7 +185,8 @@
           "required": false,
           "description": ""
         }
-      ]
+      ],
+      "timeout": 300.0
     },
     {
       "name": "get",

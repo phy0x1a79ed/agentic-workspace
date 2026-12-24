@@ -43,7 +43,7 @@ const ACTIONS: &[Action] = &[
     Action {
         verb: "post",
         name: "login",
-        about: "on alcor, sign in on the tab's page with the vault login `item`; you never see the password. Open the site's sign-in page first. It answers `wait` when Tony's passkey is due: send the same call again once he approves. It answers `needs` code when the site wants one: call again with `code`",
+        about: "on alcor, sign in on the tab's page with the vault login `item`; you never see the password. Open the site's sign-in page first. It answers `wait` when Tony's passkey is due: send the same call again once he approves. A code comes from Tony's phone by itself. When the phone has none it answers `needs` code: call again with `code`",
         params: &[TAB, param("item", "string", "The login's name, from secrets list."), param("code", "string", "The code the site sent, for a sign-in that asked for one.")],
         default: false,
         level: C,
@@ -185,7 +185,7 @@ impl Kind for Browser {
                 let mut args = pick(call, keys);
                 args.insert("name".into(), json!(name));
                 args.insert("action".into(), json!(ask.action));
-                backend(call, "browser", verb, Value::Object(args), Some(&node), if verb == "get" { 300 } else { 90 }).await?
+                backend(call, "browser", verb, Value::Object(args), Some(&node), if verb == "get" || ask.action == "login" { 300 } else { 90 }).await?
             }
         };
         if out["error"].as_str().is_some_and(|e| e.contains("holds no browser channel") || e.contains("open a new one")) {

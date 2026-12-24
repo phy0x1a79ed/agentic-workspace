@@ -41,6 +41,8 @@ struct Settings {
     tony_profile: Option<PathBuf>,
     /// The secrets plugin's socket, on alcor alone.
     secrets_door: Option<PathBuf>,
+    /// Latchkey's socket for codes, on alcor alone.
+    codes_door: Option<PathBuf>,
     /// alcor's shared Chrome. None on a desktop.
     chrome: Option<chrome::Run>,
 }
@@ -53,13 +55,15 @@ impl Settings {
             Err(e) => return Err(e.into()),
         };
         let s = |k: &str, d: &str| cfg.get(k).and_then(Value::as_str).unwrap_or(d).to_string();
+        let path = |k: &str| cfg.get(k).and_then(Value::as_str).filter(|p| !p.is_empty()).map(PathBuf::from);
         let sites = cfg.get("service_sites").and_then(Value::as_object).map(|m| m.iter().filter_map(|(k, v)| v.as_str().map(|u| (k.clone(), u.to_string()))).collect()).unwrap_or_default();
         Ok(Settings {
             viewer: s("viewer", ""),
             service_sites: sites,
             seat_image: s("seat_image", "awm-browser-seat:latest"),
-            tony_profile: cfg.get("tony_profile").and_then(Value::as_str).filter(|p| !p.is_empty()).map(PathBuf::from),
-            secrets_door: cfg.get("secrets_door").and_then(Value::as_str).filter(|p| !p.is_empty()).map(PathBuf::from),
+            tony_profile: path("tony_profile"),
+            secrets_door: path("secrets_door"),
+            codes_door: path("codes_door"),
             chrome: cfg.get("chrome").and_then(chrome::Run::from_json),
         })
     }
@@ -296,7 +300,8 @@ fn service(svc: Service, host: H, colors: Arc<Colors>) -> Service {
                p("submit", "boolean", false, ""), p("key", "string", false, ""), p("method", "string", false, ""), p("params", "object", false, ""),
                p("selector", "string", false, ""), p("choice", "integer", false, ""),
                p("item", "string", false, "The login's name, from secrets list."), p("code", "string", false, "The code a sign-in under way waits for."), p("site", "string", false, ""), p("reason", "string", false, "")]),
-        |h, call| async move { h.post(&call).await });
+        |h, call| async move { h.post(&call).await })
+    .timeout(Duration::from_secs(300));
     let svc = verb(svc, &host, "get", "Read a channel's tab: snapshot, screenshot, tabs, download.",
         json!([name(), action(), tab(), p("url", "string", false, "The file's URL."), p("filename", "string", false, "The file name to save as."),
                p("id", "string", false, "Set by the gateway for the next piece."), p("offset", "integer", false, "Set by the gateway for the next piece."),

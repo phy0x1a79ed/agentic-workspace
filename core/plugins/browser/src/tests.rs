@@ -38,8 +38,8 @@ fn fake_page(page: &str, enters: usize, js: &str) -> Value {
            "length": if enters == 0 { 7 } else { 6 }, "bad": if page == "refuses" && enters > 0 { "Wrong password" } else { "" }, "did": true})
 }
 
-/// The secrets plugin's door: it hands `bank` over, says `slow` waits for Tony, and records each call.
-fn fake_door(path: &Path) -> Arc<Mutex<Vec<Value>>> {
+/// A door that records each JSON line and answers it.
+fn fake_socket(path: &Path, answer: fn(&Value) -> Value) -> Arc<Mutex<Vec<Value>>> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
     let listener = tokio::net::UnixListener::bind(path).unwrap();
     let calls: Arc<Mutex<Vec<Value>>> = Arc::default();
@@ -49,17 +49,27 @@ fn fake_door(path: &Path) -> Arc<Mutex<Vec<Value>>> {
             let mut line = String::new();
             tokio::io::BufReader::new(&mut s).read_line(&mut line).await.unwrap();
             let call: Value = serde_json::from_str(&line).unwrap();
-            let out = match (call["op"].as_str().unwrap(), call["item"].as_str().unwrap()) {
-                ("take", "bank") => json!({"secret": {"username": "ann", "password": "hunter2"}, "kind": "login"}),
-                ("take", "slow") => json!({"wait": "req1", "url": "https://auth.example/req1"}),
-                ("take", _) => json!({"refused": "no such item"}),
-                _ => json!({"ok": true}),
-            };
+            let out = answer(&call);
             seen.lock().unwrap().push(call);
             s.write_all(format!("{out}\n").as_bytes()).await.unwrap();
         }
     });
     calls
+}
+
+/// The secrets plugin's door: it hands `bank` over, and `slow` waits for Tony.
+fn fake_door(path: &Path) -> Arc<Mutex<Vec<Value>>> {
+    fake_socket(path, |call| match (call["op"].as_str().unwrap(), call["item"].as_str().unwrap()) {
+        ("take", "bank") => json!({"secret": {"username": "ann", "password": "hunter2"}, "kind": "login"}),
+        ("take", "slow") => json!({"wait": "req1", "url": "https://auth.example/req1"}),
+        ("take", _) => json!({"refused": "no such item"}),
+        _ => json!({"ok": true}),
+    })
+}
+
+/// Latchkey's door, whose phone answers at once.
+fn fake_phone(path: &Path) -> Arc<Mutex<Vec<Value>>> {
+    fake_socket(path, |call| if call["do"] == "request" { json!({"request": "r1"}) } else { json!({"status": "code", "code": "123456"}) })
 }
 
 impl Fake {
@@ -196,7 +206,7 @@ impl Fx {
         let colors = Arc::new(Colors::new(tmp.join("settings.json")));
         std::fs::create_dir_all(&tmp).unwrap();
         let chrome = alcor.then(|| Arc::new(Chrome::new(None, node, links.clone(), &tmp, "", None)));
-        let settings = Settings { viewer: "https://viewer".into(), service_sites: vec![("teams".into(), "https://teams.example/".into())], secrets_door, ..Settings::default() };
+        let settings = Settings { viewer: "https://viewer".into(), service_sites: vec![("teams".into(), "https://teams.example/".into())], codes_door: secrets_door.as_ref().map(|d| d.with_file_name("codes.sock")), secrets_door, ..Settings::default() };
         let host: H = Arc::new(Host { book: SeatBook::new(node, links.clone(), chrome.clone(), colors.clone()), settings, chrome, logins: Default::default() });
         tokio::spawn(follow(host.clone(), rx));
         let env = Env::new("http://127.0.0.1:1", TOOL, node, "/nonexistent");
@@ -482,6 +492,14 @@ async fn a_login_is_filled_in_a_tab_no_session_reaches_and_handed_over_clean() {
     assert!(!list.to_string().contains("awm sign-in"), "{list}");
     let done = post(json!({"action": "login", "item": "bank", "code": "123456"})).await.unwrap();
     assert_eq!(done["tab"], json!(tab), "{done}");
+
+    // Tony's phone gives the code by itself, asked by the login's name.
+    let asked = fake_phone(&tmp.path().join("codes.sock"));
+    show("code");
+    let done = post(json!({"action": "login", "item": "bank"})).await.unwrap();
+    assert_eq!(done["signed_in"], json!(true), "{done}");
+    assert_eq!(*asked.lock().unwrap(), [json!({"do": "request", "site": "bank"}), json!({"do": "result", "request": "r1", "wait_s": 55})]);
+    std::fs::remove_file(tmp.path().join("codes.sock")).unwrap();
 
     // A refusal reaches the secrets plugin, and closing the channel closes a tab that waits.
     show("refuses");
