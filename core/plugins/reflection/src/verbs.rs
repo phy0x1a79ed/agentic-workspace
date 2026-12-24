@@ -621,7 +621,7 @@ impl<G: Gateway> App<G> {
             if let Some(link) = text(r, "link").map(str::to_string) {
                 r["rc_url"] = json!(link);
             }
-            r["open"] = if may_open { crate::models::open_of(r) } else { Value::Null };
+            r["open"] = if may_open { crate::models::houston_of(r) } else { Value::Null };
             for key in ROW_KEYS {
                 if r.get(key).is_none() {
                     r[key] = Value::Null;
