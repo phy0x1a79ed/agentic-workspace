@@ -15,7 +15,7 @@ export interface Join { other: string; how: 'read' | 'from' | 'alike'; out: bool
 
 export interface Model { leaves: Map<string, Leaf>; projects: { name: string; color: string; ids: string[] }[]; joins: Map<string, Join[]> }
 
-const HOW: Record<EdgeKind, Join['how']> = { continued: 'from', seeded: 'from', cleared: 'from', started: 'from', scope: 'from', cites: 'read', opened: 'read', alike: 'alike' };
+const HOW: Record<EdgeKind, Join['how']> = { follows: 'from', continued: 'from', seeded: 'from', cleared: 'from', started: 'from', scope: 'from', cites: 'read', opened: 'read', alike: 'alike' };
 export const nameOf = (n: Pick<TreeNode, 'id' | 'title'>) => n.title.replace(/^#+\s*/, '') || n.id.slice(0, 8);
 
 /** A project's colour from the hue that the server keeps for it. A project too new to have one gets a hue from its name. */

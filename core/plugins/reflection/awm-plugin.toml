@@ -13,7 +13,7 @@ major = 1
 implements = ["reflection@1"]
 level = "public"
 verbs = [
-    "adopt_other", "cd", "compact", "effort", "enter_plan", "harness_event", "interrupt", "link",
+    "adopt_other", "cd", "compact", "continues_from", "effort", "enter_plan", "harness_event", "interrupt", "link",
     "list_other", "mcp", "message", "message_self", "mode", "model", "models", "pending", "probe",
     "remote_control", "rename", "resume_other", "retired", "retired_among", "session_of",
     "start_other", "stop", "stop_other", "trust_set", "wait", "waits", "whoami",
@@ -27,6 +27,9 @@ identity = true
 identity = true
 
 [tool.verb.compact]
+identity = true
+
+[tool.verb.continues_from]
 identity = true
 
 [tool.verb.effort]
@@ -97,7 +100,7 @@ network = []
 contract = "harness@1"
 verbs = [
     "adopt", "allowance", "compact", "find", "interrupt", "link", "list", "mcp", "mode", "models", "pending",
-    "plan_mode", "platform", "probe", "remote_control", "resolve", "resume", "send", "set", "start",
+    "plan_mode", "platform", "probe", "read", "remote_control", "resolve", "resume", "send", "set", "start",
     "status", "stop",
 ]
 
