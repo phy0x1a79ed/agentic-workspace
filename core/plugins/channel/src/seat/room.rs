@@ -77,7 +77,7 @@ impl Rooms {
 
     /// Queue each message the seat's open room brings as a seat line, for as long as it is open.
     pub fn follow(self: &Arc<Self>, seat: &Seat) {
-        let Some(row) = self.row(seat).filter(|_| seat.has_room()) else { return };
+        let Some(row) = self.row(seat) else { return };
         let mut following = self.following.lock().unwrap_or_else(|p| p.into_inner());
         if following.get(&seat.key()).is_some_and(|t| !t.is_finished()) {
             return;

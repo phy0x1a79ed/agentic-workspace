@@ -38,6 +38,8 @@ export interface SeatRow {
   title: string;
   /** Where the seat's people read its agent. Null for a Discord or Slack seat. */
   front: 'room' | 'houston' | null;
+  /** The seat's chat platform: `room` for a room or Houston seat, else `discord` or `slack`. */
+  platform: string;
   /** `<account>/<channel_id>`. */
   id: string;
   session_id: string | null;

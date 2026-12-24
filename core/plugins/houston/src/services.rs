@@ -25,7 +25,7 @@ const SET_TIMEOUT: Duration = Duration::from_secs(30);
 type Reply = Result<Json<Value>, ApiError>;
 
 async fn account(app: &App, h: &Harness) -> Value {
-    let got = if h.up { ask(app.fleet.as_ref(), &h.tool, "account", &h.node, NODE_TIMEOUT).await } else { Err("not reachable now".into()) };
+    let got = if h.up { ask(app.fleet.as_ref(), &h.tool, "account", json!({}), &h.node, NODE_TIMEOUT).await } else { Err("not reachable now".into()) };
     let mut row = got.unwrap_or_else(|error| json!({"ok": false, "error": error}));
     if row.get("ok").is_none() {
         row["ok"] = json!(true);
@@ -72,7 +72,7 @@ pub async fn set_default(State(app): State<Arc<App>>, headers: HeaderMap, body: 
 
 pub async fn jobs(app: &App) -> Value {
     let markets = app.fleet.serving("outsource");
-    let answers = join_all(markets.iter().map(|node| ask(app.fleet.as_ref(), "outsource", "jobs", node, NODE_TIMEOUT))).await;
+    let answers = join_all(markets.iter().map(|node| ask(app.fleet.as_ref(), "outsource", "jobs", json!({}), node, NODE_TIMEOUT))).await;
     let (mut jobs, mut nodes) = (vec![], vec![]);
     for (node, answer) in markets.into_iter().zip(answers) {
         let error = answer.as_ref().err().cloned();

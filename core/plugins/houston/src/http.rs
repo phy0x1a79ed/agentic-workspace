@@ -530,7 +530,7 @@ async fn retire(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)
     json_body::<Value>(&headers, &body)?;
     app.target(&node, &id)?;
     if let Some(seat) = app.seats.of(&app, &node, &id).await {
-        app.seats.sleep(&app, &seat).await?;
+        app.seats.act(&app, "close", &seat, json!({"action": "sleep"}), "the seat did not sleep").await?;
         return Ok(Json(json!({"asleep": true})));
     }
     let args = json!({"to": {"id": id}, "confirm": true});

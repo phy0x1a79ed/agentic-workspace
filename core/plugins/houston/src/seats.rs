@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::time::Instant;
 
+use crate::fleet;
 use crate::http::{json_body, ApiError, App};
 use crate::notes::{self, Note};
 use crate::util::{lock, text};
@@ -19,6 +20,8 @@ use crate::util::{lock, text};
 const TOOL: &str = "channel";
 /// How long the list may take before the last good one stands in. Each seat host has 20 s of its own.
 const LIST_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the page's list stands before `GET /api/seats` reads it again.
+const SHOWN: Duration = Duration::from_secs(3);
 const ACT_TIMEOUT: Duration = Duration::from_secs(60);
 /// A send or a retire reads the list again past this, before it decides a session is no seat's.
 const FRESH: Duration = Duration::from_secs(30);
@@ -50,7 +53,7 @@ impl Seats {
             return last;
         }
         let asked = match channel_node(app) {
-            Ok(node) => tokio::time::timeout(LIST_TIMEOUT, app.fleet.call(TOOL, "list", json!({"kind": "seat"}), &node, LIST_TIMEOUT)).await.map_err(|_| "no answer in time".to_string()).and_then(|r| r.map_err(|e| e.to_string())),
+            Ok(node) => fleet::ask(app.fleet.as_ref(), TOOL, "list", json!({"kind": "seat"}), &node, LIST_TIMEOUT).await,
             Err(_) => Err(NO_CHANNEL.to_string()),
         };
         let mut kept = lock(&self.0);
@@ -68,30 +71,30 @@ impl Seats {
 
     /// The seat whose agent is, or last was, session `id` of `node`.
     pub async fn of(&self, app: &App, node: &str, id: &str) -> Option<String> {
-        let name = app.sessions.snapshot().sessions.into_iter().find(|s| s.node == node && s.id == id).map(|s| s.name);
+        let name = app.sessions.get(node, id).map(|s| s.name);
         let rows = self.current(app, FRESH).await.rows;
         let is = |r: &&Value, key: &str, want: Option<&str>| want.is_some() && text(r, key).as_deref() == want;
         rows.iter().find(|r| is(r, "node", Some(node)) && (is(r, "session_id", Some(id)) || is(r, "last_session", Some(id)) || is(r, "session_name", name.as_deref()))).and_then(|r| text(r, "name"))
     }
 
-    /// Hand the seat a line, as a room line for its agent. The seat engine wakes or starts the agent for it.
-    pub async fn post(&self, app: &App, seat: &str, message: &str) -> Result<Value, ApiError> {
-        let done = app.run(TOOL, "post", json!({"kind": "seat", "name": seat, "text": message}), &channel_node(app)?, ACT_TIMEOUT, "the seat did not take the message").await?;
+    /// Run channel's `verb` on the seat with `args`, then read the list again on the next ask.
+    pub async fn act(&self, app: &App, verb: &str, seat: &str, mut args: Value, otherwise: &str) -> Result<Value, ApiError> {
+        args["kind"] = json!("seat");
+        args["name"] = json!(seat);
+        let done = app.run(TOOL, verb, args, &channel_node(app)?, ACT_TIMEOUT, otherwise).await?;
         self.stale();
         Ok(done)
     }
 
-    /// Stop the seat's agent, keeping its conversation for the next line.
-    pub async fn sleep(&self, app: &App, seat: &str) -> Result<Value, ApiError> {
-        let done = app.run(TOOL, "close", json!({"kind": "seat", "name": seat, "action": "sleep"}), &channel_node(app)?, ACT_TIMEOUT, "the seat did not sleep").await?;
-        self.stale();
-        Ok(done)
+    /// Hand the seat a line, as a room line for its agent. The seat engine wakes or starts the agent for it.
+    pub async fn post(&self, app: &App, seat: &str, message: &str) -> Result<Value, ApiError> {
+        self.act(app, "post", seat, json!({"text": message}), "the seat did not take the message").await
     }
 }
 
 pub async fn list(State(app): State<Arc<App>>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     app.reader(&headers)?;
-    let kept = app.seats.current(&app, Duration::ZERO).await;
+    let kept = app.seats.current(&app, SHOWN).await;
     Ok(Json(json!({"seats": kept.rows, "secretary": app.settings.secretary_seat, "error": kept.error})))
 }
 
@@ -123,10 +126,7 @@ pub struct Name {
 pub async fn rename(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Result<Json<Value>, ApiError> {
     app.own_page(&headers)?;
     let Name { seat, title } = json_body(&headers, &body)?;
-    let args = json!({"kind": "seat", "name": seat, "action": "settings", "title": title.trim()});
-    let done = app.run(TOOL, "patch", args, &channel_node(&app)?, ACT_TIMEOUT, "the seat kept its name").await?;
-    app.seats.stale();
-    Ok(Json(done))
+    Ok(Json(app.seats.act(&app, "patch", &seat, json!({"action": "settings", "title": title.trim()}), "the seat kept its name").await?))
 }
 
 #[cfg(test)]
@@ -138,15 +138,23 @@ mod tests {
     use crate::http::tests::{ask, json_headers, site, HOST};
 
     #[tokio::test(start_paused = true)]
-    async fn the_list_keeps_its_last_good_answer_when_channel_fails_or_stalls() {
+    async fn the_list_keeps_its_last_good_answer_when_channel_fails_refuses_or_stalls() {
         let site = site();
         let row = json!({"name": "secretary/main", "node": "mizar", "state": "asleep"});
-        site.fake.script("mizar", "list", vec![Ok(json!({"ok": true, "channels": [row]})), Err(CallError::Failed("down".into()))]);
+        site.fake.say("mizar", "list", json!({"ok": true, "channels": [row]}));
         let (status, _, first) = ask(&site, Method::GET, "/api/seats", &site.signed_in, HOST, "").await;
         assert_eq!((status, &first["seats"], &first["secretary"], &first["error"]), (StatusCode::OK, &json!([row]), &json!("secretary/main"), &Value::Null));
+        site.fake.script("mizar", "list", vec![Err(CallError::Failed("down".into())), Ok(json!({"ok": false, "error": "not now"}))]);
+        let (_, _, shown) = ask(&site, Method::GET, "/api/seats", &site.signed_in, HOST, "").await;
+        assert_eq!(&shown["error"], &Value::Null, "the page's list stands for a few seconds");
+        tokio::time::advance(SHOWN).await;
         let (_, _, failed) = ask(&site, Method::GET, "/api/seats", &site.signed_in, HOST, "").await;
         assert_eq!((&failed["seats"], failed["error"].as_str()), (&json!([row]), Some("down")));
+        tokio::time::advance(SHOWN).await;
+        let (_, _, refused) = ask(&site, Method::GET, "/api/seats", &site.signed_in, HOST, "").await;
+        assert_eq!((&refused["seats"], refused["error"].as_str()), (&json!([row]), Some("not now")), "a refusal is no empty list");
         site.fake.stall("mizar", Duration::from_secs(600));
+        tokio::time::advance(SHOWN).await;
         let started = Instant::now();
         let (_, _, slow) = ask(&site, Method::GET, "/api/seats", &site.signed_in, HOST, "").await;
         assert_eq!((started.elapsed(), &slow["seats"], slow["error"].as_str()), (LIST_TIMEOUT, &json!([row]), Some("no answer in time")));
