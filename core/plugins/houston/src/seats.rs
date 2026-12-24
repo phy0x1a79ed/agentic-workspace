@@ -86,7 +86,7 @@ impl Seats {
         Ok(done)
     }
 
-    /// Hand the seat a line, as a room line for its agent. The seat engine wakes or starts the agent for it.
+    /// Hand the seat Tony's words, which its agent gets as his own turn. The seat engine wakes or starts the agent for it.
     pub async fn post(&self, app: &App, seat: &str, message: &str) -> Result<Value, ApiError> {
         self.act(app, "post", seat, json!({"text": message}), "the seat did not take the message").await
     }

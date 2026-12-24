@@ -158,8 +158,7 @@ export class Conversation {
       const from = p.after === null ? 0 : (this.index.get(p.after) ?? -1) + 1;
       for (let i = Math.max(from, 0); i < this.items.length; i++) {
         const it = this.items[i];
-        // A line to a seat reaches its agent as a seat line, `[houston/<who>, <level>] <text>`.
-        const said = it.kind === 'user' ? (it.from === 'person' && holds(it.text, text)) || it.text.endsWith(`] ${text}`) : p.status === 'feedback' && it.kind === 'tool_result' && it.text.includes(text);
+        const said = it.kind === 'user' ? it.from === 'person' && holds(it.text, text) : p.status === 'feedback' && it.kind === 'tool_result' && it.text.includes(text);
         if (said && !taken.has(it.id)) {
           taken.add(it.id);
           return false;
