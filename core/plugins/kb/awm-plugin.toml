@@ -126,6 +126,12 @@ tool = "search"
 verbs = ["get", "query", "sources"]
 soft = true
 
+# The seats' occupants, for `[kb] standing_reveal`.
+[[calls]]
+tool = "channel"
+verbs = ["list"]
+soft = true
+
 # The guide's plugin list.
 [[calls]]
 tool = "gateway"

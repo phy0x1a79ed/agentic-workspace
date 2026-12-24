@@ -60,6 +60,12 @@ verbs = ["models", "start_other", "stop"]
 emits = ["sessions"]
 soft = true
 
+# Channel's seats, which Houston lists, writes to, renames and puts to sleep. The seat engine alone starts and wakes their agents.
+[[calls]]
+tool = "channel"
+verbs = ["list", "post", "close", "get", "patch"]
+soft = true
+
 [[calls]]
 tool = "journal"
 verbs = ["fetch", "lineage", "reads", "session_parent", "vectors"]

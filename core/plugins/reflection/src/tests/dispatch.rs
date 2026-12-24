@@ -592,9 +592,11 @@ async fn a_session_that_appears_while_a_lowered_start_runs_has_the_lowered_level
 #[tokio::test]
 async fn only_a_trusted_caller_learns_how_to_open_a_session() {
     let fx = Fx::new();
-    let open = json!({"kind": "url", "value": "http://x"});
-    fx.cc().answer("list", json!({"ok": true, "sessions": [{"session_id": other(), "open": open}]}));
-    assert_eq!(fx.run_me("list_other", json!({})).await["sessions"][0]["open"], open);
+    fx.cc().answer("list", json!({"ok": true, "sessions": [{"session_id": other(), "open": {"kind": "url", "value": "http://x"}, "link": "https://claude.ai/code/x"}]}));
+    let row = &fx.run_me("list_other", json!({})).await["sessions"][0];
+    let node = row["node"].as_str().unwrap();
+    assert_eq!(row["open"], json!({"kind": "url", "value": format!("https://houston.tony-xy-liu.com/#/s/{node}/{}", other())}));
+    assert_eq!(row["rc_url"], "https://claude.ai/code/x", "the Remote Control link stays apart");
     fx.app.record_trust(&my_id(), "untrusted", "test").await;
     assert_eq!(fx.run_me("list_other", json!({})).await["sessions"][0]["open"], Value::Null);
 }

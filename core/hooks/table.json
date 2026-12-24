@@ -97,6 +97,14 @@
       "ds": [{"event": "PreToolUse", "matcher": "ask_user_question", "timeout": 10}]
     }
   },
+  {
+    "name": "secretary-gate",
+    "file": "secretary-gate-hook.py",
+    "with": "python3 -S",
+    "entries": {
+      "cc": [{"event": "PreToolUse", "matcher": "mcp__awm__channel|mcp__awm__social|Bash|Edit|MultiEdit|Write|NotebookEdit", "timeout": 10}]
+    }
+  },
   {"name": "retired-reporting", "file": "awm-reporting-hook.py"},
   {"name": "retired-admin-gate", "file": "awm-admin-gate-hook.py"},
   {"name": "retired-operations", "file": "awm-operations-hook.py"}

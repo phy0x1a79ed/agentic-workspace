@@ -26,6 +26,7 @@ use crate::live::{self, Live};
 use crate::facts;
 use crate::models;
 use crate::notes::{self, Note};
+use crate::seats::{self, Seats};
 use crate::services;
 use crate::sessions::{RunState, Sessions};
 use crate::settings::{self, Prefs};
@@ -52,6 +53,8 @@ pub struct Settings {
     pub port: u16,
     /// alcor's approver, `https://auth…`.
     pub approver: String,
+    /// The seat that Home's Secretary opens.
+    pub secretary_seat: String,
 }
 
 pub struct App {
@@ -69,6 +72,7 @@ pub struct App {
     pub prefs: Prefs,
     pub models: models::Held,
     pub facts: facts::Facts,
+    pub seats: Seats,
 }
 
 /// An error answer, `{error, detail}`.
@@ -260,7 +264,10 @@ async fn send(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)):
     }
     let text = notes::write(&text, if dictated { &[Note::Dictated] } else { &[] });
     let target = app.target(&node, &id)?;
-    let mut result = if planning(&app, &target) && reject_plan(&app, &target, &text).await? {
+    let mut result = if let Some(seat) = app.seats.of(&app, &node, &id).await {
+        app.seats.post(&app, &seat, &text).await?;
+        json!({"submitted": true, "confirmed": true})
+    } else if planning(&app, &target) && reject_plan(&app, &target, &text).await? {
         json!({"submitted": true, "confirmed": true, "feedback": true})
     } else if ended(&app, &target) {
         conv::resume(app.fleet.as_ref(), &target, &text).await?;
@@ -376,10 +383,13 @@ fn said(text: &Option<String>) -> Option<&str> {
     text.as_deref().map(str::trim).filter(|t| !t.is_empty())
 }
 
-/// Put `message` into the session: `send`, or `resume` with it as the prompt when the session has stopped.
+/// Put `message` into the session: its seat's line, `send`, or `resume` with it as the prompt when the session has stopped.
 async fn tell(app: &App, entry: &Entry, message: &str) -> Result<(), ApiError> {
     let target = app.target(&entry.node, &entry.session)?;
     let message = &notes::write(message, &[]);
+    if let Some(seat) = app.seats.of(app, &entry.node, &entry.session).await {
+        return app.seats.post(app, &seat, message).await.map(drop);
+    }
     if ended(app, &target) {
         return Ok(conv::resume(app.fleet.as_ref(), &target, message).await?);
     }
@@ -514,11 +524,15 @@ async fn work_stop(State(app): State<Arc<App>>, headers: HeaderMap, Path(path): 
     passed(&app, &target, "work_stop", json!({"id": path.2}), 0).await
 }
 
-/// Retire a session through reflection, which also wakes the sessions that wait on it.
+/// Retire a session through reflection, which also wakes the sessions that wait on it. A seat's agent goes to sleep instead.
 async fn retire(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)): Path<(String, String)>, body: Bytes) -> Reply {
     app.own_page(&headers)?;
     json_body::<Value>(&headers, &body)?;
     app.target(&node, &id)?;
+    if let Some(seat) = app.seats.of(&app, &node, &id).await {
+        app.seats.sleep(&app, &seat).await?;
+        return Ok(Json(json!({"asleep": true})));
+    }
     let args = json!({"to": {"id": id}, "confirm": true});
     app.run("reflection", "stop", args, &node, RETIRE_TIMEOUT, "the node did not retire the session").await?;
     Ok(Json(json!({})))
@@ -599,6 +613,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/jobs", get(facts::jobs))
         .route("/api/settings", get(settings::read).post(settings::save))
         .route("/api/where/{id}", get(whereabouts))
+        .route("/api/seats", get(seats::list))
+        .route("/api/seats/send", post(seats::send))
+        .route("/api/seats/rename", post(seats::rename))
         .route("/api/session/{node}/{id}/read", get(read))
         .route("/api/session/{node}/{id}/draft", get(draft).post(save_draft))
         .route("/api/session/{node}/{id}/send", post(send))
@@ -663,7 +680,7 @@ pub mod tests {
         let state = rig.dir;
         let fleet: Arc<dyn Fleet> = fake.clone();
         let app = Arc::new(App {
-            settings: Settings { host: HOST.into(), port: 0, approver: "https://auth.example.test".into() },
+            settings: Settings { host: HOST.into(), port: 0, approver: "https://auth.example.test".into(), secretary_seat: "secretary/main".into() },
             node: "mizar".into(),
             gate: rig.gate,
             sessions: Sessions::new(fleet.clone(), None),
@@ -675,6 +692,7 @@ pub mod tests {
             prefs: Prefs::open(state.path().join("settings.json")).unwrap(),
             models: Default::default(),
             facts: Default::default(),
+            seats: Default::default(),
             fleet,
         });
         Site { router: router(app.clone()), app, fake, signed_in, _state: state }
@@ -734,7 +752,7 @@ pub mod tests {
         assert_eq!((status, &body["confirmed"]), (StatusCode::OK, &json!(true)));
         let dictated = r#"{"text": "hello", "dictated": true}"#;
         assert_eq!(ask(&site, Method::POST, &uri, &json_headers(&site.signed_in), HOST, dictated).await.0, StatusCode::OK);
-        let sent: Vec<Value> = site.fake.calls.lock().unwrap().iter().map(|c| c.3["text"].clone()).collect();
+        let sent: Vec<Value> = site.fake.calls.lock().unwrap().iter().filter(|c| c.2 == "send").map(|c| c.3["text"].clone()).collect();
         assert_eq!(sent, [json!("hello"), json!(notes::write("hello", &[Note::Dictated]))]);
         site.fake.say("mizar", "take_back", json!({"ok": true, "texts": sent}));
         let (_, _, back) = ask(&site, Method::POST, &format!("/api/session/mizar/{CC}/take_back"), &json_headers(&site.signed_in), HOST, "{}").await;
@@ -756,6 +774,29 @@ pub mod tests {
         site.fake.say("mizar", "stop", json!({"ok": false, "reason": "no such session"}));
         let (status, _, body) = ask(&site, Method::POST, &uri, &json_headers(&site.signed_in), HOST, "{}").await;
         assert_eq!((status, body["detail"].as_str()), (StatusCode::UNPROCESSABLE_ENTITY, Some("no such session")));
+    }
+
+    #[tokio::test]
+    async fn a_seats_agent_is_written_to_and_slept_through_its_seat_and_never_resumed() {
+        let site = site();
+        let headers = json_headers(&site.signed_in);
+        let seat = json!({"name": "secretary/main", "node": "mizar", "state": "asleep", "session_id": null, "last_session": CC});
+        site.fake.say("mizar", "list", json!({"ok": true, "channels": [seat], "sessions": [{"session_id": CC, "alive": false}]}));
+        site.fake.say("mizar", "post", json!({"ok": true, "sent": 4}));
+        site.fake.say("mizar", "close", json!({"ok": true, "asleep": true}));
+        site.app.sessions.refresh().await;
+        let of = |what: &str| format!("/api/session/mizar/{CC}/{what}");
+        assert_eq!(ask(&site, Method::POST, &of("send"), &headers, HOST, r#"{"text": "hello"}"#).await.2["submitted"], json!(true));
+        let e = event(&site, Kind::Question, &["a"]);
+        assert_eq!(ask(&site, Method::POST, &format!("/api/event/{}/answer", e.id), &headers, HOST, r#"{"option": "a"}"#).await.0, StatusCode::OK);
+        assert_eq!(ask(&site, Method::POST, &of("retire"), &headers, HOST, "{}").await.2, json!({"asleep": true}));
+        let calls: Vec<(String, Value)> = site.fake.calls.lock().unwrap().iter().filter(|c| c.1 == "channel" && c.2 != "list").map(|c| (c.2.clone(), c.3.clone())).collect();
+        assert_eq!(calls, [
+            ("post".into(), json!({"kind": "seat", "name": "secretary/main", "text": "hello"})),
+            ("post".into(), json!({"kind": "seat", "name": "secretary/main", "text": format!("Answer to \"Which?\" ({}): a", e.id)})),
+            ("close".into(), json!({"kind": "seat", "name": "secretary/main", "action": "sleep"})),
+        ]);
+        assert!(site.fake.calls.lock().unwrap().iter().all(|c| !["resume", "send", "stop"].contains(&c.2.as_str())), "no harness or reflection call");
     }
 
     fn event(site: &Site, kind: Kind, options: &[&str]) -> Entry {

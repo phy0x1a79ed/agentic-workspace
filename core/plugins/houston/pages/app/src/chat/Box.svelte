@@ -13,18 +13,20 @@
   import { ChatDraft, type DraftIssue } from './draft';
   import { blocked, skills, suggestions, type Command } from './slash';
 
-  /** The message box, of the open chat or of a session that its first message starts. It is rebuilt for each. */
+  /** The message box, of the open chat, of a seat with no conversation yet, or of a session that its first message starts. It is rebuilt for each. */
   let { fresh = false, choosing = false, onchoose, onfocus }: { fresh?: boolean; choosing?: boolean; onchoose?: () => void; onfocus?: () => void } = $props();
   const mouse = matchMedia('(hover: hover) and (pointer: fine)').matches;
   const LINE = 24, MOST_LINES = 6;
 
   // svelte-ignore state_referenced_locally
-  const conv = fresh ? null : app.conv!;
-  const node = $derived(conv?.node ?? app.choice.node);
+  const conv = fresh ? null : app.conv;
+  // svelte-ignore state_referenced_locally
+  const seat = conv || fresh ? null : app.seatName;
+  const node = $derived(conv?.node ?? app.seatRow?.node ?? app.choice.node);
   const platform = $derived(conv ? app.session?.platform : app.choice.platform);
   const files = $state<{ paths: string[]; sending: string }>({ paths: [], sending: '' });
-  const keptFiles = store(conv ? `houston.files.${conv.node}/${conv.id}` : 'houston.files.new');
-  const keptText = store('houston.new.text');
+  const keptFiles = store(conv ? `houston.files.${conv.node}/${conv.id}` : seat ? `houston.files.seat/${seat}` : 'houston.files.new');
+  const keptText = store(seat ? `houston.seat.${seat}` : 'houston.new.text');
   try { files.paths = JSON.parse(keptFiles.get() ?? '[]'); } catch { /* a damaged value */ }
 
   let text = $state(conv ? '' : keptText.get() ?? '');
@@ -34,8 +36,8 @@
   let picker: HTMLInputElement | undefined = $state();
   let open = $state(false);
   let dictated = false;
-  const welcome = $derived(!conv && app.openings >= 0 ? untrack(() => greeting()) : '');
-  const placeholder = $derived(!conv ? welcome : app.reopened ? 'A message wakes it' : 'Message');
+  const welcome = $derived(fresh && app.openings >= 0 ? untrack(() => greeting()) : '');
+  const placeholder = $derived(fresh ? welcome : app.seatName ? `Message ${app.seatLabel}` : app.reopened ? 'A message wakes it' : 'Message');
 
   function change(t: string) {
     text = t;
@@ -236,10 +238,24 @@
     if (conv && draft) {
       app.follow?.();
       void conv.send(message, spoken, draft.delivery(message, spoken));
-    } else void start(message, spoken);
+    } else if (seat) void wake(seat, message, spoken);
+    else void start(message, spoken);
     dictated = false;
     keep([]);
     if (mouse) field?.focus();
+  }
+  /** The seat engine starts the seat's agent for the line, and its conversation shows once it runs. */
+  async function wake(seat: string, message: string, spoken: boolean) {
+    change('');
+    try {
+      await app.api.seatSend(seat, message, spoken || undefined);
+      app.toast(`${app.seatLabel} is starting`);
+      void app.loadSeats();
+    } catch (e) {
+      dictated = spoken;
+      change(message);
+      app.toast(`Not sent: ${problem(e)}`);
+    }
   }
   async function start(message: string, spoken: boolean) {
     const choice = { ...app.choice }, parent = app.parent;

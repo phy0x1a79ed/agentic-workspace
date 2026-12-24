@@ -93,9 +93,7 @@ fn fleet_view(roster: &Roster, f: &Fleet, now: Ts) -> Value {
         let entries: Vec<Value> = n["entries"].as_array().into_iter().flatten().map(|e| json!({"tool": e["tool"], "plugin": e["plugin"], "implements": e["implements"], "calls": e["calls"]})).collect();
         n["entries"] = json!(entries);
     }
-    let tailscale: serde_json::Map<String, Value> =
-        f.edges.nodes.iter().filter_map(|(name, n)| Some((name.clone(), json!(n.addresses.get("tailscale")?.as_ref()?)))).collect();
-    json!({"nodes": nodes, "quotas": view["quotas"], "services": roster.services_view(&f.singles)["services"], "edges": edges_view(f)["edges"], "mesh": mesh, "tailscale": tailscale})
+    json!({"nodes": nodes, "quotas": view["quotas"], "services": roster.services_view(&f.singles)["services"], "edges": edges_view(f)["edges"], "mesh": mesh})
 }
 
 impl RosterPart {
@@ -484,7 +482,6 @@ mod tests {
         assert_eq!(mizar["sessions"], json!({"all": 1, "need": 1}), "counted, a private one left out");
         assert!(!seen.to_string().contains("invented"), "no session's name or project leaves alcor");
         assert!(!seen.to_string().contains("\"hid\""), "nor a private plugin");
-        assert_eq!(seen["tailscale"], json!({"alcor": "100.64.0.1"}));
         assert!(seen["edges"].is_array() && seen["services"].is_array() && seen["mesh"]["nodes"].is_array());
         for verb in ["fleet", "history", "metrics"] {
             assert!(t.call_from("houston", verb, json!({}), edge.clone(), None).await.is_ok(), "{verb} for houston");

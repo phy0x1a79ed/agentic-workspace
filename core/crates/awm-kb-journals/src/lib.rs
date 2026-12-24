@@ -145,6 +145,8 @@ pub trait Outside: Send + Sync {
     fn takes_pages(&self, node: &str) -> bool;
     /// `journal cache_push` on `node`.
     fn cache_push<'a>(&'a self, node: &'a str, args: Value) -> BoxFuture<'a, Result<Value, String>>;
+    /// `channel list {kind: seat}`: the seats, each with the session that occupies it.
+    fn seats<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Value, String>>;
 }
 
 fn edge_peers(awm_dir: &Path, here: &str) -> Vec<String> {
@@ -184,6 +186,9 @@ impl Outside for Detached {
         false
     }
     fn cache_push<'a>(&'a self, _: &'a str, _: Value) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async { Err("no gateway connection".to_string()) })
+    }
+    fn seats<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Result<Value, String>> {
         Box::pin(async { Err("no gateway connection".to_string()) })
     }
 }
@@ -249,6 +254,9 @@ impl Outside for HubOutside {
     fn cache_push<'a>(&'a self, node: &'a str, args: Value) -> BoxFuture<'a, Result<Value, String>> {
         Box::pin(self.call("journal", "cache_push", args, Some(node), verbs::PUSH_TIMEOUT_S))
     }
+    fn seats<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(self.call("channel", "list", json!({"kind": "seat", "name": name}), None, 30))
+    }
 }
 
 /// Where and how to open the journal.
@@ -259,6 +267,8 @@ pub struct Opts {
     /// Other places a journal.db may sit on this node. A fresh database is refused while one
     /// of them holds a journal, so a node never grows a second, empty journal.
     pub other_dbs: Vec<PathBuf>,
+    /// The seat session names whose occupants see every private journal (`[kb] standing_reveal`).
+    pub standing_reveal: Vec<String>,
 }
 
 impl Opts {
@@ -270,8 +280,15 @@ impl Opts {
                 PathBuf::from("/var/lib/awm/journal/services/journal/journal.db"),
                 awm_dir.join("services").join("journal.moved").join("journal.db"),
             ],
+            standing_reveal: standing_reveal(&awm_plugin_sdk::config::InstallConfig::load().unwrap_or_default()),
         }
     }
+}
+
+/// `[kb] standing_reveal` of the install config.
+pub fn standing_reveal(cfg: &awm_plugin_sdk::config::InstallConfig) -> Vec<String> {
+    let names = cfg.get("kb").and_then(|kb| kb.get("standing_reveal")).and_then(toml::Value::as_array);
+    names.into_iter().flatten().filter_map(toml::Value::as_str).map(str::to_string).collect()
 }
 
 /// The journal: its relational store, its LanceDB source and the hooks into the running service.
@@ -295,6 +312,9 @@ pub struct Journals {
     /// A sweep is due: this process just started, or a tag's name or a private mark changed.
     stale: AtomicBool,
     cache: OnceCell<cache::Cache>,
+    standing_reveal: Vec<String>,
+    /// The sessions the seat engine last confirmed in a standing seat, and when.
+    unveiled: StdMutex<HashMap<String, Instant>>,
 }
 
 /// How long a scope the scopes service confirmed stays confirmed.
@@ -345,6 +365,8 @@ impl Journals {
             linked: Notify::new(),
             stale: AtomicBool::new(true),
             cache: OnceCell::new(),
+            standing_reveal: opts.standing_reveal.clone(),
+            unveiled: StdMutex::new(HashMap::new()),
         };
         j.start_run()?;
         j.seq.store(j.max_seq().await?, Ordering::SeqCst);

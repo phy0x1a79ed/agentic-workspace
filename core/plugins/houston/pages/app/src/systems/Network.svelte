@@ -135,7 +135,7 @@
         <button class="term" onclick={() => app.openFresh({ on: here.name })}><Icon name="plus" />New session here</button>
         <button class="term" onclick={() => app.openShell({ node: here.name, name: here.name })}><Icon name="term" />Open terminal</button>
       {/if}
-      {#if app.fleet.tailscale?.[machine]}<a class="term" href="https://login.tailscale.com/admin/machines/{app.fleet.tailscale[machine]}" target="_blank" rel="noreferrer"><Icon name="out" />Tailscale page</a>{/if}
+      {#if here.node?.portal}<a class="term" href="{here.node.portal}/" target="_blank" rel="noreferrer"><Icon name="out" />awm page</a>{/if}
     </div>
   {:else}
     <div class="what">

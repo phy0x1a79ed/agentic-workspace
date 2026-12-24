@@ -361,8 +361,7 @@ async fn a_seat_with_its_own_model_and_effort_starts_with_them() {
     t.seats.upsert(&Decl { model: "sonnet".into(), effort: "medium".into(), channel_name: "renamed".into(), ..decl() }).await;
     t.restart(false);
     t.send("second").await;
-    let spec = t.world.w().specs[1].clone();
-    assert_eq!((spec["model"].as_str(), spec["effort"].as_str()), (Some("haiku"), Some("low")), "the board's pick outlives a decl and a restart and wins");
+    assert_eq!(t.world.w().resumed_on, [("haiku".to_string(), "low".to_string())], "the board's pick outlives a decl and a restart and wins");
 }
 
 #[tokio::test]
@@ -386,6 +385,8 @@ async fn a_refresh_restarts_the_agent_between_turns_on_the_pick_and_keeps_its_co
     assert!(t.world.got("job-2")[0].contains("restarted you on sonnet at medium effort"), "{:?}", t.world.got("job-2"));
     assert_eq!(t.store.line("job-2").await.unwrap().message_id, "1.0", "it answers where the stopped agent last did");
     assert_eq!(t.world.w().reacts, ["1.0"], "no new 👀 for a restart");
+    let last = t.seats.public(&t.seat().await).await["last_line"].clone();
+    assert_eq!((last["who"].clone(), last["text"].clone()), (json!("tester"), json!("task")), "the seat's own line is nobody's last word");
 
     t.world.w().up.clear();
     t.tick().await;
@@ -400,17 +401,17 @@ async fn a_refresh_restarts_the_agent_between_turns_on_the_pick_and_keeps_its_co
 }
 
 #[test]
-fn an_older_database_opens_with_no_override_no_pick_and_no_done_mark() {
+fn an_older_database_opens_with_no_override_no_pick_no_title_and_no_done_mark() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("seats.db");
     drop(Store::open(&path).unwrap());
     let c = rusqlite::Connection::open(&path).unwrap();
-    c.execute_batch("ALTER TABLE seat_registry DROP COLUMN model; ALTER TABLE seat_registry DROP COLUMN effort; ALTER TABLE seat_registry DROP COLUMN pick_model; ALTER TABLE seat_registry DROP COLUMN pick_effort; ALTER TABLE seat_registry DROP COLUMN refresh; ALTER TABLE seat_registry ADD COLUMN done_at REAL NOT NULL DEFAULT 0; INSERT INTO seat_registry (account, channel_id) VALUES ('opal', 'D1')").unwrap();
+    c.execute_batch("ALTER TABLE seat_registry DROP COLUMN model; ALTER TABLE seat_registry DROP COLUMN effort; ALTER TABLE seat_registry DROP COLUMN pick_model; ALTER TABLE seat_registry DROP COLUMN pick_effort; ALTER TABLE seat_registry DROP COLUMN refresh; ALTER TABLE seat_registry DROP COLUMN title; ALTER TABLE seat_registry DROP COLUMN front; ALTER TABLE seat_registry ADD COLUMN done_at REAL NOT NULL DEFAULT 0; INSERT INTO seat_registry (account, channel_id) VALUES ('opal', 'D1')").unwrap();
     drop(c);
     drop(Store::open(&path).unwrap());
     let c = rusqlite::Connection::open(&path).unwrap();
-    let row: (String, String, bool) = c.query_row("SELECT model, pick_model, refresh FROM seat_registry WHERE channel_id = 'D1'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
-    assert_eq!(row, (String::new(), String::new(), false));
+    let row: (String, String, bool, String, String) = c.query_row("SELECT model, pick_model, refresh, title, front FROM seat_registry WHERE channel_id = 'D1'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap();
+    assert_eq!(row, (String::new(), String::new(), false, String::new(), String::new()));
     let done: bool = c.query_row("SELECT COUNT(*) > 0 FROM pragma_table_info('seat_registry') WHERE name = 'done_at'", [], |r| r.get(0)).unwrap();
     assert!(!done);
 }
@@ -465,64 +466,45 @@ async fn a_gone_push_returns_its_lines_and_starts_the_next_agent_with_them() {
 }
 
 #[tokio::test]
-async fn an_agent_that_vanished_comes_back_to_its_seat_or_gives_way_to_the_next_start() {
+async fn an_agent_that_vanished_sleeps_and_the_next_message_resumes_it() {
     let mut t = T::new(false);
     t.send("task").await;
     let spec = t.world.w().specs[0].clone();
-    assert_eq!((&spec["pin"], &spec["brief"]), (&json!(true), &json!(false)), "a seat's agent is a persistent session with its own brief");
-    assert!(t.world.w().specs[0].get("replaces").is_none());
+    assert_eq!((&spec["pin"], &spec["brief"]), (&json!(false), &json!(false)), "only the seat brings its agent back, and it gives its own brief");
 
     t.world.w().up.remove("job-1");
-    t.tick().await;
-    assert_eq!(t.seat().await.state, State::Empty);
-    assert_eq!(t.world.w().specs.len(), 1, "nothing waits, so nothing starts");
-    assert!(t.world.w().said.iter().any(|(c, x)| c == "NOTICE" && x.contains("job-1@altair) ended")));
-    t.world.w().up.insert("job-1".into());
     t.tick().await;
     let s = t.seat().await;
-    assert_eq!((s.state, s.session_id.as_str(), s.adopted), (State::Occupied, "job-1", false), "a reboot brought it back, so the seat takes it back");
-    assert_eq!(t.world.w().specs.len(), 1, "taking an agent back starts nothing");
-
-    t.world.w().up.remove("job-1");
+    let public = t.seats.public(&s).await;
+    assert_eq!((s.state, s.asleep(), public["state"].clone()), (State::Empty, true, json!("asleep")), "a reboot or the daemon took it: it sleeps");
+    assert_eq!((public["session_id"].clone(), public["last_session"].clone()), (Value::Null, json!("job-1")), "Houston shows the last conversation");
+    assert!(t.world.w().said.iter().any(|(c, x)| c == "NOTICE" && x.contains("job-1@altair) ended. The next message resumes its conversation")));
     t.tick().await;
-    t.world.w().up.insert("job-1".into());
+    assert!(t.world.w().resumed.is_empty(), "nothing waits, so nothing wakes");
+
     t.send("hello again").await;
-    assert_eq!((t.seat().await.session_id.as_str(), t.world.w().specs.len()), ("job-1", 1), "a message alone finds it back");
-    assert_eq!(t.world.got("job-1"), ["task", "hello again"]);
+    assert_eq!(t.world.w().resumed, [("job-1".to_string(), false)]);
+    assert_eq!((t.seat().await.state, t.world.w().specs.len()), (State::Occupied, 1), "a resume, not a new start");
+    assert_eq!(t.world.got("job-2"), ["hello again"], "a resume takes no prompt, so the line is pushed once it is up");
 
-    t.world.w().up.remove("job-1");
-    t.tick().await;
-    t.send("back").await;
-    assert_eq!(t.world.w().specs[1]["replaces"], "job-1", "an agent a reboot may bring back gives way to the new start");
-    t.world.w().up.insert("job-1".into());
-    t.tick().await;
-    assert_eq!(t.seat().await.session_id, "job-2", "the new start owns the seat");
+    let (key, said) = (t.seat().await.key(), t.world.w().said.len());
+    assert_eq!(t.seats.stop_agent(&key, store::Left::Asleep).await, Ok(Some("job-2".into())));
+    assert!(t.seat().await.asleep() && t.world.w().said.len() == said, "close sleep is the idle stop, and no news");
+    t.send("wake").await;
+    assert_eq!(t.world.w().resumed.len(), 2);
+    assert_eq!(t.world.got("job-3"), ["wake"]);
 
     t.world.w().up.insert("hand-started".into());
     t.seats.adopt(&decl(), "hand-started").await;
+    assert!(t.seats.stop_agent(&key, store::Left::Asleep).await.unwrap_err().contains("adopted"), "a session the seat only adopted is never put to sleep");
     let notices = t.world.w().said.len();
     t.world.w().up.remove("hand-started");
     t.tick().await;
     assert_eq!(t.world.w().said.len(), notices, "an adopted session ending is its starter's business");
-    t.world.w().up.insert("hand-started".into());
-    t.tick().await;
-    let s = t.seat().await;
-    assert_eq!((s.state, s.session_id.as_str(), s.adopted), (State::Occupied, "hand-started", true), "an adopted agent comes back adopted");
-
-    t.seats.released("opal", "D0TEST", "hand-started").await;
-    t.tick().await;
-    assert_eq!(t.seat().await.state, State::Empty, "a hand release is never taken back");
+    assert!(!t.seat().await.asleep());
     t.send("again").await;
-    assert!(t.world.w().specs[2].get("replaces").is_none(), "a session the seat only adopted is never stopped");
-}
-
-#[tokio::test]
-async fn a_session_left_holding_the_seats_name_gives_way_to_the_next_start() {
-    let mut t = T::new(false);
-    t.world.w().up.insert("orphan".into());
-    t.world.w().names.insert("orphan".into(), decl().name);
-    t.send("task").await;
-    assert_eq!(t.world.w().specs[0]["replaces"], "orphan", "the new agent takes the name and the orphan's last turns");
+    let w = t.world.w();
+    assert!(w.specs[1].get("replaces").is_none() && w.resumed.len() == 2, "and the seat never resumes or replaces it");
 }
 
 #[tokio::test]
@@ -545,7 +527,7 @@ async fn an_idle_agent_stops_after_4_hours_and_the_next_message_resumes_its_conv
     t.world.w().stop_fails = false;
     t.tick().await;
     let s = t.seat().await;
-    assert_eq!((s.state, s.previous.session_id.as_str(), s.previous.stopped, s.previous.vanished), (State::Empty, "job-1", true, false), "an idle stop is never taken back");
+    assert_eq!((s.state, s.previous.session_id.as_str(), s.asleep()), (State::Empty, "job-1", true));
     assert_eq!(t.world.w().stopped, ["job-1"]);
     assert!(!t.world.noticed(), "an idle stop is no news");
 
@@ -564,8 +546,8 @@ async fn an_idle_agent_stops_after_4_hours_and_the_next_message_resumes_its_conv
     t.world.w().resume_refused = true;
     t.send("again").await;
     let spec = t.world.w().specs[1].clone();
-    assert!(spec.get("replaces").is_none(), "the stop already removed the session");
-    assert!(spec["prompt"].as_str().unwrap().contains("session job-2 on altair"), "a refused resume starts afresh");
+    assert_eq!(spec["replaces"], "job-2", "a refused resume starts afresh, in place of a session that may still run");
+    assert!(spec["prompt"].as_str().unwrap().contains("session job-2 on altair"));
     assert_eq!(t.world.got("job-3"), ["again"]);
 
     t.world.w().up.insert("hand-started".into());
@@ -717,7 +699,7 @@ async fn a_seat_starts_off_and_its_agent_follows_the_switch() {
     let s = t.seat().await;
     assert_eq!((s.state, s.remote_control, s.rc_url.as_str()), (State::Empty, true, ""), "the switch holds across an empty spell");
     t.send("again").await;
-    assert_eq!(t.world.w().specs.last().unwrap()["remote_control"], true, "the next agent starts with it");
+    assert_eq!(t.world.w().resumed, [("job-1".to_string(), true)], "the next agent starts with it");
     assert_eq!(t.seat().await.rc_url, "https://claude.ai/code/job-2", "an agent that comes up on reports its link");
 }
 
@@ -1048,11 +1030,22 @@ async fn a_room_seat_starts_in_its_own_project_and_tells_social_only_its_state()
     let prompt = spec["prompt"].as_str().unwrap();
     assert!(prompt.contains("room seat") && prompt.contains("cyanoverse/engcyc-visualizer") && prompt.contains(&line), "{prompt}");
     t.tick().await;
-    let w = t.world.w();
-    assert_eq!(w.got["job-1"], ["why two MAGs?"]);
-    assert!(w.reacts.is_empty() && w.mounted.is_empty() && w.latest.is_empty(), "no 👀, mount or line row: social holds no such chat");
-    assert!(!w.seat_reports.is_empty(), "but its state goes up, for the panel");
-    drop(w);
+    {
+        let w = t.world.w();
+        assert_eq!(w.got["job-1"], ["why two MAGs?"]);
+        assert!(w.reacts.is_empty() && w.mounted.is_empty() && w.latest.is_empty(), "no 👀, mount or line row: social holds no such chat");
+        assert!(!w.seat_reports.is_empty(), "but its state goes up, for the panel");
+    }
+    let public = t.seats.public(&seat).await;
+    assert_eq!((public["last_line"].clone(), public["front"].clone()), (json!({"who": "scopeview", "text": "why two MAGs?", "at": 1_000_000.0}), json!("room")));
+    let room_brief = t.seats.claim_brief(&seat);
+    assert!(room_brief.contains("`channel post text=<text>`, which writes into the room"), "{room_brief}");
+    let houston = t.seats.update(&seat.key(), |s| (s.front, s.title) = (store::HOUSTON.into(), "Secretary".into())).await.unwrap();
+    let brief = t.seats.claim_brief(&houston);
+    assert!(brief.starts_with("You are the agent of a Houston seat: cyanoverse/engcyc-visualizer") && brief.contains("AGENTS.md first"), "{brief}");
+    assert!(brief.contains("plain text in your reply, never with `channel post`") && brief.contains("a line from the room is Tony") && brief.contains("action=settings"), "{brief}");
+    let public = t.seats.public(&t.store.get(store::ROOM, "cyanoverse:engcyc-visualizer").await.unwrap()).await;
+    assert_eq!((public["front"].clone(), public["title"].clone()), (json!("houston"), json!("Secretary")), "both are kept");
     t.seats.keep(HashSet::new()).await;
     assert!(t.store.get(store::ROOM, "cyanoverse:engcyc-visualizer").await.is_some(), "social's roster never lists a room seat, so it never forgets one");
     assert!(!t.seats.take_line(&("room".into(), "gone".into()), &line).await, "a line for no seat is refused");

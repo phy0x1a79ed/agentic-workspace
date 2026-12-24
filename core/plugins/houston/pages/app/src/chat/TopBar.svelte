@@ -3,6 +3,7 @@
   import { tokens } from '../lib/format';
   import Icon from '../ui/Icon.svelte';
   import Logo from '../ui/Logo.svelte';
+  import { PLACES, placeOf } from '../home/seats';
 
   let labels = $state(false);
   const conv = $derived(app.conv);
@@ -11,7 +12,8 @@
   const effort = $derived(conv?.effort ?? app.session?.effort ?? null);
   const { model, context, percent, week: quota } = $derived(app);
   const agents = $derived(conv?.agents ?? 0);
-  const title = $derived(app.fresh ? 'New session' : app.session?.name ?? conv?.id ?? '');
+  const title = $derived(app.fresh ? 'New session' : app.seatName ? app.seatLabel : app.session?.name ?? conv?.id ?? '');
+  const place = $derived(app.seatRow ? PLACES[placeOf(app.seatRow)].name : '');
 
   const flip = () => { if (!app.desk && !app.fresh) app.show(app.view ? '' : app.last); };
   // The bars are measured where they leave, so that they can travel to Status.
@@ -26,7 +28,9 @@
     <button class="rd" id="back" aria-label={app.view ? 'Back to the chat' : 'Back to sessions'} onclick={() => (app.view ? app.show('') : app.goHome())}><Icon name="back" /></button>
     <button class="who" id="who" aria-label="Session overview" onclick={flip}>
       <b>{title}</b>
-      {#if !app.fresh && (model || platform)}
+      {#if app.seatName}
+        <small id="model">seat{place ? ` · ${place === 'Rooms' ? 'Room' : place}` : ''}</small>
+      {:else if !app.fresh && (model || platform)}
         <small id="model">{#if platform}<Logo of={platform} />{/if}{model ?? ''}{effort ? `, ${effort}` : ''}<em class="plus" aria-label={agents ? `${agents} agents running` : undefined}>{agents ? `+${agents}` : ''}</em></small>
       {/if}
     </button>

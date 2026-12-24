@@ -5,6 +5,8 @@
   import Icon from '../ui/Icon.svelte';
   import { scrollbar } from '../ui/scrollbar';
   import TerminalDock from '../panel/TerminalDock.svelte';
+  import Seats from './Seats.svelte';
+  import { labelOf } from './seats';
   import Sessions from './Sessions.svelte';
   import { facts } from '../systems/facts.svelte';
   import { views, viewName, viewOf, type SystemsView } from '../systems/views';
@@ -22,6 +24,47 @@
   let page: HTMLElement | undefined = $state();
   let list: HTMLElement | undefined = $state();
   const systems = $derived(app.tab === 'systems');
+  const seats = $derived(app.tab === 'seats');
+  const secretary = $derived(app.seats.find((r) => r.name === app.secretary));
+  let seatPage: HTMLElement | undefined = $state();
+
+  /** The list above the Sessions tab: its arrow opens it, and so does a press that slides up from the tab. Letting go on an entry opens it. */
+  let switching = $state(false);
+  let hot = $state('');
+  let slide: { y: number; open: boolean } | null = null;
+  let swallow = false;
+  const SLIDE_PX = 12;
+  const under = (e: PointerEvent) => document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('[data-sw]')?.dataset.sw ?? '';
+  function pickSw(k: string) {
+    switching = false;
+    hot = '';
+    if (k === 'secretary') app.openSeat(app.secretary);
+    else if (k === 'seats') app.tab = 'seats';
+  }
+  function down(e: PointerEvent) {
+    if ((e.target as Element).closest('.dd')) return;
+    slide = { y: e.clientY, open: false };
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  }
+  function moved(e: PointerEvent) {
+    if (!slide) return;
+    if (!slide.open && slide.y - e.clientY > SLIDE_PX) slide.open = switching = true;
+    if (slide.open) hot = under(e);
+  }
+  function up(e: PointerEvent) {
+    const was = slide;
+    slide = null;
+    if (!was?.open) return;
+    swallow = true;
+    const k = under(e);
+    if (k) pickSw(k);
+    else { switching = false; hot = ''; }
+  }
+  function tapped(e: MouseEvent) {
+    if (swallow) { swallow = false; return; }
+    if ((e.target as Element).closest('.dd')) switching = !switching;
+    else app.tab = 'sessions';
+  }
   const closed = matchMedia('(hover: hover)').matches;
 
   function choose(v: SystemsView) {
@@ -41,16 +84,21 @@
   });
 </script>
 
-<svelte:window onpointerdown={(e) => { if (menu && !(e.target as Element).closest('#srail,#smore,[data-v=machines]')) menu = false; }} onkeydown={(e) => { if (e.key === 'Escape') menu = false; }} />
+<svelte:window onpointerdown={(e) => {
+  const t = e.target as Element;
+  if (menu && !t.closest('#srail,#smore,[data-v=machines]')) menu = false;
+  if (switching && !t.closest('#swm,.dd')) switching = false;
+}} onkeydown={(e) => { if (e.key === 'Escape') menu = switching = false; }} />
 
 <section id="home" class:off aria-label="Home" inert={off}>
-  <div class="in v" id="sessions" hidden={systems || slim}><Sessions shown={!systems && !off && !slim} /></div>
+  <div class="in v" id="sessions" hidden={app.tab !== 'sessions' || slim}><Sessions shown={app.tab === 'sessions' && !off && !slim} /></div>
+  <div class="in v" id="seats" hidden={!seats || slim} bind:this={seatPage}><Seats shown={seats && !off && !slim} /></div>
   {#if once}
     <div class="in v" id="machines" hidden={!systems || slim} bind:this={page}>
       {#await import('../systems/Systems.svelte') then s}<s.default {view} shown={systems && !off && !slim} />{/await}
     </div>
   {/if}
-  <div class="sb" id="sb2" use:scrollbar={() => (systems ? page : null)} bind:this={list}></div>
+  <div class="sb" id="sb2" use:scrollbar={() => (systems ? page : seats ? seatPage : null)} bind:this={list}></div>
   {#if !app.desk && app.isMachine}<TerminalDock />{/if}
   {#if !app.desk}
     <nav class="tabs" id="stabs" aria-label="Systems views" hidden={!systems}>
@@ -64,8 +112,16 @@
       {:else}<button class:on={systems && v.id === view} aria-pressed={systems && v.id === view} onclick={() => choose(v.id as SystemsView)}>{v.name}</button>{/if}
     {/each}
   </nav>
+  {#if switching}
+    <div class="swm" id="swm" role="menu" aria-label="Secretary or Seats">
+      <button role="menuitem" data-sw="secretary" class:hot={hot === 'secretary'} onclick={() => pickSw('secretary')}><Icon name="sec" />{secretary ? labelOf(secretary, app.secretary) : 'Secretary'}</button>
+      <button role="menuitem" data-sw="seats" class:on={seats} class:hot={hot === 'seats'} onclick={() => pickSw('seats')}><Icon name="events" />Seats</button>
+    </div>
+  {/if}
   <nav class="rail" id="hrail" aria-label="Overviews">
-    <button data-v="sessions" class:on={!systems} aria-pressed={!systems} onclick={() => (app.tab = 'sessions')}><i><Icon name="tree" /></i>Sessions</button>
+    <button data-v="sessions" class:on={!systems} aria-pressed={!systems} onclick={tapped} onpointerdown={down} onpointermove={moved} onpointerup={up} onpointercancel={() => { if (slide?.open) switching = false; slide = null; }}>
+      <i><Icon name={seats ? 'events' : 'tree'} /></i><span class="lb">{seats ? 'Seats' : 'Sessions'}<span class="dd" role="button" tabindex="-1" aria-haspopup="menu" aria-expanded={switching} aria-label="Switch between Sessions and Seats"><Icon name="down" /></span></span>
+    </button>
     <button id="new" aria-label="New session" onclick={() => app.openFresh()} {@attach (b: HTMLElement) => eyes(b, app.desk && closed)}><i><svg viewBox="0 0 50 16" aria-hidden="true"></svg></i></button>
     <button data-v="machines" class:on={systems} aria-pressed={systems} aria-expanded={app.desk ? menu : undefined} onclick={(e) => { if (app.desk && (e.target as Element).closest('.arr')) menu = !menu; else { menu = false; app.tab = 'systems'; } }} onkeydown={(e) => { if (app.desk && e.key === 'ArrowDown') { e.preventDefault(); menu = true; } }}>
       <i><Icon name="net" /></i>{app.desk ? viewName(view) : 'Systems'}{#if app.desk}<span class="arr"><Icon name="down" /></span>{/if}

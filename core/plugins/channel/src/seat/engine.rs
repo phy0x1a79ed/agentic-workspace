@@ -1,9 +1,11 @@
 //! The seats of this node: every message in a seated chat goes to that chat's one agent, which
 //! this plugin starts here and keeps for as long as it runs.
 //!
-//! A seat is `empty`, `starting` or `occupied`. Every line goes into the durable
-//! `seat_queue` first, and leaves it only when reflection took it, so no line is lost to a dead
-//! agent, a failed push or a restart. Each seat's work runs under its own lock, and each
+//! A seat is `empty`, `starting` or `occupied`. An empty seat whose agent stopped with its
+//! conversation kept lists as `asleep`, and its next line resumes that conversation: the seat
+//! alone brings its agents back, so the harness never pins them. Every line goes into the
+//! durable `seat_queue` first, and leaves it only when reflection took it, so no line is lost to
+//! a dead agent, a failed push or a restart. Each seat's work runs under its own lock, and each
 //! transition writes the database before it acts. [`Seats::drive`] reconciles one seat with its
 //! queue and the clock, and every event and the tick only call it.
 //!
@@ -188,6 +190,18 @@ pub struct Seats {
     wake: tokio::sync::Notify,
 }
 
+/// The sender and words of a line someone sent, `[<path>/<sender>, <level>…] <text>`; None for
+/// the seat's own lines and the room's notices.
+fn spoken(line: &str) -> Option<(&str, &str)> {
+    let (head, text) = line.strip_prefix('[')?.split_once("] ")?;
+    let who = head.split_once(", ")?.0.rsplit('/').next()?;
+    let text = match text.strip_prefix('\u{21b3}') {
+        Some(threaded) => threaded.split_once(' ').map_or("", |(_, t)| t),
+        None => text,
+    };
+    Some((who, text))
+}
+
 fn label(s: &Seat) -> String {
     let d = &s.decl;
     if s.is_room() {
@@ -241,7 +255,7 @@ impl Seats {
 
     /// The model and effort the seat's next agent runs on: the board's pick, else social's, else
     /// the node's.
-    fn pair(&self, s: &Seat) -> (String, String) {
+    pub fn pair(&self, s: &Seat) -> (String, String) {
         [(&s.pick_model, &s.pick_effort), (&s.decl.model, &s.decl.effort)]
             .into_iter()
             .find(|(model, _)| !model.is_empty())
@@ -264,6 +278,8 @@ impl Seats {
         public["model"] = json!(model);
         public["effort"] = json!(effort);
         public["paused"] = json!(self.paused());
+        let recent = self.store.recent(s.account(), s.channel(), 20).await;
+        public["last_line"] = recent.iter().find_map(|(line, at)| spoken(line).map(|(who, text)| json!({"who": who, "text": text, "at": at}))).unwrap_or(Value::Null);
         public
     }
 
@@ -472,10 +488,6 @@ impl Seats {
         let gone = |s: &Seat| live.is_some_and(|l| !l.contains_key(&s.session_id));
         match seat.state {
             State::Empty => {
-                if self.returned(&seat, live).await {
-                    self.reclaim(seat, live).await;
-                    return true;
-                }
                 let held = seat.held.starts_with("outside") || seat.held == "scope";
                 if pending.is_empty() || self.paused() || held || !seat.breaker.allows(now) {
                     return false;
@@ -506,7 +518,7 @@ impl Seats {
             }
             State::Occupied => {
                 if gone(&seat) {
-                    self.lost(&mut seat, "ended", Left::Vanished).await;
+                    self.lost(&mut seat, "ended", Left::Asleep).await;
                     return !pending.is_empty();
                 }
                 if sync_rc(&mut seat, live) {
@@ -592,7 +604,7 @@ impl Seats {
         match self.world.stop(&seat.session_id).await {
             Ok(()) => {
                 tracing::info!("seat {}: stopped its {} agent {}", label(&seat), if refresh { "refreshed" } else { "idle" }, seat.session_id);
-                self.vacate(&mut seat, Left::Idle).await;
+                self.vacate(&mut seat, Left::Asleep).await;
                 if refresh {
                     let (model, effort) = self.pair(&seat);
                     let line = format!("[seat] The seat restarted you on {model} at {effort} effort, as Ops asked. Carry on where you left off.");
@@ -621,7 +633,8 @@ impl Seats {
     async fn lost(&self, seat: &mut Seat, how: &str, left: Left) {
         tracing::info!("seat {}: its agent {} {how}", label(seat), seat.session_id);
         if !seat.adopted {
-            self.notice(&format!("the agent of the seat {} ({}@{}) {how}. The next message starts a new one.", label(seat), seat.session_id, seat.decl.node)).await;
+            let next = if left == Left::Asleep { "resumes its conversation" } else { "starts a new one" };
+            self.notice(&format!("the agent of the seat {} ({}@{}) {how}. The next message {next}.", label(seat), seat.session_id, seat.decl.node)).await;
         }
         self.vacate(seat, left).await;
     }
@@ -635,31 +648,6 @@ impl Seats {
         seat.clear_agent();
         self.store.unbrief(seat.account(), seat.channel()).await;
         self.save(seat).await;
-    }
-
-    /// The agent that vanished from this empty seat is live again, say after a host reboot
-    /// revived it. A message brings no roster, so the seat looks itself.
-    async fn returned(&self, seat: &Seat, live: Option<&Agents>) -> bool {
-        let p = &seat.previous;
-        if !p.vanished || p.node != seat.decl.node {
-            return false;
-        }
-        match live {
-            Some(l) => l.contains_key(&p.session_id),
-            None => self.world.live().await.is_some_and(|l| l.contains_key(&p.session_id)),
-        }
-    }
-
-    /// Take back the agent that vanished from the seat and came back.
-    async fn reclaim(&self, mut seat: Seat, live: Option<&Agents>) {
-        let previous = std::mem::take(&mut seat.previous);
-        tracing::info!("seat {}: its agent {} came back, so the seat takes it back", label(&seat), previous.session_id);
-        seat.state = State::Occupied;
-        seat.session_id = previous.session_id;
-        seat.adopted = previous.adopted;
-        sync_rc(&mut seat, live);
-        self.save(&seat).await;
-        self.mounted(&seat, &seat.session_id).await;
     }
 
     async fn react(&self, seat: &Seat, pending: &[Queued]) {
@@ -696,7 +684,9 @@ impl Seats {
         }
     }
 
-    /// Start the seat's agent with every waiting line in its brief.
+    /// Start the seat's agent with every waiting line in its brief, or resume the one asleep in
+    /// it. A resumed agent gets the lines pushed once it is up, because `claude respawn` takes
+    /// no prompt.
     async fn cold_start(&self, mut seat: Seat, pending: &[Queued]) {
         let now = self.world.now();
         let settings = self.settings();
@@ -721,25 +711,21 @@ impl Seats {
             previous: previous.as_ref().map(|p| (p.session_id.as_str(), p.node.as_str())),
             missed: seat.missed,
             has_brief: std::path::Path::new(&settings.docs).join(&seat.decl.brief).is_file(),
+            houston: seat.houston(),
         };
         let (model, effort) = self.pair(&seat);
         let mut spec = json!({
             "project": project, "scope": seat.decl.scope, "name": seat.decl.name, "prompt": brief::brief(&facts, &lines),
             "trust": seat.decl.level, "model": model, "effort": effort, "remote_control": seat.remote_control,
-            "pin": true, "brief": false,
+            "pin": false, "brief": false,
         });
-        let here = previous.as_ref().filter(|p| !p.adopted && p.node == seat.decl.node);
-        // A session the seat started but never recorded, say when a shutdown cut the save short, holds its name.
-        let orphan = self.world.live().await.and_then(|l| l.into_iter().find(|(_, a)| a.name == seat.decl.name)).map(|(session, _)| session);
-        // A host reboot can bring the old agent back after its seat emptied: the new one takes its place.
-        let replaces = orphan.clone().or_else(|| here.filter(|p| !p.stopped).map(|p| p.session_id.clone()));
-        if let Some(session) = replaces {
-            spec["replaces"] = json!(session);
+        // An agent the seat gave up on may still run: the new one takes its place.
+        if let Some(p) = previous.as_ref().filter(|p| !p.adopted && !p.stopped && p.node == seat.decl.node) {
+            spec["replaces"] = json!(p.session_id);
         }
-        let resume = here.filter(|p| p.stopped && orphan.is_none()).map(|p| p.session_id.clone());
+        let resume = seat.asleep().then(|| seat.previous.session_id.clone());
         let ids: Vec<i64> = pending.iter().map(|q| q.id).collect();
         seat.state = State::Starting;
-        seat.previous.vanished = false;
         seat.deadline = now + UP_S;
         seat.session_id.clear();
         seat.rc_url.clear();
@@ -747,23 +733,34 @@ impl Seats {
             seat.held.clear();
         }
         self.save(&seat).await;
-        self.store.brief_to(ids.clone(), "starting").await;
-        let started = match resume {
-            Some(session) => match self.world.resume(&session, &model, &effort, &format!("{}{}", brief::missed(seat.missed), lines.join("\n")), seat.remote_control, &Self::rc_name(&seat)).await {
+        let resumed = match resume {
+            Some(session) => match self.world.resume(&session, &model, &effort, &brief::missed(seat.missed), seat.remote_control, &Self::rc_name(&seat)).await {
                 Started::Refused(why) => {
+                    // A refusal can mean the session still runs, so the fresh start replaces it.
                     tracing::info!("seat {}: resuming {session} refused, starting afresh: {why}", label(&seat));
-                    self.world.start(spec).await
+                    spec["replaces"] = json!(session);
+                    None
                 }
-                started => started,
+                started => Some(started),
             },
-            None => self.world.start(spec).await,
+            None => None,
+        };
+        let briefed = resumed.is_none();
+        let started = match resumed {
+            Some(started) => started,
+            None => {
+                self.store.brief_to(ids.clone(), "starting").await;
+                self.world.start(spec).await
+            }
         };
         match started {
             Started::Session(session) => {
                 seat.session_id = session.clone();
                 seat.missed = 0;
                 self.save(&seat).await;
-                self.store.brief_to(ids, &session).await;
+                if briefed {
+                    self.store.brief_to(ids, &session).await;
+                }
                 self.mounted(&seat, &session).await;
                 // The session's `started` event can come before this start answers.
                 self.wake();
@@ -939,8 +936,9 @@ impl Seats {
         Some((seat, old))
     }
 
-    /// End the seat's occupant: the seat is empty with its link. Answers the session it ended.
-    pub async fn stop_agent(&self, key: &Key) -> Result<Option<String>, String> {
+    /// End the seat's occupant: the seat is empty with its link. `Left::Asleep` keeps its
+    /// conversation for the next line, as the idle stop does. Answers the session it ended.
+    pub async fn stop_agent(&self, key: &Key, left: Left) -> Result<Option<String>, String> {
         let lock = self.lock(key);
         let _held = lock.lock().await;
         let Some(mut seat) = self.store.get(&key.0, &key.1).await else { return Ok(None) };
@@ -948,9 +946,22 @@ impl Seats {
         if old.is_empty() {
             return Ok(None);
         }
+        if left == Left::Asleep && seat.adopted {
+            return Err(format!("its agent {old} is a session the seat adopted, which only its starter stops; `close release` lets it go"));
+        }
         self.world.stop(&old).await?;
-        self.vacate(&mut seat, Left::Other).await;
+        self.vacate(&mut seat, left).await;
         Ok(Some(old))
+    }
+
+    /// Change the seat's own row under its lock: its title or its front.
+    pub async fn update(&self, key: &Key, change: impl FnOnce(&mut Seat)) -> Option<Seat> {
+        let lock = self.lock(key);
+        let _held = lock.lock().await;
+        let mut seat = self.store.get(&key.0, &key.1).await?;
+        change(&mut seat);
+        self.save(&seat).await;
+        Some(seat)
     }
 
     /// Delete the seat, letting its occupant go first. Its waiting lines go with it.
@@ -976,7 +987,6 @@ impl Seats {
         if !seat.session_id.is_empty() && seat.session_id != session {
             seat.previous = seat.as_previous(Left::Other);
         }
-        seat.previous.vanished = false;
         seat.state = State::Occupied;
         seat.session_id = session.into();
         seat.adopted = true;
@@ -1089,6 +1099,7 @@ impl Seats {
             previous: None,
             missed: 0,
             has_brief: std::path::Path::new(&settings.docs).join(&seat.decl.brief).is_file(),
+            houston: seat.houston(),
         };
         brief::brief(&facts, &[])
     }

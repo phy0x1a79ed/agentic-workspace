@@ -15,6 +15,7 @@ mod http;
 mod live;
 mod models;
 mod notes;
+mod seats;
 mod services;
 mod sessions;
 mod settings;
@@ -51,6 +52,7 @@ async fn main() -> anyhow::Result<()> {
         host: setting("AWM_HOUSTON_HOST", HOST),
         port: setting("AWM_HOUSTON_PORT", &PORT.to_string()).parse()?,
         approver: setting("AWM_APPROVER_ORIGIN", APPROVER).trim_end_matches('/').to_string(),
+        secretary_seat: setting("AWM_HOUSTON_SECRETARY_SEAT", "secretary/main"),
     };
     let grant_key = awm_trust::grant::grant_key_env(std::env::var(awm_trust::grant::GRANT_KEY_ENV).ok()).map_err(anyhow::Error::msg)?;
     let state_dir = env.state_dir();
@@ -69,6 +71,7 @@ async fn main() -> anyhow::Result<()> {
         prefs: settings::Prefs::open(state_dir.join("settings.json"))?,
         models: Default::default(),
         facts: Default::default(),
+        seats: Default::default(),
         fleet,
         settings,
     });
