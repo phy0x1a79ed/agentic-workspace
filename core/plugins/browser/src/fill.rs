@@ -38,31 +38,41 @@ pub enum End {
     Stuck(String),
 }
 
-const POLL: Duration = Duration::from_millis(250);
-const SETTLED: Duration = Duration::from_millis(1500);
+pub const POLL: Duration = Duration::from_millis(250);
+pub const SETTLED: Duration = Duration::from_millis(1500);
 /// How long a page may show no change after Enter before its button is pressed instead.
 const PRESS: Duration = Duration::from_secs(3);
 /// How long an emptied password field may wait for the site's answer before it counts as a refusal.
 const EMPTIED: Duration = Duration::from_secs(8);
-const NO_FORM: Duration = Duration::from_secs(12);
+pub const NO_FORM: Duration = Duration::from_secs(12);
 const LIMIT: Duration = Duration::from_secs(40);
 const ANSWER: Duration = Duration::from_secs(5);
 
-/// The page's sign-in state. `act` first focuses the `user`, `pass` or `code` field, or presses
-/// the form's button.
-const LOOK_JS: &str = r#"((act) => {
+/// What each script over a page starts with: its elements, how to tell what shows, and the site's
+/// own words of refusal. `deep` also walks into frames of the page's own origin.
+pub const PAGE_JS: &str = r#"
   const all = [], frames = [];
   const walk = (root) => { for (const e of root.querySelectorAll('*')) {
     all.push(e);
     if (e.shadowRoot) walk(e.shadowRoot);
-    if (e.tagName === 'IFRAME') { frames.push(e); try { if (e.contentDocument) walk(e.contentDocument); } catch {} }
+    if (e.tagName === 'IFRAME') { frames.push(e); try { if (deep && e.contentDocument) walk(e.contentDocument); } catch {} }
   } };
   walk(document);
   const shown = (e) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
     return r.width > 1 && r.height > 1 && s.visibility !== 'hidden' && !e.closest('[aria-hidden=true]'); };
-  const inputs = all.filter((e) => e.tagName === 'INPUT' && !e.disabled && !e.readOnly && shown(e));
   const auto = (e) => (e.getAttribute('autocomplete') || '').toLowerCase();
   const words = (e) => [e.name, e.id, e.placeholder, e.getAttribute('aria-label'), ...[...(e.labels || [])].map((l) => l.innerText)].join(' ').toLowerCase();
+  const refusal = (said) => all.filter((e) => e.matches('[role=alert],[aria-live],[class*=error i],[class*=alert i],[class*=invalid i],[id*=error i]') && shown(e))
+    .map((e) => (e.innerText || '').replace(/\s+/g, ' ').trim()).find((t) => t && t.length < 400 && said.test(t)) || '';
+  const active = () => { let a = document.activeElement;
+    for (;;) { const next = a && (a.shadowRoot ? a.shadowRoot.activeElement : a.tagName === 'IFRAME' && a.contentDocument ? a.contentDocument.activeElement : null); if (!next) return a; a = next; } };
+  const focus = (e) => { e.scrollIntoView({block: 'center'}); e.focus(); if (e.select) e.select(); return active() === e; };
+"#;
+
+/// The page's sign-in state. `act` first focuses the `user`, `pass` or `code` field, or presses
+/// the form's button.
+const LOOK_JS: &str = r#"
+  const inputs = all.filter((e) => e.tagName === 'INPUT' && !e.disabled && !e.readOnly && shown(e));
   const isCode = (e) => auto(e).includes('one-time-code') || (['text', 'tel', 'number', 'password'].includes(e.type)
     && /otp|one.?time|2fa|mfa|totp|passcode|verif\w* ?code|(security|auth\w*|login|access|digit|sms|email) ?code|enter (the |your )?code/.test(words(e)));
   const code = inputs.find(isCode);
@@ -72,14 +82,10 @@ const LOOK_JS: &str = r#"((act) => {
   const before = pass ? texts.filter((e) => e.form === pass.form && (e.compareDocumentPosition(pass) & 4)) : [];
   const user = texts.find((e) => /username|email/.test(auto(e))) || before[before.length - 1]
     || texts.find((e) => e.type === 'email' || /user|e-?mail|log.?in|account|identifier|phone/.test(words(e)));
-  const said = /incorrect|invalid|wrong|n.t match|not match|not recogni|n.t recogni|n.t find|no account|not found|try again|failed|locked|too many|denied/i;
-  const bad = all.filter((e) => e.matches('[role=alert],[aria-live],[class*=error i],[class*=alert i],[class*=invalid i],[id*=error i]') && shown(e))
-    .map((e) => (e.innerText || '').replace(/\s+/g, ' ').trim()).find((t) => t && t.length < 400 && said.test(t)) || '';
-  const active = () => { let a = document.activeElement;
-    for (;;) { const next = a && (a.shadowRoot ? a.shadowRoot.activeElement : a.tagName === 'IFRAME' && a.contentDocument ? a.contentDocument.activeElement : null); if (!next) return a; a = next; } };
+  const bad = refusal(/incorrect|invalid|wrong|n.t match|not match|not recogni|n.t recogni|n.t find|no account|not found|try again|failed|locked|too many|denied/i);
   let did = false;
   const field = {user, pass, code}[act];
-  if (field) { field.scrollIntoView({block: 'center'}); field.focus(); field.select(); did = active() === field; }
+  if (field) did = focus(field);
   if (act === 'press') {
     const from = pass || code || user, form = from && from.form;
     const buttons = all.filter((e) => e.matches('button,input[type=submit],[role=button]') && !e.disabled && shown(e));
@@ -90,10 +96,10 @@ const LOOK_JS: &str = r#"((act) => {
   return {host: location.hostname, https: location.protocol === 'https:', url: location.href, page: performance.timeOrigin, ready: document.readyState === 'complete',
     user: !!user, pass: !!pass, code: !!code, new_password: !pass && secrets.length > 0, length: field ? field.value.length : pass ? pass.value.length : 0, bad, did,
     captcha: frames.some((f) => shown(f) && /captcha|challenges\.cloudflare/i.test(f.src) && !/size=invisible/.test(f.src))};
-})"#;
+"#;
 
 /// Everything a page holds that a later read could show.
-const TRACES_JS: &str = r#"(() => {
+pub const TRACES_JS: &str = r#"(() => {
   const out = [location.href, document.title];
   const walk = (root) => { for (const e of root.querySelectorAll('*')) {
     if (typeof e.value === 'string') out.push(e.value);
@@ -109,7 +115,16 @@ const TEXT_JS: &str = "(document.body ? document.body.innerText : '').replace(/\
 
 /// Run a script. None while the page navigates or a dialog holds it, which this dismisses.
 async fn eval(pg: &dyn Page, expression: &str) -> Result<Option<Value>, BookError> {
-    let run = pg.send("Runtime.evaluate", json!({"expression": expression, "returnByValue": true}));
+    eval_in(pg, None, expression).await
+}
+
+/// [`eval`] in one frame's own script world, or in the page's.
+pub async fn eval_in(pg: &dyn Page, world: Option<i64>, expression: &str) -> Result<Option<Value>, BookError> {
+    let mut params = json!({"expression": expression, "returnByValue": true});
+    if let Some(w) = world {
+        params["contextId"] = json!(w);
+    }
+    let run = pg.send("Runtime.evaluate", params);
     match tokio::time::timeout(ANSWER, run).await {
         Ok(Ok(out)) if out.get("exceptionDetails").is_none() => Ok(Some(out["result"]["value"].clone())),
         Ok(Ok(_)) | Ok(Err(CdpError::Method { .. })) => Ok(None),
@@ -137,7 +152,7 @@ async fn enter(pg: &dyn Page) -> Result<(), BookError> {
 }
 
 async fn look(pg: &dyn Page, act: &str) -> Result<Option<Value>, BookError> {
-    eval(pg, &format!("{LOOK_JS}({})", json!(act))).await
+    eval(pg, &format!("((act) => {{ const deep = true; {PAGE_JS} {LOOK_JS} }})({})", json!(act))).await
 }
 
 /// Type `text` into a field. False when the page did not take it, or moved to another host.
@@ -294,12 +309,12 @@ pub async fn traces(pg: &dyn Page, secret: &str) -> Result<bool, BookError> {
     Ok(forms.iter().any(|f| all.contains(f.as_str())))
 }
 
-/// The page's visible text, with the secret cut out.
-pub async fn text(pg: &dyn Page, secret: &str) -> Result<String, BookError> {
+/// The page's visible text. The caller cuts the secret out.
+pub async fn text(pg: &dyn Page) -> Result<String, BookError> {
     let v = eval(pg, TEXT_JS).await?;
-    Ok(v.as_ref().and_then(Value::as_str).unwrap_or_default().replace(secret, "…"))
+    Ok(v.as_ref().and_then(Value::as_str).unwrap_or_default().to_string())
 }
 
 #[cfg(test)]
 #[path = "fill_tests.rs"]
-mod tests;
+pub mod tests;

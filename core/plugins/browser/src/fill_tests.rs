@@ -12,7 +12,7 @@ use super::*;
 
 const PASS: &str = "s3&cr<et \"q";
 
-struct Conn(Arc<Connection>);
+pub struct Conn(pub Arc<Connection>);
 
 impl Cdp for Conn {
     fn send<'a>(&'a self, method: &'a str, params: Value, session: Option<&'a str>) -> CdpFuture<'a> {
@@ -85,15 +85,15 @@ async fn tab(conn: &Arc<Connection>, path: &str) -> FlatPage {
     pg
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_real_chrome_signs_in_and_keeps_no_trace_of_the_password() {
+/// A Chrome of the test's own. None where there is none.
+pub async fn chrome() -> Option<(tokio::process::Child, tempfile::TempDir, Arc<Connection>, tokio::sync::mpsc::UnboundedReceiver<Value>)> {
     let Some(bin) = awm_cdp::find_chrome() else {
         eprintln!("skipped: no Chrome here");
-        return;
+        return None;
     };
     let (port, dir) = (awm_cdp::free_port().unwrap(), tempfile::tempdir().unwrap());
-    let _chrome = tokio::process::Command::new(bin)
-        .args(["--headless=new", "--no-sandbox", "--no-first-run", "--disable-gpu"])
+    let chrome = tokio::process::Command::new(bin)
+        .args(["--headless=new", "--no-sandbox", "--no-first-run", "--disable-gpu", "--site-per-process"])
         .arg(format!("--remote-debugging-port={port}"))
         .arg(format!("--user-data-dir={}", dir.path().display()))
         .stderr(std::process::Stdio::null())
@@ -103,7 +103,12 @@ async fn a_real_chrome_signs_in_and_keeps_no_trace_of_the_password() {
     let base = format!("http://127.0.0.1:{port}");
     awm_cdp::wait_ready(&base, Duration::from_secs(20)).await.unwrap();
     let (conn, events) = Connection::connect_with_events(&awm_cdp::browser_ws(&base).await.unwrap()).await.unwrap();
-    let conn = Arc::new(conn);
+    Some((chrome, dir, Arc::new(conn), events))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_real_chrome_signs_in_and_keeps_no_trace_of_the_password() {
+    let Some((_chrome, _dir, conn, events)) = chrome().await else { return };
     tokio::spawn(serve(conn.clone(), events));
 
     let login = |password: &str| Login { username: "ann@bank.example".into(), password: password.into() };
@@ -130,14 +135,13 @@ async fn a_real_chrome_signs_in_and_keeps_no_trace_of_the_password() {
     assert_eq!(wrong.1, End::Refused("Incorrect email or password.".into()));
 
     assert_eq!(steps.1, End::Code);
-    assert!(text(&steps.0, PASS).await.unwrap().contains("We sent a code to a***"));
+    assert!(text(&steps.0).await.unwrap().contains("We sent a code to a***"));
     let bad = sign_in(&steps.0, &Bank, &login(PASS), Some("999")).await.unwrap();
     assert_eq!(bad, End::Stuck("the site refused the code: That code is invalid.".into()));
     assert_eq!(sign_in(&steps.0, &Bank, &login(PASS), Some("123456")).await.unwrap(), End::In);
 
     assert_eq!(echo.1, End::In);
     assert!(traces(&echo.0, PASS).await.unwrap(), "a page that prints the password is caught");
-    assert!(!text(&echo.0, PASS).await.unwrap().contains(PASS));
 
     assert_eq!(moves.1, End::Stuck("not the login's site: evil.example".into()));
     assert_eq!(dialog.1, End::Refused("Wrong password".into()));

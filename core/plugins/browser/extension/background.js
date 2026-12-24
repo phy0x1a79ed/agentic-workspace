@@ -8,6 +8,9 @@ function awm() {
   const SERVICE = "ws://127.0.0.1:17321";
   let ws = null, pinger = null;
   const downloads = new Map();
+  // The debugger sessions of the frames other processes run, by tab. Chrome opens them on a tab
+  // whose Target.setAutoAttach is on.
+  const frames = new Map();
   const hashed = crypto.subtle.digest("SHA-256", new TextEncoder().encode(awm.toString()))
     .then((d) => Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, "0")).join(""));
 
@@ -109,13 +112,21 @@ function awm() {
       case "activate": await chrome.tabs.update(a.tabId, {active: true}); return true;
       case "close": await chrome.tabs.remove(a.tabIds || a.tabId); return true;
       case "attach": await chrome.debugger.attach({tabId: a.tabId}, "1.3"); return true;
-      case "detach": await chrome.debugger.detach({tabId: a.tabId}).catch(() => {}); return true;
-      case "send": return await chrome.debugger.sendCommand({tabId: a.tabId}, a.method, a.params || {});
+      case "detach": frames.delete(a.tabId); await chrome.debugger.detach({tabId: a.tabId}).catch(() => {}); return true;
+      case "frames": return [...(frames.get(a.tabId) || [])];
+      case "send": return await chrome.debugger.sendCommand({tabId: a.tabId, ...(a.sessionId && {sessionId: a.sessionId})}, a.method, a.params || {});
       default: throw new Error("unknown op " + op);
     }
   }
 
-  chrome.debugger.onDetach.addListener((src, reason) => post({detached: src.tabId, reason}));
+  chrome.debugger.onEvent.addListener((src, method, params) => {
+    if (method === "Target.attachedToTarget" && params.targetInfo.type === "iframe") {
+      if (!frames.has(src.tabId)) frames.set(src.tabId, new Set());
+      frames.get(src.tabId).add(params.sessionId);
+      chrome.debugger.sendCommand({tabId: src.tabId, sessionId: params.sessionId}, "Target.setAutoAttach", {autoAttach: true, waitForDebuggerOnStart: false, flatten: true}).catch(() => {});
+    } else if (method === "Target.detachedFromTarget") frames.get(src.tabId)?.delete(params.sessionId);
+  });
+  chrome.debugger.onDetach.addListener((src, reason) => { frames.delete(src.tabId); post({detached: src.tabId, reason}); });
   chrome.alarms.create("wake", {periodInMinutes: 0.5});
   chrome.alarms.onAlarm.addListener(connect);
   chrome.runtime.onStartup.addListener(connect);

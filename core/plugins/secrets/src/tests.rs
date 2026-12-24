@@ -128,6 +128,15 @@ async fn an_approval_opens_one_use_of_exactly_what_tony_saw() {
     assert_eq!(said(&b.desk.take(&buy("99.00")).await), "wait", "another amount needs another tap");
     *b.awm.decided.lock().unwrap() = Some("denied");
     assert_eq!(said(&b.desk.take(&buy("99.00")).await), "refused");
+
+    // The card a shop holds needs the same tap, and no item of the vault.
+    let mut saved = buy("12.00");
+    saved.item = String::new();
+    assert_eq!(said(&b.desk.take(&saved).await), "wait");
+    *b.awm.decided.lock().unwrap() = Some("approved");
+    let Answer::Secret(_, s) = b.desk.take(&saved).await else { panic!("approved") };
+    assert_eq!(s.0, json!({}));
+    assert_eq!(said(&b.desk.take(&saved).await), "wait", "the approval is spent");
 }
 
 #[tokio::test]

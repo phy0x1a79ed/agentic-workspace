@@ -25,6 +25,12 @@ struct Fake {
     enters: usize,
 }
 
+/// What the payment scripts read from a shop with a saved card, whose button was pressed `enters` times.
+fn fake_shop(enters: usize) -> Value {
+    json!({"url": "https://shop.example/pay", "ready": true, "did": true, "fields": {}, "sums": [[false, "$45.20"]], "all_labels": ["Place order"],
+           "order": ["Place order"], "next": [], "bad": "", "thanks": enters > 0})
+}
+
 /// What the sign-in's scripts read from the page after `enters` presses of Enter.
 fn fake_page(page: &str, enters: usize, js: &str) -> Value {
     if js.contains("sessionStorage") {
@@ -61,6 +67,7 @@ fn fake_socket(path: &Path, answer: fn(&Value) -> Value) -> Arc<Mutex<Vec<Value>
 fn fake_door(path: &Path) -> Arc<Mutex<Vec<Value>>> {
     fake_socket(path, |call| match (call["op"].as_str().unwrap(), call["item"].as_str().unwrap()) {
         ("take", "bank") => json!({"secret": {"username": "ann", "password": "hunter2"}, "kind": "login"}),
+        ("take", "") if call["purchase"]["items"] == "1 kettle" => json!({"secret": {}, "kind": "card"}),
         ("take", "slow") => json!({"wait": "req1", "url": "https://auth.example/req1"}),
         ("take", _) => json!({"refused": "no such item"}),
         _ => json!({"ok": true}),
@@ -132,12 +139,18 @@ impl Fake {
             }
             "send" if a["method"] == "Runtime.evaluate" && !self.page.is_empty() => {
                 let js = a["params"]["expression"].as_str().unwrap();
+                if self.page == "shop" && js.contains("sums") {
+                    self.enters += js.contains("(\"press\"") as usize;
+                    return json!({"result": {"value": fake_shop(self.enters)}});
+                }
                 json!({"result": {"value": fake_page(&self.page, self.enters, js)}})
             }
             "send" if a["method"] == "Input.dispatchKeyEvent" && a["params"]["key"] == "Enter" && a["params"]["type"] == "keyUp" => {
                 self.enters += 1;
                 json!({})
             }
+            "send" if a["method"] == "Page.getFrameTree" => json!({"frameTree": {"frame": {"id": "top"}}}),
+            "send" if a["method"] == "Page.createIsolatedWorld" => json!({"executionContextId": 7}),
             "send" => {
                 self.ops.push(format!("send {} {}", a["method"].as_str().unwrap_or(""), a["params"]));
                 json!({"frameId": "f"})
@@ -522,4 +535,29 @@ async fn a_login_is_filled_in_a_tab_no_session_reaches_and_handed_over_clean() {
     show("in");
     fx.call("post", json!({"name": b, "action": "login", "item": "bank"}), me()).await.unwrap();
     assert!(!fx.chrome.lock().unwrap().tabs.iter().any(|t| t.0 == 900));
+}
+
+#[tokio::test]
+async fn an_order_goes_out_once_for_the_total_tony_approved() {
+    let tmp = tempfile::tempdir().unwrap();
+    let door = tmp.path().join("door.sock");
+    let calls = fake_door(&door);
+    let fx = Fx::with_door("alcor", true, Some(door)).await;
+    fx.connect("alcor", Some(&tmp.path().join("link.sock"))).await;
+    let me = || who("mizar", "sess-a", "trusted");
+    let name = fx.call("open", json!({}), me()).await.unwrap()["name"].as_str().unwrap().to_string();
+    fx.call("post", json!({"name": name, "action": "navigate", "url": "https://shop.example/pay"}), me()).await.unwrap();
+    fx.chrome.lock().unwrap().page = "shop".into();
+    let pay = |item: &str, amount: &str, items: &str| {
+        let args = json!({"name": name, "action": "pay", "item": item, "purchase": {"amount": amount, "currency": "CAD", "items": items}});
+        fx.call("post", args, me())
+    };
+
+    let wrong = pay("slow", "40.00", "1 kettle").await.unwrap();
+    assert!(wrong["error"].as_str().unwrap().contains("asks for $45.20, not 40.00 CAD"), "{wrong}");
+    assert!(calls.lock().unwrap().is_empty(), "no approval is asked for a wrong total");
+    assert_eq!(pay("slow", "45.20", "1 kettle").await.unwrap()["wait"], "req1");
+    assert_eq!(fx.chrome.lock().unwrap().enters, 0, "nothing is ordered before Tony approves");
+    let done = pay("", "45.20", "1 kettle").await.unwrap();
+    assert_eq!((&done["placed"], done["tab"].is_string(), fx.chrome.lock().unwrap().enters), (&json!(true), true, 1), "{done}");
 }

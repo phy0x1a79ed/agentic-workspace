@@ -11,6 +11,7 @@ mod cue;
 mod fill;
 mod link;
 mod login;
+mod pay;
 mod seats;
 mod settings;
 mod words;
@@ -165,9 +166,10 @@ impl Host {
             "tab_activate" => b.tab_activate(&name, s, tab).await,
             "publish" => b.publish(&name, s, tab).await,
             "login" => self.login(call, &name, s, tab).await,
+            "pay" => self.pay(call, &name, s, tab).await,
             "pick_login" => self.pick_login(call, &name, s, tab).await,
             "signin" => self.signin(call, &name, s, tab).await,
-            other => Err(BookError::Usage(format!("post takes action navigate, click, type, key, cdp, tab_open, tab_close, tab_activate, publish, login, pick_login or signin, not {other:?}"))),
+            other => Err(BookError::Usage(format!("post takes action navigate, click, type, key, cdp, tab_open, tab_close, tab_activate, publish, login, pay, pick_login or signin, not {other:?}"))),
         }
     }
 
@@ -215,6 +217,13 @@ impl Host {
         Ok(json!({"filled": true}))
     }
 
+    /// Message Tony now, and answer whether his devices took it.
+    async fn tell(&self, hub: &awm_plugin_sdk::hub::Hub, text: &str) -> Result<Value, VerbError> {
+        let opts = awm_plugin_sdk::hub::CallOpts { timeout: Duration::from_secs(30), ..Default::default() };
+        let v = hub.call_with("operations", "request_human", json!({"kind": "blocked", "reason": text, "urgent": true}), &opts).await?;
+        Ok(v.get("notified").cloned().unwrap_or(json!(false)))
+    }
+
     /// Ask Tony to sign in or pass a captcha: raise the tab, and DM him through operations. It
     /// files no approval and does not wait: watch the page.
     async fn signin(&self, call: &Call, name: &str, s: &str, tab: Option<&str>) -> Result<Value, BookError> {
@@ -226,11 +235,7 @@ impl Host {
             (false, v) => format!("in the agent browser: {v}"),
         };
         let text = format!("{reason} (sign in to {site} {place})");
-        let sent = call.hub().call_with("operations", "request_human", json!({"kind": "blocked", "reason": text, "urgent": true}), &awm_plugin_sdk::hub::CallOpts { timeout: Duration::from_secs(30), ..Default::default() }).await;
-        let notified = match sent {
-            Ok(v) => v.get("notified").cloned().unwrap_or(json!(false)),
-            Err(e) => return Err(BookError::Seat(format!("the tab is raised, but the ask did not reach Tony: {e}"))),
-        };
+        let notified = self.tell(call.hub(), &text).await.map_err(|e| BookError::Seat(format!("the tab is raised, but the ask did not reach Tony: {e}")))?;
         Ok(json!({"asked": true, "tab": id.to_string(), "notified": notified, "next": "Watch the page: it changes once Tony is done."}))
     }
 
@@ -295,11 +300,12 @@ fn service(svc: Service, host: H, colors: Arc<Colors>) -> Service {
         let who = who(&call)?;
         Ok(json!({"browsers": h.book.list(&who).await}))
     });
-    let svc = verb(svc, &host, "post", "Act on a channel's tab: navigate, click, type, key, cdp, tab_open, tab_close, tab_activate, publish, login, pick_login, signin.",
+    let svc = verb(svc, &host, "post", "Act on a channel's tab: navigate, click, type, key, cdp, tab_open, tab_close, tab_activate, publish, login, pay, pick_login, signin.",
         json!([name(), action(), tab(), p("url", "string", false, ""), p("ref", "integer", false, "An element's [n] from the latest snapshot."), p("text", "string", false, ""),
                p("submit", "boolean", false, ""), p("key", "string", false, ""), p("method", "string", false, ""), p("params", "object", false, ""),
                p("selector", "string", false, ""), p("choice", "integer", false, ""),
-               p("item", "string", false, "The login's name, from secrets list."), p("code", "string", false, "The code a sign-in under way waits for."), p("site", "string", false, ""), p("reason", "string", false, "")]),
+               p("item", "string", false, "The login's or card's name, from secrets list."), p("code", "string", false, "The code a sign-in under way waits for."),
+               p("purchase", "object", false, "What pay orders: {amount, currency, items, address?, renews?}."), p("postcode", "string", false, "The card's billing postal code."), p("button", "string", false, "The order button's exact label."), p("site", "string", false, ""), p("reason", "string", false, "")]),
         |h, call| async move { h.post(&call).await })
     .timeout(Duration::from_secs(300));
     let svc = verb(svc, &host, "get", "Read a channel's tab: snapshot, screenshot, tabs, download.",

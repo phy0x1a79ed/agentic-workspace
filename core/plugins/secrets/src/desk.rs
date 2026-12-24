@@ -50,6 +50,8 @@ pub struct Purchase {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Use {
     pub asker: Asker,
+    /// Empty for a purchase on the card a shop already holds.
+    #[serde(default)]
     pub item: String,
     /// The host of the page that takes the secret.
     pub host: String,
@@ -175,6 +177,17 @@ impl Desk {
 
     pub async fn take(&self, u: &Use) -> Answer {
         let refuse = |why: String| Answer::Refused(why);
+        if u.item.is_empty() && u.purchase.is_some() {
+            let item = Item { id: String::new(), revision: String::new(), name: format!("saved at {}", u.host), kind: Kind::Card, level: Level::Ask, hosts: vec![] };
+            return match self.tap(&item, u).await {
+                Ok(Some(wait)) => wait,
+                Ok(None) => {
+                    self.log(u, &item, "used");
+                    Answer::Secret(item, Secret(json!({})))
+                }
+                Err(e) => refuse(e),
+            };
+        }
         let (items, errors) = self.items().await;
         let hits: Vec<&(usize, Item)> = items.iter().filter(|(_, i)| i.name.eq_ignore_ascii_case(&u.item)).collect();
         let (place, item) = match hits.as_slice() {

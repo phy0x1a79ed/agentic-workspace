@@ -11,6 +11,7 @@ use std::sync::Arc;
 use awm_cdp::page::Page;
 use awm_cdp::seat::{BookError, CdpFuture};
 use awm_plugin_sdk::Level;
+use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
@@ -117,11 +118,27 @@ pub struct TabPage {
     links: Arc<Links>,
     browser: String,
     pub tab: i64,
+    /// The debugger session of one frame that another process runs. None is the page itself.
+    frame: Option<String>,
 }
 
 impl Page for TabPage {
     fn send<'a>(&'a self, method: &'a str, params: Value) -> CdpFuture<'a> {
-        Box::pin(self.links.call(&self.browser, "send", json!({"tabId": self.tab, "method": method, "params": params})))
+        Box::pin(self.links.call(&self.browser, "send", json!({"tabId": self.tab, "sessionId": self.frame, "method": method, "params": params})))
+    }
+}
+
+impl crate::pay::Tab for TabPage {
+    fn page(&self) -> &dyn Page {
+        self
+    }
+
+    fn parts(&self) -> BoxFuture<'_, Result<Vec<Box<dyn Page>>, BookError>> {
+        Box::pin(async move {
+            let ids = self.links.call(&self.browser, "frames", json!({"tabId": self.tab})).await?;
+            let part = |id: &Value| Some(Box::new(TabPage { links: self.links.clone(), browser: self.browser.clone(), tab: self.tab, frame: Some(id.as_str()?.into()) }) as Box<dyn Page>);
+            Ok(ids.as_array().into_iter().flatten().filter_map(part).collect())
+        })
     }
 }
 
@@ -415,7 +432,7 @@ impl SeatBook {
                 s.attached.insert(id);
             }
         }
-        let pg = TabPage { links: self.links.clone(), browser: seat.browser, tab: id };
+        let pg = TabPage { links: self.links.clone(), browser: seat.browser, tab: id, frame: None };
         crate::cue::pulse(&pg, &self.settings.cue_color()).await;
         Ok(pg)
     }
@@ -466,7 +483,7 @@ impl SeatBook {
         let id = call("create", json!({"url": "about:blank", "windowId": row["windowId"]})).await?["id"].as_i64().ok_or_else(|| seat_err("Chrome opened no tab"))?;
         call("group", json!({"tabIds": [id], "title": SEALED, "color": "grey"})).await?;
         call("attach", json!({"tabId": id})).await?;
-        let page = TabPage { links: self.links.clone(), browser: seat.browser.clone(), tab: id };
+        let page = TabPage { links: self.links.clone(), browser: seat.browser.clone(), tab: id, frame: None };
         Ok((Sealed { page, name: name.into(), session: session.into(), group: seat.group, generation: seat.generation, from }, row["url"].as_str().unwrap_or_default().into()))
     }
 
@@ -481,6 +498,12 @@ impl SeatBook {
         // The agent may have closed or moved the old tab meanwhile.
         let _ = self.tab_close(&s.name, &s.session, Some(&s.from.to_string())).await;
         Ok(id.to_string())
+    }
+
+    /// Bring a sealed tab to the front, for Tony to finish at the viewer what only he can.
+    pub async fn show(&self, s: &Sealed) -> Result<(), BookError> {
+        self.links.call(&s.page.browser, "raise", json!({"tabId": s.page.tab})).await?;
+        Ok(())
     }
 
     /// Close a sealed tab with whatever it holds.
