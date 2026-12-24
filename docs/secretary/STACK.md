@@ -10,7 +10,7 @@ Tony, 2026-12-17: "I want like a special persistent agent for me that could act 
 
 ## Current
 
-order
+order / houston-seats
 
 ## Waiting on the user
 
@@ -35,7 +35,7 @@ order
     - He chose A on 2026-12-23: one seat, reached from both Houston and his Discord DM, one agent and one conversation.
     - Tony, 2026-12-23, on which DM: "we may have to create a new discord bot for this". The secretary gets its own Discord bot and DM. Both current DM seats stay as they are.
     - Build order, Tony "ok" on 2026-12-23: (1) the seat on mizar under its own account with the new bot, reads and drafts, each send on his approval; (2) seats in Houston; (3) alcor locked down: agents lose logins, the gateway account loses passwordless sudo, maintenance by passkey approval; (4) the browser on its own account with a pinned key, then real sign-ins; (5) purchases last, each on his OK.
-    - Asked 2026-12-23: close order and start step 1 while conversation is discussed?
+    - houston-seats: Tony, 2026-12-23: "we could do the design now and then hand everything to an implementation agent". He chose B, the design here, built on the finished Houston redesign (awm/houston-gui). Then one formal plan for steps 1 and 2, handed to an implementation agent. A survey subagent reads the redesign.
   - Found on 2026-12-21: an agent in the gateway's account can ask the authenticator for codes in the browser plugin's name, with `keys/plugins/browser.key` or with `keys/node.key`. Real logins stay at confirm or never until awm closes both. That takes two changes: the browser plugin gets an account of its own, and the SDK admits callers of `authenticator-codes` only against a pinned browser key. The same hole applies to the `secrets` plugin's design.
   - Found on 2026-12-23: the gateway's account on alcor has passwordless sudo, so any agent there can read the plugin's `pairing.json`, whatever account the plugin runs under. Closing this is Tony's call.
   - alcor-service-box: Tony, 2026-12-23: "lets make alcor a service only box and prevent agents from running there." No agent works on alcor now. Agents on mizar, capella, lyra and rtmac log in there as tony, with passwordless sudo, and awm's rollout uses the same path. He chose C on 2026-12-23: agents lose their logins on alcor, and one locked-down account can only install awm releases.
