@@ -274,7 +274,7 @@ impl Peers for FakePeers {
 
 /// A caller on `node`, or one of awm's services here.
 pub fn from(node: Option<&str>) -> Reader {
-    Reader { node: node.map(String::from), session: None, sight: if node.is_some() { Sight::peer() } else { Sight::service() } }
+    Reader { node: node.map(String::from), session: None, name: None, sight: if node.is_some() { Sight::peer() } else { Sight::service() } }
 }
 
 pub struct Rig {

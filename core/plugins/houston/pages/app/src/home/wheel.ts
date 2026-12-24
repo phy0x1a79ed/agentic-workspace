@@ -418,7 +418,7 @@ export class Wheel {
       if (past >= 0 && past < len) pin = r.d = Math.min(stick, stick + len - past - 28);
     });
 
-    let bands = '', lines = '', branches = '', frozen = '';
+    let bands = '', lines = '', branches = '', dots = '', frozen = '';
     for (const r of this.rows) {
       const color = r.project.color;
       if (r.kind === 'project') {
@@ -438,10 +438,14 @@ export class Wheel {
         for (let k = 1; k < points.length - 1; k++) path += `Q${xy(points[k])} ${xy(half(points[k], points[k + 1]))}`;
         path += `L${xy(points[points.length - 1])}`;
         lines += `<path d="${path}" fill="none" stroke="${color}" stroke-width="1.6" stroke-linecap="round" opacity=".55"/>${wide(path, `data-r="${r.key}"`)}`;
-      } else if (r.kind === 'leaf') branches += this.branch(r, off, far, time, P);
+      } else if (r.kind === 'leaf') {
+        const [line, dot] = this.branch(r, off, far, time, P);
+        branches += line; dots += dot;
+      }
     }
     const rings = TICKS.slice(0, 3).map(([, t]) => `<circle cx="${c[0]}" cy="${c[1]}" r="${this.rad(t)}" fill="none" stroke="var(--s3)"/>`).join('');
-    this.web.innerHTML = rings + bands + lines + branches + this.arcs(time, P) + frozen;
+    // The dots go over every line and arc, so none crosses a ring, and leave taps to what lies under them.
+    this.web.innerHTML = rings + bands + lines + branches + this.arcs(time, P) + `<g pointer-events="none">${dots}</g>` + frozen;
 
     for (const r of this.rows) {
       if (r.folded) continue;
@@ -458,13 +462,13 @@ export class Wheel {
   }
 
   /** A session's own line, from its parent's line to its last activity. The shape at the end is its state: a small dot is done, a full dot needs the person, a ring is fine alone. */
-  private branch(r: Row, off: (y: number) => number, far: number, time: (ms: number) => number, P: (r: number, a: number) => Point): string {
+  private branch(r: Row, off: (y: number) => number, far: number, time: (ms: number) => number, P: (r: number, a: number) => Point): [string, string] {
     r.end = undefined;
     const up = r.up;
-    if (r.folded && (!up || up.of === r.of)) return '';
+    if (r.folded && (!up || up.of === r.of)) return ['', ''];
     const base = r.folded ? r.of! : r;
     const d = off(base.y) + r.y - base.y, from = up ? d - (r.y - up.y) : d;
-    if (Math.min(d, from) > far || Math.max(d, from) < -far) return '';
+    if (Math.min(d, from) > far || Math.max(d, from) < -far) return ['', ''];
     const { R } = this, l = r.leaf!, end = l.mark === 'end', color = r.project.color;
     const a = d / R, r0 = time(l.first), r1 = Math.max(time(l.last), r0), gap = 8;
     let path = `M${xy(P(r0, a))}`;
@@ -478,10 +482,10 @@ export class Wheel {
     if (touches) out += wide(path, `data-k="${other}"`);
     r.a = a;
     r.end = P(r1, a);
-    if (r.folded) return out;
+    if (r.folded) return [out, ''];
     const [cx, cy] = r.end.map((v) => v.toFixed(1)), asks = l.mark === 'ask';
-    return out + (end ? `<circle cx="${cx}" cy="${cy}" r="3" fill="${color}" opacity=".55"/>`
-      : `<circle cx="${cx}" cy="${cy}" r="${asks ? 7 : 5.5}" fill="${asks ? color : 'var(--bg)'}" stroke="${asks ? 'var(--bg)' : color}" stroke-width="2.4"/>`);
+    return [out, end ? `<circle cx="${cx}" cy="${cy}" r="3" fill="${color}" opacity=".55"/>`
+      : `<circle cx="${cx}" cy="${cy}" r="${asks ? 7 : 5.5}" fill="${asks ? color : 'var(--bg)'}" stroke="${asks ? 'var(--bg)' : color}" stroke-width="2.4"/>`];
   }
 
   /** The selected session's connections that are not branches. Each is an arc at the time its content was written, with a dot on the line of the session that wrote it. Where a line had not begun or had already ended, a thin stem joins the two. */

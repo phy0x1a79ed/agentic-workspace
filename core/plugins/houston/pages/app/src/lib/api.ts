@@ -1,7 +1,7 @@
 import { Live } from './live';
 import type {
   Accounts, ConvPage, EventAnswer, EventEntry, FileText, Fleet, FolderList, History, Job, Join, LivePush, Me, ModelsAnswer, NodeStatus,
-  Platform, Selected, Session, Settings, Tree, WorkList, WorkOutput,
+  Platform, SeatRow, Selected, Session, Settings, Tree, WorkList, WorkOutput,
 } from './types';
 
 export class ApiError extends Error {
@@ -96,6 +96,12 @@ export class Api {
   start(args: StartArgs): Promise<{ node: string; session_id: string; name: string }> {
     return this.request('POST', '/api/start', args);
   }
+
+  // Seats, by name.
+  seats(): Promise<{ seats: SeatRow[]; secretary: string; error: string | null }> { return this.request('GET', '/api/seats'); }
+  /** A line for a seat with no conversation to send it through yet. */
+  seatSend(seat: string, text: string, dictated?: boolean): Promise<Sent> { return this.request('POST', '/api/seats/send', { seat, text, dictated }); }
+  renameSeat(seat: string, title: string): Promise<unknown> { return this.request('POST', '/api/seats/rename', { seat, title }); }
 
   // Events and background work.
   events(closed = 50): Promise<{ entries: EventEntry[] }> {

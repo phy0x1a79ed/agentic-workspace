@@ -71,6 +71,8 @@
     <NewChat />
   {:else if app.selected && app.conv}
     {#key app.conv}<Thread conv={app.conv} />{/key}
+  {:else if app.seatName}
+    <div id="msgs"><p class="none">{app.seatLabel} has no conversation yet. A message starts it.</p></div>
   {:else}
     <div id="msgs"><p class="none">Choose a session</p></div>
   {/if}
@@ -81,7 +83,7 @@
       <Choices open={choosing || app.desk} />
     {:else if app.ended}
       <footer id="foot" class="over"><span role="status">{app.retiring ? 'Retiring' : 'This session has ended'}</span>{#if !app.retiring}<button onclick={() => app.reopen()}>Reopen</button>{/if}</footer>
-    {:else if app.selected}
+    {:else if app.selected || app.seatName}
       {#key app.conv}<Box />{/key}
     {/if}
     {#if app.desk}<TerminalDock />{/if}

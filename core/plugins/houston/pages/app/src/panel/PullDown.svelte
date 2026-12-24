@@ -15,6 +15,9 @@
   const page = $derived(shown || app.last);
   const alive = $derived(!!app.session && app.session.state !== 'stopped' && !(app.ended && !app.retiring));
   let asking = $state(false);
+  /** A seat's agent sleeps, and the next line wakes it. */
+  const end = $derived(app.seatName ? 'Sleep' : 'Retire');
+  const ask = $derived(app.seatName ? `Put ${app.seatLabel} to sleep` : `Retire ${app.session?.name}`);
   let drop: HTMLElement | undefined = $state();
   let box: HTMLElement | undefined = $state();
   $effect(() => { void shown; void app.selected; asking = false; });
@@ -22,7 +25,7 @@
   async function retire() {
     asking = false;
     if (!app.desk) app.goHome();
-    try { await app.retire(); } catch (e) { app.toast(`Not retired: ${problem(e)}`); }
+    try { await app.retire(); } catch (e) { app.toast(`${app.seatName ? 'Still awake' : 'Not retired'}: ${problem(e)}`); }
   }
 
   // The top bar's two bars travel to their places on the Status page. Copies make the trip, because the page clips its own.
@@ -59,10 +62,10 @@
     <div class="sb" use:scrollbar={() => (shown ? box : null)}></div>
   {/if}
   {#if asking}
-    <div id="sure" role="alertdialog" aria-label="Retire {app.session?.name}?">
-      <p>Retire {app.session?.name}?</p>
+    <div id="sure" role="alertdialog" aria-label="{ask}?">
+      <p>{ask}?</p>
       <button onclick={() => (asking = false)}>Keep it</button>
-      <button class="yes" onclick={retire}>Retire</button>
+      <button class="yes" onclick={retire}>{end}</button>
     </div>
   {/if}
   <nav class="rail" id="rail" aria-label="Views">
@@ -71,6 +74,6 @@
         <i><Icon name={v.icon} />{#if v.id === 'exhibits' && app.waiting.length}<span class="bdg">{app.waiting.length}</span>{/if}</i>{v.name}
       </button>
     {/each}
-    {#if alive}<button class="cut" class:on={asking} disabled={app.retiring} aria-expanded={asking} onclick={() => (asking = !asking)}><i><Icon name="power" /></i>Retire</button>{/if}
+    {#if alive}<button class="cut" class:on={asking} disabled={app.retiring} aria-expanded={asking} onclick={() => (asking = !asking)}><i><Icon name="power" /></i>{end}</button>{/if}
   </nav>
 </div>

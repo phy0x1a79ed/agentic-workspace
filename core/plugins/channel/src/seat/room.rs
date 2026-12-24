@@ -2,7 +2,7 @@
 //!
 //! The holder is `service:seats/<project>/<scope>`. A guest's message waits in the room's inbox file until the seat queued it as a
 //! line, and the ack cursor (`log_cursor`) moves only then, so a restart replays none and loses
-//! none. Only `open create`, and `open start` on a seat whose room ended, mint a room (F13).
+//! none. Only `open create`, and `open start` on a seat whose room ended, mint a room (F13). A Houston seat has no room.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -32,6 +32,11 @@ pub fn line(scope: &str, level: &str, event: &Value) -> String {
     format!("[room/{scope}/{}, {level}, msg {}] {}{file}", field("who"), event["seq"].as_i64().unwrap_or(0), field("text"))
 }
 
+/// The seat line of a message Tony sends a Houston seat from Houston.
+pub fn houston_line(who: &str, level: &str, text: &str) -> String {
+    format!("[houston/{who}, {level}] {text}")
+}
+
 pub struct Rooms {
     pub ch: Arc<Channels>,
     seats: Arc<Seats>,
@@ -55,8 +60,11 @@ impl Rooms {
         self.ch.store.of_holder(&h.node, &h.session, true).into_iter().find(|r| r.kind == "room")
     }
 
-    /// Open the seat's room and follow it. Refused while it has one open.
+    /// Open the seat's room and follow it, and return its link: none for a Houston seat. Refused while it has one open.
     pub async fn mint(self: &Arc<Self>, seat: &Seat) -> Result<String, awm_plugin_sdk::VerbError> {
+        if !seat.has_room() {
+            return Ok(String::new());
+        }
         if let Some(row) = self.row(seat) {
             return Err(crate::frame::refuse(format!("the seat's room {} is open; a seat has one room", row.link)));
         }
@@ -69,7 +77,7 @@ impl Rooms {
 
     /// Queue each message the seat's open room brings as a seat line, for as long as it is open.
     pub fn follow(self: &Arc<Self>, seat: &Seat) {
-        let Some(row) = self.row(seat) else { return };
+        let Some(row) = self.row(seat).filter(|_| seat.has_room()) else { return };
         let mut following = self.following.lock().unwrap_or_else(|p| p.into_inner());
         if following.get(&seat.key()).is_some_and(|t| !t.is_finished()) {
             return;

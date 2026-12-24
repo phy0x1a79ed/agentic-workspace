@@ -28,6 +28,8 @@ pub struct Fake {
     pub pages: Mutex<Vec<Value>>,
     /// Told after each page the cache answered.
     pub paged: tokio::sync::Notify,
+    /// What `channel list kind=seat` answers.
+    pub seats: Mutex<Value>,
 }
 
 impl Outside for Fake {
@@ -70,6 +72,9 @@ impl Outside for Fake {
             Ok(json!({"held": held}))
         })
     }
+    fn seats<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move { Ok(self.seats.lock().unwrap().clone()) })
+    }
 }
 
 pub struct Rig {
@@ -91,8 +96,12 @@ fn state() -> &'static Path {
 }
 
 pub async fn open_at(dir: &Path, node: &str) -> Result<(Arc<Journals>, Arc<Fake>), Fail> {
+    open_with(dir, Opts { node: node.into(), other_dbs: vec![], standing_reveal: vec![] }).await
+}
+
+pub async fn open_with(dir: &Path, opts: Opts) -> Result<(Arc<Journals>, Arc<Fake>), Fail> {
     state();
-    let j = Journals::open(dir, None, Opts { node: node.into(), other_dbs: vec![] }).await?;
+    let j = Journals::open(dir, None, opts).await?;
     let out = Arc::new(Fake::default());
     j.set_outside(out.clone());
     Ok((j, out))
@@ -106,7 +115,7 @@ pub async fn rig() -> Rig {
 pub async fn rig_with_model() -> Rig {
     state();
     let dir = tempfile::tempdir().unwrap();
-    let j = Journals::open(dir.path(), Some(Arc::new(awm_embed::Stub::default())), Opts { node: "home".into(), other_dbs: vec![] }).await.expect("open");
+    let j = Journals::open(dir.path(), Some(Arc::new(awm_embed::Stub::default())), Opts { node: "home".into(), other_dbs: vec![], standing_reveal: vec![] }).await.expect("open");
     let out = Arc::new(Fake::default());
     j.set_outside(out.clone());
     Rig { dir, j, out }

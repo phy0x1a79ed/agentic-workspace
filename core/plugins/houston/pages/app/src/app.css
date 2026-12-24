@@ -324,3 +324,15 @@ input::-webkit-search-cancel-button{display:none}
 .slim #top{left:var(--eyes);padding-left:max(18px,calc((100% - var(--wr) - 736px)/2 - var(--eyes)))}.slim #who small,.slim .mist u{left:calc(-1*var(--eyes))}.slim #who small{padding:0 max(24px,calc((100% + var(--eyes) - 720px)/2))}
 .kill{display:flex!important;align-items:center;justify-content:center;gap:6px;color:#ff8b8b}.kill.sure{background:var(--dng);color:#fff;border-radius:14px;padding:0 12px}
 .terms{display:flex;gap:8px;margin-top:8px}.terms .term{margin:0}.terms .kill{flex:none;min-width:50px;border-radius:18px;background:var(--s3)}.terms .kill.sure{background:var(--dng)}.terms .kill svg{width:20px;height:20px}
+
+/* Seats: a list under the Sessions tab, and the list above that tab that switches to it or opens the Secretary */
+#seats.in{padding:52px 74px 20px 16px}
+.seat{display:flex;gap:12px;width:100%;text-align:left;padding:9px 0;align-items:center;-webkit-touch-callout:none;user-select:none}
+.seat span{min-width:0;flex:1}.seat b,.seat small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.seat b{font-weight:400}.seat small{color:var(--tx3);font-size:13px}.seat .last{color:var(--tx2)}
+.grp .pf,.seat b .pf{display:inline-flex;vertical-align:-3px;margin-right:6px;font-style:normal}.grp .pf svg,.seat b .pf svg{width:16px;height:16px}
+/* a seat shows its section as a dot: blue needs you, red is an error, green is active, grey is standby */
+.seat>i.dot{width:10px;height:10px;border-radius:50%;background:#66645e;flex:none;margin:0 6px}.seat[data-st=Active]>i.dot{background:var(--ok)}.seat[data-st="Needs you"]>i.dot{background:var(--ac)}.seat[data-st=Error]>i.dot{background:var(--dng)}
+.rail .lb{display:flex;align-items:center;padding-left:14px}.rail [data-v=sessions]{touch-action:none}
+.dd{display:grid;place-items:center;width:30px;height:30px;margin:-8px -8px -8px 0;border-radius:15px;color:var(--tx2)}.rail .dd svg{width:16px;height:16px;transition:transform .2s}.dd[aria-expanded=true] svg{transform:rotate(180deg)}
+.swm{position:absolute;z-index:3;left:8px;bottom:calc(var(--nav) + 8px);width:190px;padding:6px;background:var(--s4);border-radius:16px;box-shadow:0 8px 30px #000a}.swm button{display:flex;align-items:center;gap:10px;width:100%;min-height:44px;padding:0 12px;border-radius:11px;text-align:left}.swm button svg{width:18px;height:18px}.swm :is(.on,.hot){background:var(--s3)}
+.desk .swm{bottom:auto;top:calc(var(--bar) + 6px);left:12px}#frame:not(.desk) .swm{position:fixed}

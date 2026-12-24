@@ -7,7 +7,7 @@ dirs = ["services/social"]
 [[additive]]
 path = "social.toml"
 
-# Every table the Python wrote. The keeper's two stay, unread.
+# Every table the Python wrote but the keeper's two, which v13 drops.
 [[additive]]
 path = "services/social/social.db"
 table = "social_history"
@@ -27,14 +27,6 @@ table = "social_accounts"
 [[additive]]
 path = "services/social/social.db"
 table = "social_quiet_threads"
-
-[[additive]]
-path = "services/social/social.db"
-table = "social_keepers"
-
-[[additive]]
-path = "services/social/social.db"
-table = "social_keeper_state"
 
 # The first start adopts each live mount as its seat's agent and keeps the rest.
 [[additive]]

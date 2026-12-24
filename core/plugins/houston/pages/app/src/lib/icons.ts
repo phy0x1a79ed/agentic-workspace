@@ -29,6 +29,10 @@ const paths = {
   tree: '<path d="M2 5H22M6 12H22M10 19H22" stroke-linecap="butt"/>',
   term: '<path d="M5 7l5 5-5 5M12 18h7"/>',
   download: '<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>',
+  events: '<path d="M5 4h14v12H9l-4 4z"/>',
+  hash: '<path d="M10 4L8 20M16 4l-2 16M5 9h15M4 15h15"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 010 18M12 3a14 14 0 000 18"/>',
+  sec: '<circle cx="12" cy="8" r="3.500"/><path d="M5 20a7 7 0 0114 0"/>',
 } as const;
 
 export type IconName = keyof typeof paths;

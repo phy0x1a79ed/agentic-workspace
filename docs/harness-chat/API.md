@@ -159,10 +159,10 @@ Require Houston's own `Origin` for every POST and WebSocket. Send JSON for POST 
 | `GET /api/session/<node>/<id>/read?before=&after=&limit=` | the harness's `read` |
 | `GET /api/session/<node>/<id>/draft` | Unsent `{text, version}` for this chat. All browsers signed in as the same person share it. |
 | `POST /api/session/<node>/<id>/draft {text, version}` | Save against the last version read. Returns `{text, version}` with a new version or 409 `changed`. Empty text clears the draft. |
-| `POST /api/session/<node>/<id>/send {text, draft_version?, dictated?}` | `{submitted, confirmed, feedback?, draft_version?}`. Feedback sends a plan back. The returned version identifies the cleared draft. |
+| `POST /api/session/<node>/<id>/send {text, draft_version?, dictated?}` | `{submitted, confirmed, feedback?, draft_version?}`. Feedback sends a plan back. The returned version identifies the cleared draft. To a seat's agent, below, the text goes to its seat |
 | `POST /api/session/<node>/<id>/interrupt` | `{interrupted}`. Also "force now": it ends the step, and the session takes up its queue |
 | `POST /api/session/<node>/<id>/take_back {}` | `{texts}`: the person's waiting messages, now out of the queue, oldest first |
-| `POST /api/session/<node>/<id>/retire {}` | `{}`. `reflection stop`: the session and its job end, and the chat stays. A later message resumes it. 422 `refused` with the reason |
+| `POST /api/session/<node>/<id>/retire {}` | `{}`. `reflection stop`: the session and its job end, and the chat stays. A later message resumes it. 422 `refused` with the reason. A seat's agent answers `{asleep: true}`: its seat sleeps it |
 | `POST /api/start {node, platform, model, effort, text?, dictated?, parent?: {node, id}, project?, scope?}` | `{node, session_id, name}`. `text` is the first message, in the person's own words. `parent` seeds the session with that session's handover and records the parent, and needs a `text`. With a `scope` the session starts in it, and 422 `refused` says that another session holds it. Without one it starts in the lobby. Any effort that the model offers is allowed |
 | `GET /api/events?closed=50` | `{entries: [Entry]}`: every open entry, then the newest closed ones |
 | `GET /api/event/<id>` | `Entry` with its whole `text`. The list cuts `text` at 600 characters and says so with `cut` |
@@ -183,12 +183,21 @@ Require Houston's own `Origin` for every POST and WebSocket. Send JSON for POST 
 | `GET /api/fleet` | Alcor returns `{nodes, services, edges, mesh, quotas}`. Each node gives session counts `{all, need}` without names. The mesh shows declared calls and their counts. |
 | `GET /api/history?after=` | `telemetry history` of alcor, below |
 | `GET /api/jobs` | `{jobs: [Job], nodes: [{node, ok, error}]}`: the outsourced jobs of every node, below |
+| `GET /api/seats` | `{seats: [channel's seat rows], secretary, error}`: `channel list kind=seat`, or its last good answer with the `error` of this read. `secretary` is the seat that Home's Secretary opens, `AWM_HOUSTON_SECRETARY_SEAT`, by default `secretary/main` |
+| `POST /api/seats/send {seat, text, dictated?}` | `{submitted, confirmed}`: `channel post` to a seat by name, for one with no conversation yet |
+| `POST /api/seats/rename {seat, title}` | `channel patch action=settings title=`. A bot chat's seat refuses |
 | `GET /api/settings` | `{version, groups: {<machine>: personal\|service\|lab\|hpc}, hidden: [service]}` |
 | `POST /api/settings {version, groups?, hidden?}` | the settings with a new version, or 409 `changed`. A field that is left out stays. `groups` is empty until Tony moves a machine |
 | `GET /api/voice` (WebSocket) | below |
 | `GET /api/live` (WebSocket) | below |
 
 Errors are `{error: <code>, detail}`. Times in `me` and the sessions are epoch milliseconds. `GET .../read` answers 409 `stale_cursor` for a cursor that no longer fits, 404 `gone` for a session that is gone, and 501 `unsupported` for a harness with no `read`.
+
+### Seats
+
+Channel's seat engine owns every seat's agent: it starts it, sleeps it and wakes it. Houston never resumes or starts one. A send, an event's answer or a retire for a session that is a seat's agent, or was its last one, goes to the seat: `channel post` and `channel close action=sleep`. Houston knows the seat from the list's `session_id`, `last_session` or `session_name`, read again when it is 30 s old.
+
+Key a seat by its name. Its agent's session changes when the seat starts it afresh, so the page follows the seat's row to the session whose chat it shows.
 
 ### Drafts
 

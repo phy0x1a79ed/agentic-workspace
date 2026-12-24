@@ -126,6 +126,12 @@ tool = "search"
 verbs = ["get", "query", "sources"]
 soft = true
 
+# The seats' occupants, for `AWM_KB_STANDING_REVEAL`.
+[[calls]]
+tool = "channel"
+verbs = ["list"]
+soft = true
+
 # The guide's plugin list.
 [[calls]]
 tool = "gateway"
