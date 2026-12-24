@@ -6,6 +6,7 @@ mod basic;
 mod conv;
 mod drafts;
 mod events;
+mod expiry;
 mod facts;
 mod files;
 mod fleet;
@@ -71,6 +72,7 @@ async fn main() -> anyhow::Result<()> {
         prefs: settings::Prefs::open(state_dir.join("settings.json"))?,
         models: Default::default(),
         facts: Default::default(),
+        expiry: expiry::Expiry::open(state_dir.join("sign-ins-seen.json")),
         seats: Default::default(),
         fleet,
         settings,

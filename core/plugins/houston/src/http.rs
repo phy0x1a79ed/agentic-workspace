@@ -72,6 +72,7 @@ pub struct App {
     pub prefs: Prefs,
     pub models: models::Held,
     pub facts: facts::Facts,
+    pub expiry: crate::expiry::Expiry,
     pub seats: Seats,
 }
 
@@ -692,6 +693,7 @@ pub mod tests {
             prefs: Prefs::open(state.path().join("settings.json")).unwrap(),
             models: Default::default(),
             facts: Default::default(),
+            expiry: crate::expiry::Expiry::open(state.path().join("sign-ins-seen.json")),
             seats: Default::default(),
             fleet,
         });

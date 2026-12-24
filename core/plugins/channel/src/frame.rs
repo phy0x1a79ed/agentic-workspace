@@ -28,6 +28,17 @@ const VERB_ABOUT: [(&str, &str); 6] = [
     ("patch", "Rewrite what is already there: edit or take back a message, replace a file, clear a history."),
 ];
 
+/// The kinds that hold Tony's connections, which `list` with `check` probes.
+const CHECKED: [&str; 2] = ["inbox", "drive"];
+
+/// What finds a channel and says what it needs, without the empty fields.
+fn brief_row(r: &Value) -> Value {
+    let first = |keys: &[&str]| keys.iter().filter_map(|k| r[*k].as_str()).find(|v| !v.is_empty()).map(str::to_string);
+    let state = r["live"].as_bool().or(r["connected"].as_bool()).map(|up| if up { "working" } else { "broken" }.to_string());
+    let all = [("name", first(&["name"])), ("kind", first(&["kind"])), ("state", state.or(first(&["state"]))), ("needs", first(&["needs", "error"])), ("link", first(&["link", "room_link", "rc_url"]))];
+    Value::Object(all.into_iter().filter_map(|(k, v)| Some((k.to_string(), json!(v?)))).collect())
+}
+
 /// One argument an action takes. `kind` is its JSON type: `string`, `boolean`, `number`, `array`, `object`.
 #[derive(Debug, Clone, Copy)]
 pub struct Param {
@@ -220,14 +231,21 @@ impl Registry {
 
     async fn list(&self, call: &Call) -> Value {
         let only = Some(crate::channel::text(&call.args, "kind")).filter(|k| !k.is_empty());
+        let check = yes(&call.args, "check");
+        let brief = check || yes(&call.args, "brief");
+        let wanted = |k: &str| match &only {
+            Some(o) => o == k,
+            None if check => CHECKED.contains(&k),
+            // Every session is a peer, and reflection lists those.
+            None => !brief || k != "peer",
+        };
+        let answers = futures_util::future::join_all(self.kinds.iter().filter(|k| wanted(k.name())).map(|k| async move { (k.name(), k.list(call).await) })).await;
         let mut rows = vec![];
-        for k in self.kinds.iter().filter(|k| only.as_deref().is_none_or(|o| o == k.name())) {
-            for mut row in k.list(call).await {
-                if let Some(o) = row.as_object_mut() {
-                    o.insert("kind".into(), json!(k.name()));
-                }
-                rows.push(row);
+        for (kind, mut row) in answers.into_iter().flat_map(|(k, all)| all.into_iter().map(move |r| (k, r))) {
+            if let Some(o) = row.as_object_mut() {
+                o.insert("kind".into(), json!(kind));
             }
+            rows.push(if brief { brief_row(&row) } else { row });
         }
         json!({"channels": rows})
     }
@@ -269,7 +287,10 @@ impl Registry {
         };
         add(&param("kind", "string", "The kind of channel. Optional when `name` names one."));
         add(&param("name", "string", "The channel: a seat's name, a room, a machine, a chat or a session."));
-        if verb != "list" {
+        if verb == "list" {
+            add(&param("brief", "boolean", "One short row for each channel: name, kind, state, what it needs, and its link. Sessions are left out unless `kind` is peer."));
+            add(&param("check", "boolean", "Probe each of Tony's mail, chat and drive connections now, in short rows: `state` is working or broken, and `needs` says why."));
+        } else {
             add(&param("action", "string", "What to do; the verb's description lists each kind's."));
         }
         for k in &self.kinds {
@@ -323,7 +344,7 @@ mod tests {
             vec!["mine".into()]
         }
         async fn list(&self, _call: &Call) -> Vec<Value> {
-            vec![json!({"name": "mine"})]
+            vec![json!({"name": "mine", "live": false, "error": "signed out", "scope": null})]
         }
         async fn act(&self, ask: Ask) -> Result<Value, VerbError> {
             Ok(json!({"verb": ask.verb, "action": ask.action, "name": ask.name}))
@@ -367,7 +388,9 @@ mod tests {
     #[tokio::test]
     async fn list_tags_each_row_with_its_kind_and_describe_names_every_action() {
         let svc = service().await;
-        assert_eq!(svc.call("list", json!({})).await.unwrap(), json!({"channels": [{"name": "mine", "kind": "fake"}]}));
+        assert_eq!(svc.call("list", json!({})).await.unwrap(), json!({"channels": [{"name": "mine", "kind": "fake", "live": false, "error": "signed out", "scope": null}]}));
+        assert_eq!(svc.call("list", json!({"brief": true})).await.unwrap(), json!({"channels": [{"name": "mine", "kind": "fake", "state": "broken", "needs": "signed out"}]}));
+        assert_eq!(svc.call("list", json!({"check": true})).await.unwrap(), json!({"channels": []}), "only the kinds with Tony's connections are probed");
         let r = Registry::new().with(Arc::new(Fake));
         assert!(r.description().contains("fake: a test kind. open: create, claim. post: message*."), "{}", r.description());
         let params: Vec<String> = r.verb_params("open").as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap().to_string()).collect();

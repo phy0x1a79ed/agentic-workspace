@@ -139,12 +139,7 @@ async fn run() -> anyhow::Result<()> {
 
 #[tokio::main]
 async fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let out = match args.first().map(String::as_str) {
-        Some("gdrive-auth") => own::gdrive_auth(&args[1..]).await,
-        _ => run().await,
-    };
-    if let Err(e) = out {
+    if let Err(e) = run().await {
         eprintln!("social: {e:#}");
         std::process::exit(1);
     }

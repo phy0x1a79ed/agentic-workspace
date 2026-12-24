@@ -38,6 +38,11 @@ impl Chat {
         self.tab.eval(JS, &format!("window.__awmChat.{}.{f}", self.tab.site), args).await
     }
 
+    /// Fail unless the site's tab is signed in. It opens the tab and presses nothing.
+    pub async fn probe(&self) -> Result<(), VerbError> {
+        self.read(self.tab.eval("", "(() => true)", &[])).await.map(|_| ())
+    }
+
     pub async fn chats(&self) -> R {
         self.run("list", &[]).await
     }

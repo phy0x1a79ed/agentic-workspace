@@ -28,10 +28,11 @@ use serde_json::{json, Value};
 pub use verbs::Own;
 
 /// The verbs this module serves, as social's manifest names them.
-pub const VERBS: [&str; 19] = [
+pub const VERBS: [&str; 20] = [
     "tony_accounts", "tony_channels", "tony_fetch", "tony_search", "tony_download", "tony_draft",
     "tony_chat_read", "tony_chat_download", "tony_chat_stage", "buckets", "bucket_ls", "bucket_stat",
     "bucket_mkdir", "bucket_get", "bucket_put", "bucket_rm", "bucket_mv", "bucket_cp", "bucket_search",
+    "bucket_reconnect",
 ];
 
 /// One of Tony's accounts, read on demand. No account has a send.
@@ -115,6 +116,7 @@ fn confidential(out: Value) -> Value {
 pub async fn dispatch(own: Arc<Own>, grants: Arc<SessionGrants>, name: &str, call: Call) -> std::result::Result<Value, VerbError> {
     let (granted, lab) = match admit(&own, &grants, name, &call).await? {
         Gate::Served => (false, false),
+        Gate::Granted if name == "bucket_reconnect" => return Err(permission("only a trusted session signs one of Tony's drives in again")),
         Gate::Granted => (true, false),
         Gate::Lab => (false, true),
         Gate::Pending(v) => return Ok(v),
@@ -130,7 +132,7 @@ fn probe(call: &Call) -> bool {
 
 async fn route(own: &Own, name: &str, call: Call, lab: bool) -> std::result::Result<Value, VerbError> {
     match name {
-        "tony_accounts" => own.accounts(probe(&call)).await,
+        "tony_accounts" => own.accounts(call.hub(), probe(&call)).await,
         "tony_channels" => own.channels(call).await,
         "tony_fetch" => own.fetch(call).await,
         "tony_search" => own.search(call).await,
@@ -148,6 +150,7 @@ async fn route(own: &Own, name: &str, call: Call, lab: bool) -> std::result::Res
         "bucket_rm" => own.bucket_rm(call).await,
         "bucket_mv" => own.bucket_mv(call).await,
         "bucket_cp" => own.bucket_cp(call).await,
+        "bucket_reconnect" => own.bucket_reconnect(call).await,
         "bucket_search" => own.bucket_search(call).await,
         other => Err(unsupported(format!("no handler for {other}"))),
     }
@@ -168,24 +171,6 @@ pub fn register(mut svc: awm_plugin_sdk::Service, own: Arc<Own>, grants: Arc<Ses
         }
     }
     svc
-}
-
-fn arg(args: &[String], flag: &str) -> Option<String> {
-    args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned()
-}
-
-/// `social gdrive-auth --client-id <id> (--client-secret <s> | --client-secret-file <path>) [--port N] [--no-browser]`
-pub async fn gdrive_auth(args: &[String]) -> anyhow::Result<()> {
-    let id = arg(args, "--client-id").ok_or_else(|| anyhow::anyhow!("--client-id is required"))?;
-    let secret = match (arg(args, "--client-secret"), arg(args, "--client-secret-file")) {
-        (Some(s), _) => s,
-        (None, Some(f)) => std::fs::read_to_string(f)?.split_whitespace().collect(),
-        _ => anyhow::bail!("--client-secret or --client-secret-file is required"),
-    };
-    let port = arg(args, "--port").map(|p| p.parse()).transpose()?.unwrap_or(0);
-    let token = buckets::gdrive::gdrive_auth(&id, &secret, port, !args.iter().any(|a| a == "--no-browser")).await?;
-    println!("{token}");
-    Ok(())
 }
 
 #[cfg(test)]

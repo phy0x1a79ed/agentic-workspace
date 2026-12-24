@@ -579,7 +579,7 @@
     {
       "name": "tony_accounts",
       "tool": "social_tony_accounts",
-      "description": "List Tony's own accounts (gmail, Slack) with their platform and whether each answers a login now (`live`, else `error`), then the chat sites read through alcor's browser (`via: browser`).",
+      "description": "List Tony's own accounts (gmail, Slack), then the chat sites read through alcor's browser (`via: browser`), each with its platform and whether it answers now (`live`, else `error`).",
       "params": [
         {
           "name": "probe",
@@ -587,7 +587,8 @@
           "required": false,
           "description": "False to list without a login round trip to each."
         }
-      ]
+      ],
+      "timeout": 120
     },
     {
       "name": "tony_channels",
@@ -843,7 +844,8 @@
           "required": false,
           "description": "False to list without a login round trip to each."
         }
-      ]
+      ],
+      "timeout": 120
     },
     {
       "name": "bucket_ls",
@@ -1083,6 +1085,25 @@
           "required": false
         }
       ]
+    },
+    {
+      "name": "bucket_reconnect",
+      "tool": "social_bucket_reconnect",
+      "description": "Sign a Google Drive bucket in again. Without `answer` it gives the page Tony approves. With the address that page returned to, it saves the new sign-in.",
+      "params": [
+        {
+          "name": "bucket",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "answer",
+          "type": "string",
+          "required": false,
+          "description": "The whole address the page returned to."
+        }
+      ],
+      "timeout": 120
     }
   ],
   "emitters": [

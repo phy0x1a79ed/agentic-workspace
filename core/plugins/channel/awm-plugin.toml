@@ -142,7 +142,7 @@ soft = true
 tool = "social"
 verbs = [
     "accounts", "bucket_cp", "bucket_get", "bucket_ls", "bucket_mkdir", "bucket_mv", "bucket_put",
-    "bucket_rm", "bucket_search", "bucket_stat", "buckets", "chat_patch", "download_attachments",
+    "bucket_reconnect", "bucket_rm", "bucket_search", "bucket_stat", "buckets", "chat_patch", "download_attachments",
     "fetch", "forward", "history", "mount", "react", "seat_act", "seat_pull", "seat_report",
     "seats", "send", "tony_accounts", "tony_channels", "tony_chat_download", "tony_chat_read",
     "tony_chat_stage", "tony_download", "tony_draft", "tony_fetch", "tony_search", "unmount",
