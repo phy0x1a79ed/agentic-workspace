@@ -220,3 +220,47 @@ This file holds one section per closed topic of the helper agent interview, in t
 **Design.** The secretary starts under a working name. Tony and the secretary pick its real person name together once it runs.
 
 **Where it landed.** Design only.
+
+## order, 2026-12-23
+
+**Question.** How does the secretary ship beside Houston, and in what order?
+
+**Tony's words.** "houston needs to support seats / the secretary is implemented as a seat". On Discord: "I think we may not need connections to discord. this is a web app." On alcor: "lets make alcor a service only box and prevent agents from running there." On maintenance: "this is hard... we need someway to be able to do maintenance....". On the order: "ok". On who builds: "are you comfortable implementing since you will write the plan anyways?"
+
+**Design.**
+- The secretary is a seat, reached in Houston only. It has no Discord bot. It still reads Discord like any channel.
+- The build order:
+  1. The secretary seat on mizar, under its own account. It reads and drafts. Each send waits for Tony's approval.
+  2. Seats in Houston (see houston-seats).
+  3. alcor becomes a service box. Agents lose their logins there. The gateway's account loses passwordless sudo. One locked-down account installs only awm releases. Maintenance: an agent asks with a reason, Tony approves with one passkey tap, the session gets a time-limited sudo login with every command logged, and the door shuts by itself. Tony keeps his own key and sudo password.
+  4. The browser plugin gets its own account, and the SDK admits `authenticator-codes` callers only against a pinned browser key. The same fix covers `secrets`. Real sign-ins start after this. Until then real logins stay at confirm or never.
+  5. Purchases last, each on Tony's OK.
+- This session writes the plan for steps 1 and 2, builds it with subagents after Tony approves, and ships it.
+
+**Where it landed.** The plan for steps 1 and 2, written in this session.
+
+## houston-seats, 2026-12-23
+
+**Question.** How does Houston support seats?
+
+**Tony's words.** "a drop-down arrow for the sessions tab that would let it switch to seats versus sessions. Maybe the secretary can get its own button there." "fold in the socials seats. we should only have 1 mechanism for persistent agents..." "we shold just use that rather than have houston creatre its own". On reboot revival of ordinary sessions: "houston is not responsible for this".
+
+**Design.**
+- Channel's seat engine (`core/plugins/channel/src/seat/`) is the one mechanism for lasting agents. Houston keeps none of its own.
+- Houston's Sessions tab gets a drop-down: Sessions or Seats. Seats lists every seat the engine keeps, social's chat seats and the secretary. The secretary has its own button. A sleeping seat stays listed.
+- A message typed to a seat in Houston goes into the seat through channel. The engine wakes or resumes the agent. Retire puts a seat to sleep.
+- The engine alone brings seat agents back after a reboot. Revival of other sessions is not Houston's concern.
+- Folded in: hollow circles on the Sessions wheel stay empty; agents give Houston's session link instead of the claude.ai session link; a machine on the network page links to awm's page for that node; social's dead keeper tables go.
+- The mock: https://claude.ai/artifact/NeHAfwzAVUzaByfCXRpGEp (version "seats view").
+
+**Where it landed.** The plan for steps 1 and 2.
+
+## conversation, 2026-12-23
+
+**Question.** How does Tony converse with agents by voice, with turn taking and no long essays?
+
+**Tony's words.** "defer conversation to another session". Calls through Discord "may be awkward due toi the multiple hops of STT, TTS, etc".
+
+**Design.** Deferred to another session. The open state is in the journal post of 2026-12-23 tagged `conversation`.
+
+**Where it landed.** Not built.

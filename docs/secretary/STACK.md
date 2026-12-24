@@ -10,7 +10,7 @@ Tony, 2026-12-17: "I want like a special persistent agent for me that could act 
 
 ## Current
 
-order / houston-seats
+None. The plan for steps 1 and 2 (the secretary seat, seats in Houston) is being written.
 
 ## Waiting on the user
 
@@ -30,32 +30,7 @@ order / houston-seats
 
 ## Stack (top first)
 
-- order: how it ships beside the Houston build.
-  - Tony, 2026-12-23: "houston needs to support seats / the secretary is implemented as a seat". A seat today is social's persistent agent bound to one chat (`core/plugins/social/src/seats/`): a message starts or resumes its agent, it stops after 4 h idle and resumes with its conversation. His two Discord DMs are trusted seats (altair and mizar). Houston has no seats yet.
-    - He chose A on 2026-12-23 (one seat from Houston and Discord), then withdrew Discord the same day: "I think we may not need connections to discord. this is a web app. calls is prolly the only reason to have this, but through discord may be awkward due toi the multiple hops of STT, TTS, etc". The secretary is a Houston seat only. No new Discord bot.
-    - Build order, Tony "ok" on 2026-12-23: (1) the seat on mizar under its own account, reads and drafts, each send on his approval; (2) seats in Houston; (3) alcor locked down: agents lose logins, the gateway account loses passwordless sudo, maintenance by passkey approval; (4) the browser on its own account with a pinned key, then real sign-ins; (5) purchases last, each on his OK.
-    - houston-seats: Tony, 2026-12-23: "we could do the design now and then hand everything to an implementation agent". He chose B, the design here, built on the finished Houston redesign (awm/houston-gui). Then one formal plan for steps 1 and 2, handed to an implementation agent. A survey subagent read the redesign (awm/houston-gui):
-      - Houston already lists seat sessions as ordinary sessions, and a message from Houston reaches the agent through the harness's send, or resume when stopped. Houston has no named or pinned session.
-      - Gaps: a reply to a Houston message never reaches Discord (Discord gets only social `send`); Houston's resume bypasses the seat, so a seat stopped for idleness and resumed from Houston likely gets a second agent at the next Discord message (`core/plugins/channel/src/seat/engine.rs` reclaim); Retire must mean stop for a seat; a stopped secretary drops off the Sessions wheel; an exhibit answered in Discord must be withdrawn in Houston.
-      - Tony, 2026-12-23, on the mock (https://claude.ai/artifact/NeHAfwzAVUzaByfCXRpGEp): "a drop-down arrow for the sessions tab that would let it switch to seats versus sessions. Maybe the secretary can get its own button there." Then: "I'm not sure how that translates to mobile though." A mock subagent adds the drop-down, a Seats list and a Secretary button.
-      - The two-front gaps (replies to Discord, resume through social's seat) fall away with Discord. A Houston seat can build on cch's pinned jobs (`revive_pinned`).
-      - Seats list, Tony 2026-12-23: "fold in the socials seats. we should only have 1 mechanism for persistent agents...". Seats lists every lasting agent, social's chat seats and the secretary. One mechanism runs them all. The survey found:
-        - Channel's seat engine (`core/plugins/channel/src/seat/`, runs in each seat host's channel service, mizar for Discord) is the one real mechanism: durable queue, wake on message, idle stop, resume with the conversation, registry. Room seats need no social. Social's seats only route chat lines to a host. Its `social_keepers` tables are dead.
-        - cch and cxh pin every job (Houston's starts and vault orders too) and `revive_pinned` revives them all after a reboot, seat agents included, so two layers decide whether a seat agent lives. Houston's resume-on-message (`houston/src/http.rs:379`) duplicates the engine's wake.
-        - Proposed shape: Houston lists seats from channel and posts a typed message into the seat's room; the engine alone revives seat agents; a lasting agent is a seat, and pinned means only spared from idle retirement. Revival of ordinary sessions after a reboot is out of this topic. Tony, 2026-12-23: "houston is not responsible for this". On the plugin: "we shold just use that rather than have houston creatre its own".
-      - Houston change to fold into the plan, Tony 2026-12-23: "agents now attempt to give the claude.ai url link, but should switch to the houston link isntead". He means the session link (A): an agent gives Houston's page for a session instead of https://claude.ai/code/session_….
-      - Houston fix to fold into the plan, Tony 2026-12-23: "the link for a machine in the netowrk page should go to the awm landing page for that node, not the tailscale machine page".
-      - Houston fix to fold into the plan, Tony 2026-12-23: "empty circles in session should stay empty". His screenshot (~/Downloads/houston/image (30).png) shows a hollow session circle on the Sessions wheel with a branch line drawn into it, up to its centre. Lines must stop at the circle's edge.
-  - Found on 2026-12-21: an agent in the gateway's account can ask the authenticator for codes in the browser plugin's name, with `keys/plugins/browser.key` or with `keys/node.key`. Real logins stay at confirm or never until awm closes both. That takes two changes: the browser plugin gets an account of its own, and the SDK admits callers of `authenticator-codes` only against a pinned browser key. The same hole applies to the `secrets` plugin's design.
-  - Found on 2026-12-23: the gateway's account on alcor has passwordless sudo, so any agent there can read the plugin's `pairing.json`, whatever account the plugin runs under. Closing this is Tony's call.
-  - alcor-service-box: Tony, 2026-12-23: "lets make alcor a service only box and prevent agents from running there." No agent works on alcor now. Agents on mizar, capella, lyra and rtmac log in there as tony, with passwordless sudo, and awm's rollout uses the same path. He chose C on 2026-12-23: agents lose their logins on alcor, and one locked-down account can only install awm releases.
-    - Tony, 2026-12-23, on maintenance: "this is hard... we need someway to be able to do maintenance....". He chose A: an agent asks to get in, with a reason. He approves with one passkey tap. That session then gets a login with sudo for a set time, with every command logged, and the door shuts by itself. He keeps his own key and sudo password for when awm is down. This needs Houston's approvals, so it is built in `order`.
-- conversation: "some mechanism which probably involves like a skill among other infrastructure to allow conversations", with "no long essays", "knowing when to talk, knowing when I've finished saying what I needed to say, taking turns". Other agents reuse it. He uses it "mostly from like when I'm driving", and this agent pilots it.
-  - Houston's voice decision covers speech to text that Tony checks before he sends it. It has no speech out and no hands-free turn taking.
-  - Tony, 2026-12-17: "Let's do the conversation skill at the end."
-  - Proposed: two parts. A manners skill that any agent can load, and turn timing built into what carries the voice.
-  - Tony, 2026-12-17: "I think I want voice to work through Discord." Withdrawn 2026-12-23: calls through Discord "may be awkward due toi the multiple hops of STT, TTS, etc". Calls are the one reason he named for Discord.
-  - Open: how he talks in the car. A: a voice mode in the Houston page (recommended first). B: a phone call to the agent. C: typed chat only, with the manners skill.
+Empty. This session now plans and builds steps 1 and 2 of `order`.
 
 ## Facts found
 
@@ -84,6 +59,9 @@ Both builders finished on 2026-12-19 and were retired on 2026-12-20 at Tony's re
 
 ## Closed
 
+- conversation, 2026-12-23: deferred to another session.
+- houston-seats, 2026-12-23: channel's seat engine, a Seats view in Houston.
+- order, 2026-12-23: five build steps, this session builds 1 and 2.
 - name, 2026-12-23: later, with the secretary.
 
 - gate, action-window, peers, passwords, handles, authenticator, sign-ins, purchases, accounts, watching, memory, sight, distance
