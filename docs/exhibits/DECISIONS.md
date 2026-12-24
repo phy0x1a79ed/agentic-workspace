@@ -42,7 +42,7 @@ The layout question (one document or objects on a canvas) moves to the **layout*
 - Two zoom levels. Zoomed out, a narrow bar of group icons stands on the left and the gallery has three columns. Zoomed in, the bar goes and the cells grow to two columns. A pinch moves between them.
 - The bar shows icons only. A touch widens it over the gallery to show the full names.
 - The bar scrolls up and down and loops when the groups more than fill it. The group in the middle is the selected one: its icon grows, and a mark sits at the middle.
-- Each group has an icon and a name, both chosen by the agent. Icons come from Boxicons, the set Trilium uses for its notes.
+- Each group has an icon and a name, both chosen by the agent. The icon library is open (**icons** in STACK.md).
 - The circular tree becomes an exhibit of its own, later (**tree-exhibit**).
 
 This changes the virtual exhibit tree under **present**: a project's exhibits are groups of ordered items, not a tree of any depth.

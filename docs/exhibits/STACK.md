@@ -10,7 +10,7 @@ Track open questions about the information that manuscripts, figures and other p
 
 ## Waiting on the user
 
-- Cross-scope: next question not yet asked.
+- Batch of questions before planning, asked in chat 2026-12-24. Tony: “Is this enough to start planning?”
 
 ## Preferences
 
@@ -24,6 +24,8 @@ Track open questions about the information that manuscripts, figures and other p
 
 - **present** — current.
   - **cross-scope** — current. Pull from another scope or project through a link. Recheck the tree verbs (ls, find, mv) against groups of ordered items (**gallery**).
+  - **icons** — “the library of icons. And maybe like a semantic search through that library.”
+  - **live** — settled: an exhibit from another scope follows the live file (“I'd like to go for live”).
   - **desk-layout** — exhibit as the main page, Twitch-style chat, floating message button.
 - **stories** — “work out what the ideal end state should look like”
   - **data-analysis** — “how does this adapt to other use cases like data analysis questions?” Deferred with the piping: “We can worry about how they're created and how they connect later.” Proposed: an analysis answer is a small manuscript tree.
