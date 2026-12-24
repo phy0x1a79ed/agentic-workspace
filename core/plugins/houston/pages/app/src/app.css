@@ -207,7 +207,8 @@ input::-webkit-search-cancel-button{display:none}
 .desk .rail .on:not(.cut){border-radius:14px 14px 0 0}.desk .rail .on:not(.cut)::before,.desk .rail .on:not(.cut)::after{top:auto;bottom:0;background:radial-gradient(circle at 0 0,transparent 11.5px,var(--bg) 12px)}
 .desk #new{order:-1;flex:none;justify-content:center;width:104px;height:var(--bar);margin:0 auto 0 -14px;padding:0}.desk #new i{width:72px;height:var(--bar)}.desk #new svg{width:72px;height:23px}
 /* the views of Systems are a menu under its name */
-.desk .tabs{z-index:8;inset:calc(var(--bar) + 6px) 12px auto auto;width:190px;height:auto;padding:6px;flex-direction:column;background:var(--s4);border-radius:16px;box-shadow:0 8px 30px #000a}.desk .tabs button{flex:none;height:40px;padding:0 14px;text-align:left;border-radius:11px;font-size:15px}.desk .tabs .on{background:var(--s3)}.desk .tabs .on::before,.desk .tabs .on::after{display:none}.desk .tabs button:hover{background:var(--s3)}
+.pick{position:absolute;z-index:8;top:60px;right:12px;width:190px;padding:6px;display:flex;flex-direction:column;background:var(--s4);border-radius:16px;box-shadow:0 8px 30px #000a}.pick>*{display:flex;align-items:center;justify-content:space-between;height:44px;padding:0 14px;border-radius:11px;font-size:15px;color:var(--tx2);text-decoration:none}.pick svg{width:15px;height:15px}.pick .on{background:var(--s3);color:var(--tx);font-weight:600}
+.desk .pick{top:calc(var(--bar) + 6px)}#smore{display:flex;align-items:center;justify-content:center;gap:5px}#smore svg{width:14px;height:14px;transition:transform .2s}#smore[aria-expanded=true] svg{transform:rotate(180deg)}
 .desk #machines.in{padding-top:36px}.desk .rail:not(#hrail) button{padding:0 10px}.arr{align-self:stretch;display:grid;place-items:center;width:32px;margin:0 -12px 0 -4px;border-radius:0 14px 0 0}.desk .rail .arr svg{width:15px;height:15px;transition:transform .2s}.desk .rail [aria-expanded=true] .arr svg{transform:rotate(180deg)}@media(hover:hover){.arr:hover{background:var(--s4)}}.desk #hh{top:0}.desk #conn{bottom:8px}
 .desk #sure{inset:calc(var(--bar) + 10px) 10px auto;--at:calc((100% - 2px)/6 + 4px)}.desk #sure::after{top:auto;bottom:calc(100% - 1px);transform:scaleY(-1)}
 .desk.fresh .rail:not(#hrail) button{visibility:hidden}
@@ -240,7 +241,7 @@ input::-webkit-search-cancel-button{display:none}
 /* on a phone the open terminal has the place of the message box, and of the bottom bar, with the keyboard below it */
 .shell2:not(.desk) #home{padding-bottom:0}.shell2:not(.desk) #hrail{display:none}
 .shell:not(.desk) .tb{height:min(46vh,340px)}.shell:not(.desk) #foot{display:none}
-@media(hover:hover){.desk :is(.rail,.tabs) button:not(.on):hover{color:var(--tx)}.desk .ss:not(.end,.me2):hover{background:var(--s2)}.desk .ex:hover{color:#fff}.desk :is(.opts,.chips) button:not(.on,:disabled):hover,.desk .term:hover{background:var(--s4)}}
+@media(hover:hover){.desk .rail button:not(.on):hover{color:var(--tx)}.pick>:hover{background:var(--s3);color:var(--tx)}.desk .ss:not(.end,.me2):hover{background:var(--s2)}.desk .ex:hover{color:#fff}.desk :is(.opts,.chips) button:not(.on,:disabled):hover,.desk .term:hover{background:var(--s4)}}
 
 /* --- What the live page needs beyond the mock --- */
 /* On a phone the page in view is a box that fills the screen exactly. Only then does Chrome hide its address bar as it scrolls, so nothing above it may clip and what covers it hides it. */
@@ -250,7 +251,7 @@ input::-webkit-search-cancel-button{display:none}
 #frame:not(.desk) #dock{position:fixed;inset:auto 0 0;z-index:3;max-height:100%;display:flex;flex-direction:column}
 #frame:not(.desk) :is(#home,#drop){position:fixed}
 #frame:not(.desk) #home{padding:0}#frame:not(.desk) #home>.in{position:fixed;inset:0;height:auto;padding-bottom:calc(var(--nav) + 16px)}#frame:not(.desk) #home>#sessions{padding:0}
-#frame:not(.desk) #home>.rail{position:fixed}#frame:not(.desk) .tabs{position:fixed}#frame:not(.desk) #home>#tty{position:fixed;inset:auto 0 0;z-index:3}
+#frame:not(.desk) #home>.rail{position:fixed}#frame:not(.desk) :is(.tabs,.pick){position:fixed}#frame:not(.desk) #home>#tty{position:fixed;inset:auto 0 0;z-index:3}
 #frame:not(.desk) #home.off>.in{visibility:hidden;transition:visibility 0s .24s}
 #frame:not(.desk) #drop{padding:0}#frame:not(.desk) #drop>.in{position:fixed;inset:0;height:auto;padding-top:calc(var(--h) + 14px);padding-bottom:calc(var(--nav) + 20px)}#frame:not(.desk) #drop .rail{position:fixed}
 .shell2:not(.desk) #home>.in{padding-bottom:calc(min(46vh,340px) + 110px)!important}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Account from './Account.svelte';
   import Models from './Models.svelte';
   import Network from './Network.svelte';
   import Resources from './Resources.svelte';
@@ -10,4 +11,4 @@
   $effect(() => { if (shown) return facts.run(); });
 </script>
 
-{#if view === 'resources'}<Resources />{:else if view === 'network'}<Network />{:else if view === 'services'}<Services />{:else}<Models />{/if}
+{#if view === 'resources'}<Resources />{:else if view === 'network'}<Network />{:else if view === 'services'}<Services />{:else if view === 'models'}<Models />{:else}<Account />{/if}

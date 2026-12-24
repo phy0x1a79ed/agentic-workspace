@@ -18,19 +18,11 @@ export interface Model { leaves: Map<string, Leaf>; projects: { name: string; co
 const HOW: Record<EdgeKind, Join['how']> = { continued: 'from', seeded: 'from', cleared: 'from', started: 'from', scope: 'from', cites: 'read', opened: 'read', alike: 'alike' };
 export const nameOf = (n: Pick<TreeNode, 'id' | 'title'>) => n.title.replace(/^#+\s*/, '') || n.id.slice(0, 8);
 
-/** Hues spread round the circle, so that projects side by side differ clearly. `shown` are the projects with something live. */
-export function colours(order: string[], shown: string[]): Map<string, string> {
-  const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a);
-  const n = Math.max(order.length, 1);
-  let step = Math.max(1, Math.round(n / 3));
-  while (gcd(step, n) !== 1) step++;
-  const hue = new Map(order.map((p, i) => [p, (((i * step) % n) * 360) / n]));
-  const apart = (a: number, b: number) => Math.abs(((a - b + 540) % 360) - 180);
-  for (let i = 1; i < shown.length; i++) {
-    const before = hue.get(shown[i - 1])!, after = shown.length > 2 ? hue.get(shown[(i + 1) % shown.length])! : before;
-    for (let k = 0; k < 8 && apart(hue.get(shown[i])!, before) < 45; k++) hue.set(shown[i], (hue.get(shown[i])! + (apart(before + 60, after) < 45 ? 100 : 60)) % 360);
-  }
-  return new Map([...hue].map(([p, h]) => [p, p === LOBBY ? 'hsl(45 8% 66%)' : `hsl(${Math.round(h)} 52% 68%)`]));
+/** A project's colour from the hue that the server keeps for it. A project too new to have one gets a hue from its name. */
+export function colour(project: string, hues: Record<string, number>): string {
+  if (project === LOBBY) return 'hsl(45 8% 66%)';
+  const own = () => [...project].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
+  return `hsl(${hues[project] ?? own()} 52% 68%)`;
 }
 
 export function build(tree: Tree, sessions: Session[], asking: Set<string>): Model {
@@ -79,8 +71,6 @@ export function build(tree: Tree, sessions: Session[], asking: Set<string>): Mod
   const names = [...owns.keys()].sort((a, b) => circle(a) - circle(b) || a.localeCompare(b));
   const kids = new Map<string, Leaf[]>();
   for (const l of leaves.values()) if (l.up) kids.get(l.up)?.push(l) ?? kids.set(l.up, [l]);
-  const alive = names.filter((p) => owns.get(p)!.some((l) => l.mark !== 'end'));
-  const color = colours(names, alive);
   const projects = names.map((name) => {
     const ids: string[] = [], seen = new Set<string>();
     const add = (l: Leaf) => {
@@ -94,7 +84,7 @@ export function build(tree: Tree, sessions: Session[], asking: Set<string>): Mod
     own.filter((l) => !l.up).sort((a, b) => family(a.id) - family(b.id) || b.first - a.first).forEach(add);
     // Records that go round in a circle have no root.
     own.forEach((l) => { if (!seen.has(l.id)) { l.up = null; add(l); } });
-    return { name, color: color.get(name)!, ids };
+    return { name, color: colour(name, tree.order.hues ?? {}), ids };
   });
   return { leaves, projects, joins };
 }

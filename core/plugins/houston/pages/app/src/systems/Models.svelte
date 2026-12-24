@@ -6,9 +6,7 @@
   import { problem } from '../lib/api';
   import { app } from '../lib/state.svelte';
   import type { Account, Engine, Platform } from '../lib/types';
-  import Icon from '../ui/Icon.svelte';
   import Logo from '../ui/Logo.svelte';
-  import TwofaDialog from '../ui/TwofaDialog.svelte';
   import { silentSince } from './data';
   import { facts } from './facts.svelte';
 
@@ -20,7 +18,6 @@
 
   let open = $state<Platform | null>(null);
   let saving = $state(false);
-  let twofa = $state(false);
 
   const up = $derived(new Set((app.fleet?.nodes ?? []).filter((n) => silentSince(n) === null).map((n) => n.node)));
   const of = (p: Platform): Account[] => app.accounts.filter((a) => a.platform === p);
@@ -101,6 +98,3 @@
     {/if}
   </div>
 {/each}
-<button class="term" onclick={() => (twofa = true)}><Icon name="key" />Approve 2FA pushes</button>
-<button class="term" onclick={() => void app.api.signOut().catch((e) => app.toast(problem(e)))}><Icon name="power" />Sign out</button>
-{#if twofa}<TwofaDialog onclose={() => (twofa = false)} />{/if}

@@ -150,11 +150,11 @@ Require Houston's own `Origin` for every POST and WebSocket. Send JSON for POST 
 | `GET /api/me` | `{subject, signed_in_until, approver_origin}` |
 | `POST /api/signout {}` | `{}`. Revoke this browser's Houston session and clear its cookie. Show `/signed-out` so the shared portal waits for an explicit sign-in link. |
 | `GET /api/sessions` | `{sessions: [Session], nodes: [{node, ok, error}]}` |
-| `GET /api/tree?days=30` | `{nodes: [TreeNode], edges: [TreeEdge], order: {projects: [name], families: [id]}, at}`, below |
+| `GET /api/tree?days=30` | `{nodes: [TreeNode], edges: [TreeEdge], order: {projects: [name], families: [id], hues: {<project>: degrees}}, at}`, below |
 | `GET /api/join?from=&to=&kind=` | `{title, text, at}`: what one edge holds, such as the journal or the handover, at most 4,000 characters |
 | `GET /api/where/{id}` | `{node}`, the machine that holds the chat of an ended session. 404 `gone` when none does |
 | `GET /api/models?node=` | `reflection models` of that node. Each family of models shows once, as its newest version. Its row gains `family`, the name with no version. A session can still run on another version, and a start takes it |
-| `GET /api/accounts` | `{accounts: [{node, platform, ok, error, …account}]}`: every harness's `account`, at most 60 s old |
+| `GET /api/accounts` | `{accounts: [{node, platform, ok, error, …account}]}`: every harness's `account` |
 | `POST /api/accounts/default {node, platform, model, effort?}` | `{default_model, default_effort}` |
 | `GET /api/session/<node>/<id>/read?before=&after=&limit=` | the harness's `read` |
 | `GET /api/session/<node>/<id>/draft` | Unsent `{text, version}` for this chat. All browsers signed in as the same person share it. |
@@ -214,6 +214,8 @@ Every node sends one coarse sample to alcor every 30 s, watched or not. Alcor ke
 - `Coarse` is `{at, cpu, cpu_temp, mem: {used, total}, net: {down, up}, drives: [{name, label, size, used, read, write}], gpus: [{name, util, mem_used, mem_total, temp}], top: [{name, cpu, mem, platform?, session?}], work: {jobs, agents}}`. `work` is the CPU load of outsourced jobs, and of agents with awm itself. Bytes, bytes per second and percent. CPU percent is of the whole machine. A value that the machine does not give is left out.
 - A drive is a physical drive, whatever its partitions are. `label` is a name that a person knows, such as the size and the kind.
 - `top` holds the biggest processes by CPU and by memory, at most 8. `name` is only the program. A process below a session's own process names that session, and the parts of one session add up, under the name of the busiest part. A process of a harness whose session nothing proves has a `platform` and no `session`: the servers that Codex and DeepSeek run all their sessions in are such. Command lines never leave the node.
+
+Houston holds the answers of `/api/fleet`, `/api/history`, `/api/accounts` and `/api/jobs` and gives them at once. It reads each again every 15 to 60 s while a browser is connected, and every 5 min otherwise. A failed read is an error until one succeeds.
 
 The live samples of `metrics` use the same `drives` in place of `disks`.
 

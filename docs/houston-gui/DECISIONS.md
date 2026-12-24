@@ -89,7 +89,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 
 **Design.** This replaces `tree/layout` and the parents of `tree/parents` in `docs/harness-chat/DECISIONS.md`.
 - The sessions sit on the rim of a gently curved wheel, by project, with the names at the angle of their branches. Time runs along the radius. One line near the top marks month, week, day and now, and the wheel is blurred above it.
-- A project's name is white on a band in its colour, from "now" to the right edge. The name of the project in view stays under the time line until the next one pushes it out, and it covers the nodes that pass under it. Neighbours have clearly different colours. A project with nothing active is left out, except in a search or a selection. Warm agents are not sessions.
+- A project's name is white on a band in its colour, from "now" to the right edge. The name of the project in view stays under the time line until the next one pushes it out, and it covers the nodes that pass under it. Neighbours have clearly different colours. A project keeps the colour it got first, on every device. Houston gives a new one a colour far from its neighbours'. A project with nothing active is left out, except in a search or a selection. Warm agents are not sessions.
 - A live session shows its name. A full dot needs Tony, and a ring is fine alone. Ended sessions that sit together fold into one thin line in the order of time, with a dim count. A tap opens the names. There are no filters.
 - A small pie of the projects shows the place on the wheel. It grows towards the centre under a finger, and a drag turns the wheel.
 - A branch means "this work came from that work". It comes from `basic continue` or "Seed new session", a cleared chat, a start by another session, and last the session before it in the same scope. The card then says "Same scope, not recorded".
@@ -109,7 +109,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 
 **Tony's words.** "I need to be able to monitor full system health." On the button's name: "Systems". On the whole mobile mock: "this looks like eveytrhing".
 
-**Design.** Systems is the third button of Home's bottom bar, with a network icon. It replaces Machines and holds the settings. Its four views are tabs at the top.
+**Design.** Systems is the third button of Home's bottom bar, with a network icon. It replaces Machines and holds the settings. Its views are tabs at the top.
 - Resources has one chart per machine on one shared hour. CPU is a bright line over a grey memory fill, with temperature. Slants mark a time with no signal. A touch moves one line across every chart and names the biggest processes then, with their sessions. Bars for network, disk and GPU memory average five minutes and open into charts. The network and disk bars have one fixed scale on every machine, so they compare: download is full at 1 Gbit/s, upload at a tenth of that, and disk at 500 MB/s. Download and upload are two thin bars.
 - Network is a ring of machines in the groups Personal, Service, Lab and HPC. Each machine has one load bar in three parts: outsourced jobs in blue, agents and awm in green, and the rest of the measured load in grey. A cluster shows Tony's own other jobs in green, and is checked once an hour. A pair of machines has one even line, white for SSH and grey for a service. A connection that does not work has no line. A tap on a machine shows only its outgoing links, thicker toward the machine they reach, and its details below.
 - Outsourced jobs are listed under the ring by the session that sent them. A tap on a job or a session draws dotted blue lines that flow from the machine that supplies the compute.
@@ -117,7 +117,8 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - A tap on a dot in Services names its machine and brightens its column.
 - An outsourced job shows its time against the estimate, because no job reports true progress. A cluster's load is read only over a login that is already open.
 - Models has a section per harness, with its quota, its default model and the logins that need a hand. OpenRouter credit and the state of the local model are separate rows.
-- The bottom bar has no notification dots. Sign out is the last row of Models.
+- The bottom bar has no notification dots. The menu's order is Resources, Network, Models, Services, Trilium, Account. Account holds the 2FA approval and Sign out. Trilium opens in a new tab. A phone keeps the last three under one tab, More.
+- Houston holds the figures of Systems ready and compresses its answers, and the page reads them as it starts. A tab opens with its figures and waits for no machine.
 
 **Where it landed.** `core/plugins/houston/pages/app/src/systems/`, on the hour of history in `core/plugins/telemetry/src/history.rs`.
 
@@ -161,7 +162,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 
 **Design.** This replaces `columns` in `docs/harness-chat/DECISIONS.md`.
 - Three columns show at all times from 1100 px: Sessions or Systems, the chat, then Status or Exhibits. The side columns are a shade darker, so no line divides them, and their edges drag. The phone's own parts are laid side by side by the class `desk`.
-- One bar across the top holds the names of the views. A tab is as wide as its label, and the tabs of a column sit at its right. The left column folds away to its eyes, and the page remembers that. A tab with an arrow slides out of the column's edge, under the wheel's three buttons, while the mouse is near. When the column is folded, the tab slides out of the screen's left edge. An open tab beside the chat ends straight at the column's edge with one round corner. The Systems tab carries the name of the view that was open last, and a click opens that view. Its arrow opens a menu of the four.
+- One bar across the top holds the names of the views. A tab is as wide as its label, and the tabs of a column sit at its right. The left column folds away to its eyes, and the page remembers that. A tab with an arrow slides out of the column's edge, under the wheel's three buttons, while the mouse is near. When the column is folded, the tab slides out of the screen's left edge. An open tab beside the chat ends straight at the column's edge with one round corner. The Systems tab carries the name of the view that was open last, and a click opens that view. Its arrow opens a menu of them.
 - The model stands in a thin strip under the title. The strip blurs the chat behind it in three stacked panes.
 - New session keeps the message box at the bottom and puts machine, model and effort in the right column.
 - New is only the pair of eyes, on phones too. On a desktop they are closed and open under the pointer. The lids move and the iris follows them up. Closed, an eye is one thick curved line. On a phone they stay open and blink on a press.

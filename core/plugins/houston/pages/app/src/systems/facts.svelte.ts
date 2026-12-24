@@ -6,7 +6,7 @@ import { mergeHistory } from './data';
 const HISTORY_MS = 30_000;
 const FACTS_MS = 15_000;
 
-/** What only Systems needs. It is read while Systems shows. */
+/** What only Systems needs. It is read as the page starts, and again while Systems shows. */
 class Facts {
   history = $state.raw<History | null>(null);
   historyError = $state('');
@@ -27,10 +27,20 @@ class Facts {
     await Promise.all([app.loadFacts(), this.api.jobs().then((j) => { this.jobs = j.jobs; }).catch(() => {}), this.api.settings().then((s) => { this.settings = s; }).catch(() => {})]);
   }
 
-  /** Reads now and then again at an interval, because the server offers no event for these. */
-  run(): () => void {
+  private load(): void {
     void this.loadHistory();
     void this.loadRest();
+  }
+
+  /** Reads all of it as the page starts, so that Systems opens with its figures. The server first gives what it holds, and reads anew once a page is there. */
+  early(): void {
+    this.load();
+    setTimeout(() => this.load(), 6000);
+  }
+
+  /** Reads now and then again at an interval, because the server offers no event for these. */
+  run(): () => void {
+    this.load();
     const go = (fn: () => void) => () => { if (!document.hidden) fn(); };
     const a = setInterval(go(() => void this.loadHistory()), HISTORY_MS), b = setInterval(go(() => void this.loadRest()), FACTS_MS);
     return () => { clearInterval(a); clearInterval(b); };
