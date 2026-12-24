@@ -24,7 +24,7 @@ None. The redesign is built, and Tony tries it on his phone.
 
 ## Stack
 
-- exhibits: how each exhibit looks inside waits for exhibits/design and dataviz/standard. Until then a shown file or document opens in the plain viewer.
+- exhibits: the templates for figures wait for dataviz/standard.
 - welcome-lines: fresh lines for the New page, written once a day by the local model. The page picks from a fixed set filled with live facts.
 
 ## Workers

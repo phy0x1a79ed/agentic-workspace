@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::conv::{self, Target};
@@ -36,11 +36,13 @@ pub struct Live {
     sessions: watch::Sender<Arc<Snapshot>>,
     /// The latest `events` push.
     events: watch::Sender<Value>,
+    /// What every browser hears once, and none asks for.
+    news: broadcast::Sender<Value>,
 }
 
 impl Live {
     pub fn new() -> Live {
-        Live { browsers: watch::channel(0).0, sessions: watch::channel(Arc::new(Snapshot { sessions: vec![], nodes: vec![] })).0, events: watch::channel(json!({"t": "events", "open": []})).0 }
+        Live { browsers: watch::channel(0).0, sessions: watch::channel(Arc::new(Snapshot { sessions: vec![], nodes: vec![] })).0, events: watch::channel(json!({"t": "events", "open": []})).0, news: broadcast::channel(QUEUE).0 }
     }
 
     fn publish(&self, now: Snapshot) {
@@ -61,6 +63,10 @@ impl Live {
             }
             changed
         });
+    }
+
+    pub fn tell(&self, push: Value) {
+        let _ = self.news.send(push);
     }
 
     pub fn sessions_watch(&self) -> watch::Receiver<Arc<Snapshot>> {
@@ -160,6 +166,7 @@ async fn run(app: Arc<App>, socket: WebSocket) {
     let (mut sink, mut incoming) = socket.split();
     let (news, mut queue) = mpsc::channel::<Value>(QUEUE);
     let (mut sessions, mut events) = (app.live.sessions.subscribe(), app.live.events.subscribe());
+    let mut told = app.live.news.subscribe();
     let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING, PING);
     let mut _following: Option<Following> = None;
     let first = sessions_push(&sessions.borrow_and_update());
@@ -186,6 +193,7 @@ async fn run(app: Arc<App>, socket: WebSocket) {
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return,
                 Some(Ok(_)) => None,
             },
+            Ok(push) = told.recv() => Some(Message::text(push.to_string())),
             Some(push) = queue.recv() => Some(Message::text(push.to_string())),
             Ok(()) = sessions.changed() => Some(Message::text(sessions_push(&sessions.borrow_and_update()).to_string())),
             Ok(()) = events.changed() => Some(Message::text(events.borrow_and_update().to_string())),

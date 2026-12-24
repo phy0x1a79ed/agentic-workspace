@@ -12,15 +12,9 @@
   $effect(() => { if (row.id) app.wantEntry(row.id); });
   const answer = $derived(entry ? answerOf(entry) : '');
   const settled = $derived(!!entry && entry.state !== 'open');
-
-  function open() {
-    if (!entry) return;
-    app.focus = entry.id;
-    app.show('exhibits');
-  }
 </script>
 
-<button class="q" class:done={settled} disabled={!entry} onclick={open}>
+<button class="q" class:done={settled} disabled={!entry} onclick={() => entry && app.push({ kind: 'entry', id: entry.id })}>
   <Icon name={settled ? 'tick' : iconOf(entry?.kind ?? 'question')} />
   <span>{entry && !row.id ? 'Plan: ' : ''}{entry?.title ?? row.title}{#if answer}<b>{answer}</b>{/if}</span>
 </button>

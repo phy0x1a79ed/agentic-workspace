@@ -43,6 +43,46 @@ identity = true
 [tool.verb.withdraw]
 identity = true
 
+# How an agent arranges its project's exhibits.
+[[tool]]
+name = "exhibits"
+major = 1
+level = "public"
+verbs = ["expose", "find", "grep", "group", "hide", "icons", "ls", "mv", "patch", "present", "rm"]
+
+[tool.verb.expose]
+identity = true
+
+[tool.verb.find]
+identity = true
+
+[tool.verb.grep]
+identity = true
+
+[tool.verb.group]
+identity = true
+
+[tool.verb.hide]
+identity = true
+
+[tool.verb.icons]
+identity = true
+
+[tool.verb.ls]
+identity = true
+
+[tool.verb.mv]
+identity = true
+
+[tool.verb.patch]
+identity = true
+
+[tool.verb.present]
+identity = true
+
+[tool.verb.rm]
+identity = true
+
 [needs]
 # alcor's grant key, for portal sign-in.
 secrets = ["AWM_APPROVER_GRANT_PUBKEY"]
@@ -93,8 +133,20 @@ soft = true
 # shows no Files module.
 [[calls]]
 tool = "houston-node"
-verbs = ["list", "text", "raw", "upload", "shell"]
+verbs = ["list", "text", "raw", "upload", "shell", "folder", "stat"]
 sessions = ["terminal"]
+soft = true
+
+# Where a project's checkouts are, and which exhibits a scope shows.
+[[calls]]
+tool = "scope"
+verbs = ["exhibits"]
+soft = true
+
+# The search through the icons by meaning.
+[[calls]]
+tool = "search"
+verbs = ["icons"]
 soft = true
 
 # The dictation on alcor: voice.rs opens its direct session `listen` for a browser's microphone.

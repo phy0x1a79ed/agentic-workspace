@@ -146,8 +146,8 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 **Tony's words.** "lets just drop file browser, diff, and terminal (move terminal to somewhere else that's global and have an "open terminal in workspace" button in status." "so all are exhibits". "do not have a banner above text entry for questions." "when anwered these should be filled in so that the chat can read consistently".
 
 **Design.** This replaces the Events and Files tabs of `docs/harness-chat/DECISIONS.md`.
-- Exhibits, beside Status, lists what waits for Tony, then what came before. How one exhibit looks inside is for the scope awm/exhibits.
-- The chat shows a question or a plan as one line, which opens it in Exhibits. An answered line is filled in. The agent withdraws a question that the chat has answered.
+- Exhibits, beside Status, is a gallery of the project, whose first group holds what waits for Tony. `docs/exhibits/DECISIONS.md` has its design.
+- The chat shows a question or a plan as one line, which opens the entry itself. An answered line is filled in. The agent withdraws a question that the chat has answered.
 - The count of what waits is on the arrow and on Exhibits.
 - There is no file browser, diff or editor. A file or picture that an agent shows still opens.
 - A terminal belongs to a scope, or to a machine when it opens from Network. It folds below the chat on a desktop, and takes the place of the message box on a phone. Each is its own tmux session, so it is still there after it closes. The down arrow and Ctrl+D at a prompt both leave it running. The power button ends it, here and beside the button in Status. A scope's terminal ends with the last session of that scope.

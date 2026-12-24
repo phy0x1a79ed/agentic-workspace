@@ -8,27 +8,28 @@ use awm_plugin_sdk::{Call, Service, VerbError};
 use serde_json::{json, Value};
 
 use crate::conv::{Failure, Target};
+use crate::exhibits;
 use crate::events::{Events, Kind, New, Patch};
 use crate::handover::{self, How};
 use crate::http::App;
 
 pub const TOOL: &str = "basic";
 
-fn p(name: &str, ty: &str, required: bool, desc: &str) -> Value {
+pub fn p(name: &str, ty: &str, required: bool, desc: &str) -> Value {
     json!({"name": name, "type": ty, "required": required, "description": desc})
 }
 
-fn refusal(why: impl Into<String>) -> Value {
+pub fn refusal(why: impl Into<String>) -> Value {
     json!({"ok": false, "error": why.into()})
 }
 
 /// The calling session's node, id and name.
-fn caller(call: &Call) -> Result<(String, String, String), Value> {
+pub fn caller(call: &Call) -> Result<(String, String, String), Value> {
     let session = call.caller_session().ok_or_else(|| refusal("this verb is for a running session: no calling session"))?;
     Ok((call.caller_node().to_string(), session.to_string(), call.caller.name.clone().unwrap_or_default()))
 }
 
-fn text(args: &Value, key: &str) -> Option<String> {
+pub fn text(args: &Value, key: &str) -> Option<String> {
     args.get(key).and_then(Value::as_str).map(str::to_string)
 }
 
@@ -128,7 +129,7 @@ type Verb = fn(&Call, &Events) -> Result<Value, Value>;
 pub fn register(service: Service, app: Arc<App>) -> Service {
     let id = || p("id", "string", true, "The entry's id, as ask or show gave it.");
     let title = |required| p("title", "string", required, "One line Tony reads in his list.");
-    let body = p("text", "string", false, "Markdown: the question's detail, or what the result is.");
+    let body = p("text", "string", false, "Markdown: the question's detail, or what the result is. Link to an exhibit with [its words](x:group/title).");
     let options = p("options", "array", false, "Answers Tony picks with one tap. He can also type his own.");
     let path = |desc: &str| p("path", "string", false, desc);
     let verbs: Vec<(&str, &str, Value, Verb)> = vec![
@@ -156,10 +157,24 @@ Returns that session's last journal, its open tasks and the end of its chat as t
         })
         .timeout(std::time::Duration::from_secs(90));
     verbs.into_iter().fold(service, |service, (name, description, params, run)| {
+        let app = app.clone();
         let events = app.events.clone();
-        service.verb(TOOL, name, description, params, move |call: Call| {
-            let events = events.clone();
-            async move { Ok::<Value, VerbError>(run(&call, &events).unwrap_or_else(|refused| refused)) }
+        service.verb(TOOL, name, description, params, move |mut call: Call| {
+            let (events, app) = (events.clone(), app.clone());
+            async move {
+                if let Some(text) = text(&call.args, "text").filter(|t| exhibits::has_links(t)) {
+                    let (node, session, _) = match caller(&call) {
+                        Ok(who) => who,
+                        Err(refused) => return Ok(refused),
+                    };
+                    let pinned = tokio::spawn(async move { exhibits::pinned(&app, &node, &session, &text).await }).await;
+                    match pinned.unwrap_or_else(|e| Err(e.to_string())) {
+                        Ok(text) => call.args["text"] = json!(text),
+                        Err(why) => return Ok(refusal(why)),
+                    }
+                }
+                Ok::<Value, VerbError>(run(&call, &events).unwrap_or_else(|refused| refused))
+            }
         })
     })
 }

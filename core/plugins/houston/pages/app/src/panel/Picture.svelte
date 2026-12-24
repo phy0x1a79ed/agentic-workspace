@@ -1,6 +1,7 @@
 <script lang="ts">
   // An image that zooms at the fingers, the wheel or a double tap, and pans while it is zoomed.
-  let { src, alt }: { src: string; alt: string } = $props();
+  /** `onspot` gets a single tap, as shares of the image's width and height, and `mark` shows such a place. */
+  let { src, alt, mark = null, onspot }: { src: string; alt: string; mark?: [number, number] | null; onspot?: (at: [number, number], img: HTMLImageElement) => void } = $props();
 
   const DOUBLE_MS = 300;
   const TAP_PX = 12;
@@ -9,6 +10,7 @@
   let held = $state(false);
   const fingers = new Map<number, [number, number]>();
   let moved = 0;
+  let single: ReturnType<typeof setTimeout> | undefined;
   let tap = { at: 0, x: 0, y: 0 };
 
   const full = () => img.naturalWidth / (img.offsetWidth || 1);
@@ -55,7 +57,12 @@
     if (e.type === 'pointercancel' || moved > TAP_PX) { tap.at = 0; return; }
     const again = e.timeStamp - tap.at < DOUBLE_MS && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 40;
     tap = { at: again ? 0 : e.timeStamp, x: e.clientX, y: e.clientY };
-    if (!again) return;
+    clearTimeout(single);
+    if (!again) {
+      const r = img.getBoundingClientRect(), at: [number, number] = [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height];
+      if (onspot && at.every((v) => v >= 0 && v <= 1)) single = setTimeout(() => onspot(at, img), DOUBLE_MS);
+      return;
+    }
     if (scale > 1) place(1, 0, 0);
     else zoom(Math.max(2.5, full()), e.clientX, e.clientY);
   }
@@ -79,7 +86,10 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="picture" class:zoomed={scale > 1} class:held bind:this={box} use:gestures
   onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up}>
-  <img {src} {alt} draggable="false" bind:this={img} style:transform="translate({x}px, {y}px) scale({scale})" />
+  <div class="sheet-of" style:transform="translate({x}px, {y}px) scale({scale})">
+    <img {src} {alt} draggable="false" bind:this={img} />
+    {#if mark}<i class="spot" style:left="{mark[0] * 100}%" style:top="{mark[1] * 100}%" style:scale={1 / scale}></i>{/if}
+  </div>
   {#if scale > 1}
     <button onpointerdown={(e) => e.stopPropagation()} onclick={() => place(1, 0, 0)}>Fit</button>
   {/if}
@@ -89,6 +99,7 @@
   .picture { flex: 1; min-height: 0; position: relative; overflow: hidden; display: grid; grid-template: 100% / 100%; place-items: center; cursor: zoom-in; touch-action: pan-x; user-select: none; -webkit-user-select: none; }
   .zoomed { cursor: grab; touch-action: none; }
   .zoomed.held { cursor: grabbing; }
+  .sheet-of { position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); max-width: 100%; max-height: 100%; }
   img { max-width: 100%; max-height: 100%; object-fit: contain; }
   button { position: absolute; right: 14px; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); min-height: 40px; padding: 0 18px; border-radius: 20px; background: var(--s3); }
 </style>

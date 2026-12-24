@@ -39,6 +39,16 @@ pub fn refusal(answer: &serde_json::Value, otherwise: &str) -> String {
     ["reason", "error"].iter().find_map(|k| answer.get(*k)?.as_str()).unwrap_or(otherwise).to_string()
 }
 
+/// What `save` wrote to `file`, or nothing yet.
+pub fn kept<T: Default + serde::de::DeserializeOwned>(file: &std::path::Path) -> T {
+    std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// A random id that starts with `kind`.
+pub fn new_id(kind: char) -> String {
+    format!("{kind}{}", hex::encode(rand::random::<[u8; 4]>()))
+}
+
 /// Write `value` as the whole of `file`, through a rename.
 pub fn save(file: &std::path::Path, value: &impl serde::Serialize) -> std::io::Result<()> {
     let tmp = file.with_extension("tmp");
