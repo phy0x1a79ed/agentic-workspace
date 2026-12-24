@@ -36,6 +36,9 @@ git merge --ff-only release-candidate
 git push -q github release
 sha="$(git rev-parse HEAD)"
 
+# alcor's protected plugins go in before its gateway reloads. The rollout goes on without a grant.
+scripts/protected-install.sh alcor || protected="alcor's protected plugins are BEHIND: get an admin grant, then run scripts/protected-install.sh alcor"
+
 cd "$awm/dev"
 git merge --no-ff release-candidate -m "Merge release-candidate into dev"
 git push -q github dev
@@ -45,4 +48,4 @@ git branch -d release-candidate
 restart="$(git log "$base..$sha" --format='%(trailers:key=Restart,valueonly)' |
     tr ',' '\n' | awk 'NF && $1 != "none" {print $1}' | sort -u | paste -sd, -)"
 scripts/rollout.sh --restart "${restart:-none}" "$sha"
-echo "RELEASED $sha"
+echo "RELEASED $sha${protected:+. $protected}"

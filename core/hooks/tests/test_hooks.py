@@ -114,6 +114,9 @@ class Checks(unittest.TestCase):
         channel = lambda verb, **args: {**shell_call(platform, "pre"), "tool_name": "mcp__awm__channel", "tool_input": {"verb": verb, "args": args}}
         social = lambda verb: {**shell_call(platform, "pre"), "tool_name": "mcp__awm__social", "tool_input": {"verb": verb, "args": {}}}
         edit = lambda path: {**shell_call(platform, "pre"), "tool_name": "Edit", "tool_input": {"file_path": path, "old_string": "a", "new_string": "b"}}
+        shell = lambda command: shell_call(platform, "pre", command=command)
+        jobs = "/home/t/.claude/jobs"
+        own = f"{jobs}/{shell_call(platform, 'pre')['session_id'][:8]}"
         gated = [
             (channel("post", kind="bot", name="slack-bot/rajan", text="hi"), "Make it a draft"),
             (channel("post", name="metasmith/engine/macos-test", text="hi"), "Make it a draft"),
@@ -123,6 +126,16 @@ class Checks(unittest.TestCase):
             (edit("/ws/projects/secretary/main/.claude/settings.local.json"), "This is your gate"),
             (shell_call(platform, "pre", command="sed -i s/a/b/ core/hooks/secretary-gate-hook.py"), "This is your gate"),
             (shell_call(platform, "pre", command="awm channel post --kind bot --name slack-bot/rajan"), "Make it a draft"),
+            (shell("awm channel post --kind bot --name b --text '--kind browser'"), "Make it a draft"),
+            (shell("awm channel post --kind browser --action click --ref e1; awm channel post --kind bot --name b"), "Make it a draft"),
+            (shell("awm channel post --kind browser --action click --ref e1\nawm social send --to b"), "Make it a draft"),
+            (shell("awm channel post --kind bot --name b & echo --help"), "Make it a draft"),
+            (shell("bash -c 'awm social send --to b' --help"), "Make it a draft"),
+            (shell("echo x > core/hooks/table.json 2>/dev/null"), "This is your gate"),
+            (shell(f"echo x > {own}/state.json"), "This is your gate"),
+            (shell(f"cp a {own}/tmp/../state.json"), "This is your gate"),
+            (shell(f"cp {own}/tmp/a ~/.claude/settings.json"), "This is your gate"),
+            (edit(f"{jobs}/00000000/tmp/a"), "This is your gate"),
         ]
         free = [
             channel("post", text="on it"),
@@ -132,6 +145,14 @@ class Checks(unittest.TestCase):
             social("tony_draft"),
             edit("/ws/projects/secretary/main/AGENTS.md"),
             shell_call(platform, "pre", command="cat core/hooks/table.json"),
+            shell("cat core/hooks/table.json 2>/dev/null"),
+            channel("post", kind="browser", action="click", name="alcor", ref="e1"),
+            shell("awm channel post --kind browser --action type --ref e1 --text 'a; b' 2>&1 | head"),
+            shell("awm channel post --action click --kind=browser && awm channel get --kind browser"),
+            shell("awm channel post --help"),
+            shell("awm social send --help 2>&1 | head -40"),
+            shell(f"echo x > {own}/tmp/notes.txt"),
+            edit(f"{own}/tmp/notes.txt"),
         ]
         with Home() as home:
             run = lambda payload: home.run("secretary-gate", platform, payload)

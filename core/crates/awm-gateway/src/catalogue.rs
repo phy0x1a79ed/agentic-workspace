@@ -229,7 +229,7 @@ impl Catalogue {
     }
 
     /// Rebuild this node's own entries from the loaded plugins and their registered services.
-    pub fn refresh(&self, plugins: &[Plugin], services: &[ServiceView], published: &[(String, crate::hub::Verb)], sdk_of: &dyn Fn(&str) -> (String, Value)) {
+    pub fn refresh(&self, plugins: &[Plugin], services: &[ServiceView], published: &[(String, crate::hub::Verb)], sdk_of: &dyn Fn(&str) -> (String, Value), external: &dyn Fn(&str) -> bool) {
         let policy = self.policy();
         let mut entries = Vec::new();
         let mut plugin_calls = Vec::new();
@@ -238,7 +238,11 @@ impl Catalogue {
                 .iter()
                 .find(|s| s.plugin == p.name && s.key.is_some())
                 .and_then(|s| s.key.clone())
-                .or_else(|| Key::load_or_create(&self.paths.plugin_key(&p.name)).ok().map(|k| k.public()))
+                .or_else(|| {
+                    // An external plugin holds its key in its own account, so only its register names it.
+                    let ours = !p.services.iter().any(|s| external(&s.name));
+                    ours.then(|| Key::load_or_create(&self.paths.plugin_key(&p.name)).ok().map(|k| k.public())).flatten()
+                })
                 .unwrap_or_default();
             let calls: Vec<CallEntry> = p.calls.iter().map(call_entry).collect();
             plugin_calls.push(PluginCalls { plugin: p.name.clone(), key: key.clone(), calls: calls.clone() });
