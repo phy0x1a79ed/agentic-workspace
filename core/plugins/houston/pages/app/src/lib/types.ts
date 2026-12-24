@@ -28,6 +28,26 @@ export interface Session {
 }
 
 export interface NodeStatus { node: string; ok: boolean; error: string | null }
+
+/** One row of `channel list kind=seat`. A seat is keyed by its name: its agent's session changes when it starts afresh. */
+export interface SeatRow {
+  name: string;
+  node: string;
+  state: 'empty' | 'asleep' | 'starting' | 'occupied';
+  /** The name Houston shows, set by a rename. */
+  title: string;
+  /** Where the seat's people read its agent. Null for a Discord or Slack seat. */
+  front: 'room' | 'houston' | null;
+  /** `<account>/<channel_id>`. */
+  id: string;
+  session_id: string | null;
+  last_session: string | null;
+  queued: number;
+  held: string | null;
+  breaker: { hold_until: number } | null;
+  /** The last line into the seat. Its agent's replies are only in its transcript. */
+  last_line: { who: string; text: string; at: number } | null;
+}
 export interface ImageRef { ref: string; mime: string }
 
 export type AgentEvent = 'started' | 'finished' | 'failed' | 'stopped';

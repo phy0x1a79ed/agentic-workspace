@@ -3,7 +3,8 @@ import { Conversation } from '../chat/conversation.svelte';
 import { store } from './format';
 import { forecast } from './quota';
 import { hashOf, parseHash, type Tab, type View } from './route';
-import type { Account, EventEntry, Fleet, ModelsAnswer, NodeStatus, Platform, QuotaRow, Selected, Session, Work, WorkList } from './types';
+import type { Account, EventEntry, Fleet, ModelsAnswer, NodeStatus, Platform, QuotaRow, SeatRow, Selected, Session, Work, WorkList } from './types';
+import { labelOf } from '../home/seats';
 
 /** What slides over Status: one agent's chat, a command's output, an exhibit, or a file. */
 export type Sub =
@@ -20,6 +21,8 @@ const START: Choice = { node: 'mizar', platform: 'cc', model: '', effort: '' };
 /** The service whose limits a harness spends. DeepSeek spends credit instead. */
 const LIMIT_OF: Partial<Record<Platform, string>> = { cc: 'claude', cx: 'chatgpt' };
 const WORK_AFTER_MS = 800;
+/** A change in the sessions reads the seats again at most this often. */
+const SEATS_EVERY_MS = 5000;
 const FACTS_EVERY_MS = 60_000;
 
 function kept<T>(key: string, fallback: T): T {
@@ -44,6 +47,14 @@ class App {
   fleet = $state.raw<Fleet | null>(null);
   accounts = $state.raw<Account[]>([]);
   private catalogues = $state.raw<Record<string, ModelsAnswer>>({});
+
+  seats = $state.raw<SeatRow[]>([]);
+  seatsError = $state('');
+  /** The seat that Home's Secretary opens. */
+  secretary = $state('secretary/main');
+  /** The open seat. It shows the conversation of its agent, or of its last one. */
+  seatName = $state<string | null>(null);
+  private seatsAt = 0;
 
   selected = $state.raw<Selected | null>(null);
   conv = $state.raw<Conversation | null>(null);
@@ -89,6 +100,8 @@ class App {
   private workTimer?: ReturnType<typeof setTimeout>;
   private workRow = '';
 
+  seatRow = $derived(this.seatName ? this.seats.find((r) => r.name === this.seatName) : undefined);
+  seatLabel = $derived(this.seatRow ? labelOf(this.seatRow, this.secretary) : this.seatName === this.secretary ? 'Secretary' : this.seatName ?? '');
   session = $derived(this.selected ? this.sessions.find((s) => s.node === this.selected!.node && s.id === this.selected!.id) : undefined);
   model = $derived(this.conv?.model ?? this.session?.model ?? null);
   context = $derived(this.conv?.context ?? null);
@@ -111,7 +124,7 @@ class App {
   /** Whether the open session takes no message: it has ended, or its retire is out. */
   ended = $derived.by(() => {
     const s = this.selected;
-    if (!s || s.id === this.reopened) return false;
+    if (!s || this.seatName || s.id === this.reopened) return false;
     if (s.id === this.leavingId) return true;
     if (this.session) return this.session.state === 'stopped';
     return this.listed && s.id !== this.born && this.nodes.some((n) => n.node === s.node && n.ok);
@@ -120,6 +133,8 @@ class App {
   async retire(): Promise<void> {
     const s = this.selected;
     if (!s) return;
+    // A seat's agent goes to sleep, and the next line wakes it.
+    if (this.seatName) { await this.api.retire(s.node, s.id); void this.loadSeats(); return; }
     this.leavingId = s.id;
     this.reopened = '';
     try { await this.api.retire(s.node, s.id); } catch (e) { this.leavingId = ''; throw e; }
@@ -133,7 +148,10 @@ class App {
 
   start(): () => void {
     const off = this.api.onPush((p) => {
-      if (p.t === 'sessions') this.take(p.sessions, p.nodes);
+      if (p.t === 'sessions') {
+        this.take(p.sessions, p.nodes);
+        if ((this.seatName || this.tab === 'seats') && Date.now() - this.seatsAt > SEATS_EVERY_MS) void this.loadSeats();
+      }
       else if (p.t === 'events') this.takeOpen(p.open);
       else if (p.t === 'conv' && p.node === this.selected?.node && p.id === this.selected.id) this.workSoon();
     });
@@ -141,6 +159,7 @@ class App {
     void this.api.me().catch(() => {});
     void this.api.sessions().then((s) => this.take(s.sessions, s.nodes)).catch(() => {});
     void this.loadClosed();
+    void this.loadSeats();
     void this.models(this.choice.node).catch(() => {});
     void this.loadFacts();
     const timer = setInterval(() => { if (!document.hidden) void this.loadFleet(); }, FACTS_EVERY_MS);
@@ -240,9 +259,36 @@ class App {
     }
   }
 
+  async loadSeats(): Promise<void> {
+    this.seatsAt = Date.now();
+    try {
+      const got = await this.api.seats();
+      this.seats = got.seats;
+      this.secretary = got.secretary;
+      this.seatsError = got.error ?? '';
+    } catch (e) { this.seatsError = problem(e); }
+    this.toSeat();
+  }
+
+  /** Follows the open seat to its agent's session, which changes when the agent starts afresh. */
+  private toSeat(): void {
+    const r = this.seatRow, id = r?.session_id ?? r?.last_session, home = this.home;
+    if (!r || !id || (id === this.selected?.id && r.node === this.selected?.node)) return;
+    this.select({ node: r.node, id }, undefined, r.name);
+    this.home = home;
+  }
+
+  openSeat(name: string): void {
+    this.select(null, undefined, name);
+    this.home = false;
+    this.toSeat();
+    void this.loadSeats();
+  }
+
   // --- what is open
 
-  select(s: Selected | null, said?: { text: string; dictated: boolean }): void {
+  select(s: Selected | null, said?: { text: string; dictated: boolean }, seat: string | null = null): void {
+    this.seatName = seat;
     if (s?.id !== this.selected?.id || s?.node !== this.selected?.node) {
       this.conv?.close();
       this.selected = s;
@@ -337,9 +383,11 @@ class App {
   route(): () => void {
     const r = parseHash(location.hash);
     this.tab = r.tab;
-    if (!this.desk) history.replaceState({ depth: 0 }, '', hashOf({ ...r, selected: null }));
-    if (r.selected) { this.select(r.selected); if (r.view) this.show(r.view); }
-    const want = () => hashOf({ selected: this.home && !this.desk ? null : this.selected, view: this.desk ? '' : this.view, tab: this.tab });
+    if (!this.desk) history.replaceState({ depth: 0 }, '', hashOf({ ...r, selected: null, seat: null }));
+    const open = (to: typeof r) => { if (to.seat) this.openSeat(to.seat); else if (to.selected) this.select(to.selected); else return false; this.show(to.view); return true; };
+    open(r);
+    const away = () => this.home && !this.desk;
+    const want = () => hashOf({ selected: away() ? null : this.selected, seat: away() ? null : this.seatName, view: this.desk ? '' : this.view, tab: this.tab });
     const pop = (e: PopStateEvent) => {
       if (this.leaving) { this.leaving -= 1; history.replaceState({ depth: this.depth }, '', want()); return; }
       const to = (e.state as { depth?: number } | null)?.depth;
@@ -348,7 +396,7 @@ class App {
         const next = parseHash(location.hash);
         history.replaceState({ depth: this.depth }, '', want());
         this.tab = next.tab;
-        if (next.selected) { this.select(next.selected); this.show(next.view); } else if (!this.desk) this.goHome();
+        if (!open(next) && !this.desk) this.goHome();
         return;
       }
       this.depth = to;
