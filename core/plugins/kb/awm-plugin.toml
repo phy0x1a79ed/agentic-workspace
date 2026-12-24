@@ -126,7 +126,7 @@ tool = "search"
 verbs = ["get", "query", "sources"]
 soft = true
 
-# The seats' occupants, for `[kb] standing_reveal`.
+# The seats' occupants, for `AWM_KB_STANDING_REVEAL`.
 [[calls]]
 tool = "channel"
 verbs = ["list"]

@@ -165,7 +165,7 @@ async fn the_search_source_hides_marked_posts_outside_them() {
     }
 }
 
-/// The occupant of a seat that `[kb] standing_reveal` names reads every private journal, through
+/// The occupant of a seat that `AWM_KB_STANDING_REVEAL` names reads every private journal, through
 /// the journal and through search. A name is the session's own to choose, so it grants nothing
 /// without the seat engine's record on this node.
 #[tokio::test]

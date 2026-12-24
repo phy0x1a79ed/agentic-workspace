@@ -121,7 +121,7 @@ fn unbounded() -> JournalBound {
 }
 
 impl Journals {
-    /// The caller, unveiled when it occupies a seat that `[kb] standing_reveal` names. Its name
+    /// The caller, unveiled when it occupies a seat that `AWM_KB_STANDING_REVEAL` names. Its name
     /// only picks the seat: the seat engine's record of the occupant decides, so a session that
     /// renames itself gains nothing, and a resumed agent holds the grant once the engine records
     /// its new id.
