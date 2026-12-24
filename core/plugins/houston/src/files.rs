@@ -25,7 +25,7 @@ use crate::http::{ApiError, App};
 
 const TOOL: &str = "houston-node";
 const CALL: Duration = Duration::from_secs(30);
-const PIECE: usize = 512 * 1024;
+pub const PIECE: usize = 512 * 1024;
 const RAW_PIECE: u64 = 1 << 20;
 const UPLOAD_MAX: usize = 64 << 20;
 const PATH_MAX: usize = 4096;
@@ -65,7 +65,7 @@ fn serving(app: &App, node: &str) -> Result<(), ApiError> {
     app.fleet.serving(TOOL).iter().any(|n| n == node).then_some(()).ok_or_else(|| ApiError::new(404, "no_node", "that node has no files service"))
 }
 
-async fn ask(app: &App, node: &str, verb: &str, args: Value) -> Result<Value, ApiError> {
+pub async fn ask(app: &App, node: &str, verb: &str, args: Value) -> Result<Value, ApiError> {
     let answer = app.fleet.call(TOOL, verb, args, node, CALL).await.map_err(|e| match e {
         CallError::Unsupported => ApiError::new(404, "no_node", "that node has no files service"),
         CallError::Failed(why) => ApiError::new(502, "node", &why),
@@ -95,8 +95,13 @@ fn read_route(verb: &'static str, home: bool) -> MethodRouter<Arc<App>> {
     })
 }
 
+/// One piece of an upload, as the node takes it.
+pub fn piece_args(id: &Option<String>, dir: &str, name: &str, offset: usize, bytes: &[u8], last: bool) -> Value {
+    json!({"id": id, "dir": dir, "name": name, "offset": offset, "b64": B64.encode(bytes), "last": last})
+}
+
 /// The raster image type a file's first bytes show, which is all a page may display. Its name and its type say nothing.
-fn image_type(head: &[u8]) -> Option<&'static str> {
+pub fn image_type(head: &[u8]) -> Option<&'static str> {
     let at = |from: usize, want: &[u8]| head.get(from..from + want.len()) == Some(want);
     match () {
         _ if at(0, b"\x89PNG\r\n\x1a\n") => Some("image/png"),
@@ -186,12 +191,14 @@ async fn raw(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<S
 const SEAL: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: data:; \
 style-src 'unsafe-inline' data: blob:; img-src data: blob:; font-src data:; media-src data: blob:; worker-src blob:; \
 connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
-/// Houston's part of a sealed page: it tells the page around it which spot the person picked.
+/// Houston's part of a sealed page: it tells the page around it which spot the person picked. Houston's own page imports
+/// the first file as a module.
+const SPOTS: &str = include_str!("../pages/app/src/lib/spots.js");
 const SEALED: &str = include_str!("sealed.js");
 
 /// The head of a sealed page: Houston's script goes right after the doctype, which must stay first. An SVG becomes a page.
 fn sealed_head(bytes: Vec<u8>, svg: bool) -> Vec<u8> {
-    let script = format!("<script>{SEALED}</script>");
+    let script = format!("<script>(() => {{'use strict';\n{}{SEALED}}})();</script>", SPOTS.replace("export ", ""));
     let start = bytes.iter().position(|b| !b.is_ascii_whitespace() && ![0xef, 0xbb, 0xbf].contains(b)).unwrap_or(0);
     let starts = |at: usize, tag: &str| bytes.get(at..at + tag.len()).is_some_and(|b| b.eq_ignore_ascii_case(tag.as_bytes()));
     let past = |at: usize| bytes[at..].iter().position(|b| *b == b'>').map_or(at, |n| at + n + 1);
@@ -248,7 +255,6 @@ async fn upload(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Pat
         }
     };
     let (mut sent, mut id) = (0usize, None::<String>);
-    let args = |id: &Option<String>, offset: usize, bytes: &[u8], last: bool| json!({"id": id, "dir": dir, "name": name, "offset": offset, "b64": B64.encode(bytes), "last": last});
     let (mut stream, mut buf) = (body.into_data_stream(), Vec::<u8>::new());
     while let Some(chunk) = stream.next().await {
         buf.extend_from_slice(&chunk.map_err(|_| ApiError::new(400, "bad_body", "the upload broke off"))?);
@@ -257,11 +263,11 @@ async fn upload(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Pat
         }
         while buf.len() >= PIECE {
             let bytes: Vec<u8> = buf.drain(..PIECE).collect();
-            let got = send(args(&id, sent, &bytes, false)).await?;
+            let got = send(piece_args(&id, &dir, &name, sent, &bytes, false)).await?;
             (id, sent) = (got["id"].as_str().map(str::to_string), sent + bytes.len());
         }
     }
-    let done = send(args(&id, sent, &buf, true)).await?;
+    let done = send(piece_args(&id, &dir, &name, sent, &buf, true)).await?;
     Ok(Json(json!({"path": done["path"]})))
 }
 

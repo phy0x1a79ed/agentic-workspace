@@ -128,7 +128,7 @@
   .near .gmark { opacity: 0; }
   .gg { position: absolute; inset: 0 0 0 var(--bw); overflow-y: auto; overscroll-behavior: contain; padding: calc(var(--gt) + 10px) 12px calc(var(--gb) + 24px) 8px; display: flex; flex-wrap: wrap; gap: 14px 10px; align-content: flex-start; transition: left .25s; touch-action: pan-y; scrollbar-width: none; }
   .near .gg { padding-left: 12px; }
-  h3 { width: 100%; display: flex; align-items: center; gap: 8px; margin: 4px 0 0 !important; font-size: 16px !important; color: var(--tx) !important; }
+  h3 { width: 100%; display: flex; align-items: center; gap: 8px; margin: 4px 0 0; font-size: 16px; color: var(--tx); }
   .gz { margin-left: auto; width: 40px; height: 40px; border-radius: 50%; background: var(--s2); display: grid; place-items: center; color: var(--tx2); }
   .gz :global(svg) { width: 18px; height: 18px; }
   .gc { width: calc((100% - 20px) / 3); transition: width .25s; text-align: left; display: flex; flex-direction: column; gap: 4px; }

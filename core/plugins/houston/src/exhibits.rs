@@ -15,11 +15,11 @@ use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::files;
 use crate::fleet;
 use crate::http::{json_body, ApiError, App};
-use crate::util::{lock, now_ms, save};
+use crate::util::{kept, lock, new_id, now_ms, save};
 
-const NODE: &str = "houston-node";
 const CALL: Duration = Duration::from_secs(20);
 /// An exhibit of another project may itself be one of a third. This many steps are followed.
 const STEPS: usize = 3;
@@ -145,6 +145,14 @@ impl Tree {
         });
         found.ok_or_else(|| format!("no exhibit at {place:?}. A place is group/title, and ls with all lists every one"))
     }
+
+    /// Every exhibit that `place` names: those of a group, or one.
+    pub fn under(&self, place: &str) -> Result<Vec<&Exhibit>, String> {
+        match self.group(place.trim_end_matches('/')) {
+            Some(g) => Ok(self.of_group(&g.id).collect()),
+            None => Ok(vec![self.at(place)?]),
+        }
+    }
 }
 
 pub fn checked_title(title: &str, group: bool) -> Result<String, String> {
@@ -162,29 +170,16 @@ fn icon(name: &str) -> Result<String, String> {
     awm_icons::get(name).map(|i| i.name.to_string()).ok_or_else(|| format!("{name:?} is no Tabler icon. Find one with icons"))
 }
 
-pub fn new_id(kind: char) -> String {
-    format!("{kind}{}", hex::encode(rand::random::<[u8; 4]>()))
-}
-
-/// The position at `index` of a row whose neighbours stand at `row`. `step` is the way from one to the next.
-fn between(row: &[f64], index: usize, step: f64) -> f64 {
-    match (index.checked_sub(1).and_then(|i| row.get(i)), row.get(index)) {
-        (Some(a), Some(b)) => (a + b) / 2.0,
-        (Some(a), None) => a + step,
-        (None, Some(b)) => b - step,
-        (None, None) => now_ms() as f64,
-    }
-}
-
-/// Where among `others` something goes: beside the one at `before` or `after`.
-fn beside(others: &[&str], before: Option<&str>, after: Option<&str>) -> Result<Option<usize>, String> {
-    let at = |id: &str| others.iter().position(|o| *o == id).ok_or_else(|| "before and after name a neighbour in the same row".to_string());
-    match (before, after) {
-        (Some(_), Some(_)) => Err("before and after exclude each other".into()),
-        (Some(b), None) => at(b).map(Some),
-        (None, Some(a)) => at(a).map(|i| Some(i + 1)),
-        (None, None) => Ok(None),
-    }
+/// The position beside the one of `row` at `before` or `after`. `step` is the way from one to the next.
+fn beside(row: &[(&str, f64)], before: Option<&str>, after: Option<&str>, step: f64) -> Result<Option<f64>, String> {
+    let at = |id: &str| row.iter().position(|(o, _)| *o == id).ok_or("before and after name a neighbour in the same row");
+    let mid = |i: usize, other: Option<usize>, step: f64| other.and_then(|o| row.get(o)).map_or(row[i].1 + step, |o| (row[i].1 + o.1) / 2.0);
+    Ok(match (before, after) {
+        (Some(_), Some(_)) => return Err("before and after exclude each other".into()),
+        (Some(b), None) => { let i = at(b)?; Some(mid(i, i.checked_sub(1), -step)) }
+        (None, Some(a)) => { let i = at(a)?; Some(mid(i, Some(i + 1), step)) }
+        (None, None) => None,
+    })
 }
 
 /// What one change writes.
@@ -224,14 +219,13 @@ impl Change {
             return Err(format!("another exhibit is at {:?}", tree.place(&x)));
         }
         let was = tree.get(&x.id).map(|w| w.group.clone());
-        let row: Vec<&Exhibit> = tree.of_group(&x.group).filter(|o| o.id != x.id).collect();
-        let ids: Vec<&str> = row.iter().map(|o| o.id.as_str()).collect();
+        let row: Vec<(&str, f64)> = tree.of_group(&x.group).filter(|o| o.id != x.id).map(|o| (o.id.as_str(), o.pos)).collect();
         let place = |p: &Option<String>| p.as_deref().map(|p| tree.at(p).map(|o| o.id.clone())).transpose();
         let (before, after) = (place(&near.before)?, place(&near.after)?);
-        if let Some(index) = beside(&ids, before.as_deref(), after.as_deref())? {
-            x.pos = between(&row.iter().map(|o| o.pos).collect::<Vec<_>>(), index, -STEP);
+        if let Some(pos) = beside(&row, before.as_deref(), after.as_deref(), -STEP)? {
+            x.pos = pos;
         } else if was.as_ref() != Some(&x.group) {
-            x.pos = (now_ms() as f64).max(row.first().map_or(0.0, |o| o.pos + STEP));
+            x.pos = (now_ms() as f64).max(row.first().map_or(0.0, |o| o.1 + STEP));
         }
         self.exhibits.push(x.clone());
         Ok(x)
@@ -250,12 +244,11 @@ impl Change {
         if let Some(name) = icon_name {
             group.icon = icon(name)?;
         }
-        let row: Vec<&Group> = tree.groups.iter().filter(|g| g.id != group.id).collect();
-        let ids: Vec<&str> = row.iter().map(|g| g.id.as_str()).collect();
+        let row: Vec<(&str, f64)> = tree.groups.iter().filter(|g| g.id != group.id).map(|g| (g.id.as_str(), g.pos)).collect();
         let named = |p: &Option<String>| p.as_deref().map(|p| tree.group(p).map(|g| g.id.clone()).ok_or_else(|| format!("no group {p:?}"))).transpose();
         let (before, after) = (named(&near.before)?, named(&near.after)?);
-        if let Some(index) = beside(&ids, before.as_deref(), after.as_deref())? {
-            group.pos = between(&row.iter().map(|g| g.pos).collect::<Vec<_>>(), index, STEP);
+        if let Some(pos) = beside(&row, before.as_deref(), after.as_deref(), STEP)? {
+            group.pos = pos;
         }
         let joined: Vec<String> = tree.ids(&group.id).skip(1).map(str::to_string).collect();
         if !joined.is_empty() {
@@ -319,19 +312,18 @@ pub struct Found {
 }
 
 /// Which version of each exhibit the person last opened, by `<project>/<id>`, the pictures of the spots they commented on,
-/// and the turn that one change at a time takes.
+/// and the turns that the changes of one checkout take.
 pub struct Exhibits {
     seen_file: PathBuf,
     seen: Mutex<BTreeMap<String, i64>>,
     pub patches: PathBuf,
-    turn: tokio::sync::Mutex<()>,
+    turns: Mutex<HashMap<[String; 3], Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl Exhibits {
     pub fn open(state: &FsPath) -> Exhibits {
         let seen_file = state.join("exhibits-seen.json");
-        let seen = std::fs::read(&seen_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Exhibits { seen_file, seen: Mutex::new(seen), patches: state.join("patches"), turn: Default::default() }
+        Exhibits { seen: Mutex::new(kept(&seen_file)), seen_file, patches: state.join("patches"), turns: Default::default() }
     }
 
     fn saw(&self, project: &str, id: &str, version: i64) -> std::io::Result<()> {
@@ -357,10 +349,7 @@ pub async fn place_of(app: &App, node: &str, session: &str) -> Result<(String, S
 }
 
 pub async fn on_node(app: &App, node: &str, verb: &str, args: Value) -> Result<Value, String> {
-    app.fleet.call(NODE, verb, args, node, CALL).await.map_err(|e| format!("{node} cannot hold exhibits: {e}")).and_then(|answer| match answer["ok"] == json!(false) {
-        true => Err(answer["detail"].as_str().unwrap_or("the node refused").to_string()),
-        false => Ok(answer),
-    })
+    files::ask(app, node, verb, args).await.map_err(|e| format!("{node}: {}", e.detail()))
 }
 
 async fn read_folder(app: &App, node: &str, root: &str) -> Result<Tree, String> {
@@ -420,8 +409,8 @@ async fn paths(app: &App, held: &Held, source: &Source) -> Option<(String, Vec<S
 }
 
 /// What each source shows now. None: its file is gone, or its node does not answer.
-pub async fn locate(app: &App, held: &Held, sources: &[&Source]) -> Vec<Option<Found>> {
-    let wanted = join_all(sources.iter().map(|s| paths(app, held, s))).await;
+pub async fn locate<'a>(app: &App, held: &Held, sources: impl IntoIterator<Item = &'a Source>) -> Vec<Option<Found>> {
+    let wanted = join_all(sources.into_iter().map(|s| paths(app, held, s))).await;
     let nodes: BTreeSet<&String> = wanted.iter().flatten().map(|(node, _)| node).collect();
     let asks = nodes.into_iter().map(|node| {
         let of_node: Vec<usize> = (0..wanted.len()).filter(|i| wanted[*i].as_ref().is_some_and(|(n, _)| n == node)).collect();
@@ -451,7 +440,8 @@ fn text_of(value: &impl Serialize) -> String {
 
 /// Runs one change of a scope's exhibits: `plan` reads what there is and says what to write. The open pages hear of it.
 pub async fn change<T>(app: &App, node: &str, project: &str, scope: &str, plan: impl FnOnce(&Held) -> Result<(Change, T), String>) -> Result<T, String> {
-    let _turn = app.exhibits.turn.lock().await;
+    let turn = lock(&app.exhibits.turns).entry([node, project, scope].map(str::to_string)).or_default().clone();
+    let _turn = turn.lock().await;
     let held = open(app, node, project, Some(scope)).await?;
     let root = held.own_root().ok_or("this scope has no checkout on its machine")?;
     let (change, out) = plan(&held)?;
@@ -483,12 +473,12 @@ type Reply = Result<Json<Value>, ApiError>;
 async fn gallery(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)): Path<(String, String)>) -> Reply {
     app.reader(&headers)?;
     let target = app.target(&node, &id)?;
-    let Ok((project, scope)) = place_of(&app, &target.node, &target.id).await else {
+    let Some((project, scope)) = app.sessions.get(&target.node, &target.id).and_then(|s| s.project.zip(s.scope)) else {
         return Ok(Json(json!({"project": null, "scope": null, "groups": [], "exhibits": []})));
     };
     let held = open(&app, &target.node, &project, Some(&scope)).await.map_err(|e| ApiError::new(502, "node", &e))?;
     let shown: Vec<&Exhibit> = held.tree.exhibits.iter().filter(|x| held.shows(x)).collect();
-    let found = locate(&app, &held, &shown.iter().map(|x| &x.source).collect::<Vec<_>>()).await;
+    let found = locate(&app, &held, shown.iter().map(|x| &x.source)).await;
     let groups = held.tree.groups.iter().filter(|g| shown.iter().any(|x| x.group == g.id));
     let groups: Vec<Value> = groups.map(|g| json!({"id": g.id, "title": g.title, "icon": awm_icons::get(&g.icon).map(|i| i.drawing)})).collect();
     let exhibits: Vec<Value> = shown.iter().zip(&found).map(|(x, f)| row(&app, &held, x, f.as_ref())).collect();
@@ -506,7 +496,7 @@ async fn one(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id, xi
         Some(x) => (held, x),
         None => anywhere(&app, &target.node, &project, |t| t.at(&xid).ok().cloned()).await.ok_or_else(gone)?,
     };
-    let found = locate(&app, &held, &[&x.source]).await.remove(0);
+    let found = locate(&app, &held, [&x.source]).await.remove(0);
     Ok(Json(row(&app, &held, &x, found.as_ref())))
 }
 

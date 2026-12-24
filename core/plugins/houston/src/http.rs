@@ -91,6 +91,10 @@ impl ApiError {
         ApiError { status, body: json!({"error": code, "detail": detail}) }
     }
 
+    pub fn detail(&self) -> String {
+        self.body["detail"].as_str().unwrap_or("refused").into()
+    }
+
     pub fn with(mut self, key: &str, value: Value) -> ApiError {
         self.body[key] = value;
         self

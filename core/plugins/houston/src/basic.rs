@@ -41,7 +41,7 @@ fn options(args: &Value) -> Result<Option<Vec<String>>, Value> {
     }
 }
 
-pub fn absolute(path: &str) -> Result<(), Value> {
+fn absolute(path: &str) -> Result<(), Value> {
     (path.starts_with('/') && !path.contains('\0')).then_some(()).ok_or_else(|| refusal("path is absolute"))
 }
 

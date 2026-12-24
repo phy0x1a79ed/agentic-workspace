@@ -20,6 +20,7 @@ export function splitSpot(text: string): { title: string; exhibit?: string; quot
   return m && { title: m[1] ?? m[3], exhibit: m[2], quote: m[4] ?? '', text: m[5] };
 }
 
-export const isPage = (path: string): boolean => /\.(html?|svg)$/i.test(path);
-export const isMarkdown = (path: string): boolean => /\.(md|markdown)$/i.test(path);
-export const isPicture = (path: string): boolean => /\.(png|jpe?g|gif|webp|avif)$/i.test(path);
+/** How a file shows. */
+export const kindOf = (path: string): 'picture' | 'page' | 'markdown' | 'text' =>
+  /\.(png|jpe?g|gif|webp|avif)$/i.test(path) ? 'picture' : /\.(html?|svg)$/i.test(path) ? 'page' : /\.(md|markdown)$/i.test(path) ? 'markdown' : 'text';
+export const isPicture = (path: string): boolean => kindOf(path) === 'picture';

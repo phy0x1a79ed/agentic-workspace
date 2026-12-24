@@ -20,8 +20,17 @@ pub fn forget(c: &Connection, project: &str, scope: &str) -> Result<(), Fail> {
     Ok(())
 }
 
+fn exposed(c: &Connection, project: &str, scope: &str) -> Result<Vec<String>, Fail> {
+    let mut stmt = c.prepare("SELECT exhibit FROM exhibit_mask WHERE project=? AND scope=? ORDER BY exhibit")?;
+    let rows = stmt.query_map([project, scope], |r| r.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 impl App {
     fn mask(&self, project: &str, scope: &str, expose: &[String], hide: &[String]) -> Result<Vec<String>, Fail> {
+        if expose.is_empty() && hide.is_empty() {
+            return self.read(|c| exposed(c, project, scope));
+        }
         self.write(|c| {
             for id in expose {
                 c.execute("INSERT OR IGNORE INTO exhibit_mask (project, scope, exhibit, added_at) VALUES (?, ?, ?, ?)", params![project, scope, id, crate::db::now_ms()])?;
@@ -29,9 +38,7 @@ impl App {
             for id in hide {
                 c.execute("DELETE FROM exhibit_mask WHERE project=? AND scope=? AND exhibit=?", [project, scope, id])?;
             }
-            let mut stmt = c.prepare("SELECT exhibit FROM exhibit_mask WHERE project=? AND scope=? ORDER BY exhibit")?;
-            let rows = stmt.query_map([project, scope], |r| r.get(0))?;
-            Ok(rows.collect::<Result<_, _>>()?)
+            exposed(c, project, scope)
         })
     }
 }
@@ -57,7 +64,7 @@ impl Op {
 
     pub fn exhibits(&self, project: &str, scope: Option<&str>, expose: &[String], hide: &[String], sight: &Sight) -> Result<Value, Fail> {
         validate_project(project)?;
-        if sight.reach().hides(project, scope) || !self.known_projects()?.contains(project) {
+        if sight.reach().hides(project, scope) || !self.paths.projects.bare(project).is_dir() {
             return Err(Fail::not_found(format!("Project '{project}' not found")));
         }
         let mut roots = self.checkouts(project)?;

@@ -120,7 +120,7 @@ impl Guard {
         if self.secret(path) {
             return Err(Fail::new("denied", "that holds sign-ins or keys"));
         }
-        if remote && (self.hidden)(&path.to_string_lossy()) {
+        if remote && self.private(path) {
             return Err(Fail::new("not_found", "no such path"));
         }
         Ok(())
@@ -140,7 +140,7 @@ impl Guard {
 
     /// Whether a listing shows `path` to this caller.
     pub fn shows(&self, path: &Path, remote: bool) -> bool {
-        !remote || !(self.hidden)(&path.to_string_lossy())
+        !remote || !self.private(path)
     }
 }
 

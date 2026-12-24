@@ -45,7 +45,7 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 .q{display:flex;gap:10px;width:100%;min-height:40px;padding:8px 0;text-align:left}
 .q svg{flex:none;width:18px;height:18px;margin-top:3px;color:#9cc2ff}.q.done svg{color:var(--tx3)}
 .q span{min-width:0}.q.done span{color:var(--tx2)}.q b{display:block;font-weight:400;color:var(--tx)}
-.ev,.ex{border-radius:14px}
+.ex{border-radius:14px}
 
 /* message box */
 #foot{flex:none;background:var(--s2);padding:4px 8px calc(20px + env(safe-area-inset-bottom,0px))}
@@ -109,7 +109,7 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 .fly{position:absolute;z-index:6;transform-origin:0 0}
 .note{color:var(--tx2);font-size:14px;margin:8px 0 0}
 .ev{padding:10px 0 14px}
-.ev small,.ex small{color:var(--tx3);font-size:13px}
+.ex small{color:var(--tx3);font-size:13px}
 .ev b{display:block;font-weight:600;margin:1px 0 10px}
 .opts{display:grid;gap:8px}
 .opts button{background:var(--s3);border-radius:14px;min-height:46px;padding:8px 16px;text-align:left}
@@ -292,7 +292,7 @@ input::-webkit-search-cancel-button{display:none}
 
 /* Status, Exhibits and what slides over them */
 .gap{padding-top:12px}button.ln b{font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}button.ln span{white-space:nowrap}button.ln.dim{color:var(--tx3);font-size:14px}
-.ev .tt{display:block;width:100%;text-align:left;font-weight:600;margin:1px 0 10px}.opts+.own,.own+.opts,.opts+.opts{margin-top:8px}
+.opts+.own,.own+.opts,.opts+.opts{margin-top:8px}
 .own{display:flex;align-items:flex-end;gap:8px;background:var(--s3);border-radius:14px;padding:0 6px 0 16px}.own textarea{flex:1;field-sizing:content;min-height:46px;max-height:200px;padding:11px 0}.own button{min-height:36px;margin-bottom:5px;border-radius:12px;padding:0 14px}button.go:not(.ft *){background:var(--ac)!important;color:#fff}.opts button.go{text-align:center}button:disabled{opacity:.5;cursor:default}#send:disabled{opacity:1}
 .quiet{color:var(--tx2);font-size:14px;min-height:44px}
 .cutl{overflow:hidden;text-overflow:ellipsis;direction:rtl;text-align:left}

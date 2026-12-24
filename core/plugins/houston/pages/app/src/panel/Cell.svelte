@@ -5,7 +5,7 @@
 
 <script lang="ts">
   import { app } from '../lib/state.svelte';
-  import { isMarkdown, isPage, isPicture } from '../lib/attached';
+  import { kindOf } from '../lib/attached';
   import type { Exhibit } from '../lib/types';
   import Markdown from '../chat/Markdown.svelte';
   import Icon from '../ui/Icon.svelte';
@@ -19,7 +19,8 @@
   let failed = $state('');
   const path = $derived(x.path ?? '');
   const key = $derived(`${x.node}:${path}@${x.version}`);
-  const isText = $derived(!!path && !isPicture(path) && !isPage(path) && (x.size ?? 0) <= TEXT_MAX);
+  const kind = $derived(path ? kindOf(path) : 'gone');
+  const isText = $derived((kind === 'text' || kind === 'markdown') && (x.size ?? 0) <= TEXT_MAX);
 
   function watch(el: HTMLElement) {
     const seen = new IntersectionObserver(([e]) => { near = e.isIntersecting; }, { rootMargin: '200px' });
@@ -35,13 +36,13 @@
 </script>
 
 <span class="cell" use:watch bind:clientWidth={wide} style:--k={wide / WIDTH}>
-  {#if path && isPicture(path) && failed !== key}
+  {#if kind === 'picture' && failed !== key}
     <img src={app.api.rawUrl(x.node!, path, false, x.version)} alt="" loading="lazy" onerror={() => (failed = key)} />
-  {:else if path && isPage(path)}
+  {:else if kind === 'page'}
     {#if near}<iframe src={app.api.sealedUrl(x.node!, path, x.version)} title="" sandbox="allow-scripts" tabindex="-1" inert></iframe>{/if}
   {:else if text && isText && failed !== key}
-    <span class="top" inert>{#if isMarkdown(path)}<Markdown {text} />{:else}<pre>{text}</pre>{/if}</span>
-  {:else}<Icon name={path && isPicture(path) ? 'image' : 'file'} />{/if}
+    <span class="top" inert>{#if kind === 'markdown'}<Markdown {text} />{:else}<pre>{text}</pre>{/if}</span>
+  {:else}<Icon name={kind === 'picture' ? 'image' : 'file'} />{/if}
   {#if x.fresh}<i class="dot" aria-label="New"></i>{/if}
 </span>
 

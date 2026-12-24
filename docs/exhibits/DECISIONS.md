@@ -28,7 +28,9 @@ The layout question (one document or objects on a canvas) moves to the **layout*
 
 **Design.** A tap captures the exhibit and the spot: in text, the sentence with a little before and after; in a figure, the mark and its data row; in HTML, the element and its text. The comment posts to the chat as a quote with a link back to the spot, and the agent gets the same spot as data. For a visual exhibit the agent can also ask for an image of the area around the spot.
 
-**Landed.** Design only.
+On an HTML page a tap must still work the page, so a button in the header switches commenting on. A comment made while a plan waits is held until the plan has its answer, because a message would reject the plan.
+
+**Landed.** `core/plugins/houston/src/comments.rs`, `src/sealed.js` and `pages/app/src/lib/spots.js`. `docs/harness-chat/API.md` § Comments has the form.
 
 ## gallery — 2026-12-24
 
@@ -45,9 +47,7 @@ The layout question (one document or objects on a canvas) moves to the **layout*
 - Each group has an icon and a name, both chosen by the agent. The icons are Tabler's (**first-version**).
 - The circular tree becomes an exhibit of its own, later (**tree-exhibit**).
 
-This changes the virtual exhibit tree under **present**: a project's exhibits are groups of ordered items, not a tree of any depth.
-
-**Landed.** Design only. Mock: the Exhibits card of the Pull-down row in https://claude.ai/artifact/NeHAfwzAVUzaByfCXRpGEp, version 1798099096-c939.
+**Landed.** `core/plugins/houston/pages/app/src/panel/Exhibits.svelte` and `Cell.svelte`. Mock: the Exhibits card of the Pull-down row in https://claude.ai/artifact/NeHAfwzAVUzaByfCXRpGEp, version 1798099096-c939.
 
 ## first-version, 2026-12-24
 
@@ -62,8 +62,35 @@ This changes the virtual exhibit tree under **present**: a project's exhibits ar
 - The first group, Questions and approvals, holds only the open session's own. It is the one group that differs between sessions of a scope.
 - A new item goes to the top of its group unless the agent gives a position. An updated item keeps its place and carries a dot until Tony opens it.
 - Tony cannot rearrange or hide items. The agent keeps the order.
-- Cells show real previews: the image, the top of a document, a snapshot of an HTML page.
+- Cells show real previews: the image, the top of a document, and the HTML page itself, live and in small.
 - An exhibit from another scope follows the live file. When that scope merges or goes, the exhibit follows the merged copy.
 - One build covers all of it: gallery, agent tool, full screen, comments on text, images, figure marks and HTML elements, exhibit links in questions and approvals, exhibits from other projects, and the wide desktop layout. A rough first pass is fine.
 
-**Landed.** Design only. Next is the build plan.
+**Landed.** All of it, in one build on 2026-12-24. The parts are named under **present**.
+
+## present, 2026-12-24
+
+**Question.** How does an agent show things beyond the chat, and who owns them?
+
+**Tony's words.** “the tree should be a project level data structure. And scopes kind of just mask that.” “within a project, you can't add the same thing twice. You can only move it … a scope within a project is really like a version of the project.” “nothing gets through the mask until the agent explicitly exposes something”, and “the mask should be discarded when the scope is merged in.” On links everywhere: “a pretty encompassing change with unknown edge cases.”
+
+**Design.**
+
+- An exhibit is a link to a live file. A move or a removal never touches the file.
+- A project's exhibits are groups of ordered items (**gallery**), kept as tracked files in its repo. A scope's branch holds its version, and a merge carries it. The agent commits the files, so awm never disturbs a commit in progress.
+- Each scope has a mask that starts blank, kept in awm's scope record. It ends when the scope completes or is deleted. A scope that merges and carries on keeps it.
+- An exhibit of another project is a `project:group/title` reference.
+- A link `[text](x:group/title)` works in questions and reports, and in what an agent writes in the chat. Houston stores the hidden id for questions and reports, so a rename does not break them.
+- A file that an agent only mentions in the chat opens from the chat, and is no exhibit.
+
+**Landed.** The tool `exhibits` in `core/plugins/houston/src/exhibits_tool.rs`, the files through `core/plugins/houston-node/src/exhibits.rs`, the mask in `core/plugins/scopes/src/exhibits.rs`, and the icons in `core/crates/awm-icons` with their search in `core/plugins/kb/src/icons.rs`. `docs/harness-chat/API.md` § Exhibits has the interfaces.
+
+## desk-layout, 2026-12-24
+
+**Question.** How does an exhibit show on a wide screen?
+
+**Tony's words.** The chat is a side column “like Twitch chat”.
+
+**Design.** An open exhibit, plan, report or review takes the middle, and the chat moves to the right column. A round button at the bottom right opens the message box over the page. Closing it gives the three columns back. Questions, approvals and background work stay in the right column.
+
+**Landed.** `core/plugins/houston/pages/app/src/App.svelte` and the end of `app.css`.

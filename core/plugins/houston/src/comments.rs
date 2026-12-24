@@ -14,15 +14,15 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::files::image_type;
 use crate::http::{deliver, json_body, ApiError, App};
 use crate::notes::{self, Note};
-use crate::util::{cut, lock, safe, save};
+use crate::util::{cut, kept, lock, new_id, safe, save};
 
 const BODY_MAX: usize = 8 << 20;
 const QUOTE_MAX: usize = 300;
 const SPOT_MAX: usize = 16 * 1024;
 const PATCHES_MAX: usize = 300;
-const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 /// A comment that waits. A message would end a plan that waits for its answer, so it goes when the plan has one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -35,13 +35,18 @@ struct Waiting {
 pub struct Comments {
     file: PathBuf,
     waiting: Mutex<Vec<Waiting>>,
+    /// Held while they go out, so that none goes twice.
+    sending: tokio::sync::Mutex<()>,
 }
 
 impl Comments {
     pub fn open(state: &FsPath) -> Comments {
         let file = state.join("comments-waiting.json");
-        let waiting = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Comments { file, waiting: Mutex::new(waiting) }
+        Comments { waiting: Mutex::new(kept(&file)), file, sending: Default::default() }
+    }
+
+    pub fn any(&self) -> bool {
+        !lock(&self.waiting).is_empty()
     }
 
     fn change(&self, change: impl FnOnce(&mut Vec<Waiting>)) -> std::io::Result<()> {
@@ -53,6 +58,7 @@ impl Comments {
 
 /// Send the comments whose session has no plan that waits any more.
 pub async fn release(app: &App) {
+    let Ok(_sending) = app.comments.sending.try_lock() else { return };
     let held = lock(&app.comments.waiting).clone();
     for c in held {
         if app.events.plan_waits(&c.node, &c.session) {
@@ -92,14 +98,14 @@ fn plain(text: &str) -> String {
 }
 
 fn keep_picture(dir: &FsPath, png: &str) -> Result<String, ApiError> {
-    let bytes = B64.decode(png).ok().filter(|b| b.starts_with(PNG)).ok_or_else(|| ApiError::new(400, "bad_picture", "the picture is not a PNG"))?;
-    let id = format!("p{}", hex::encode(rand::random::<[u8; 6]>()));
-    let kept = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(dir.join(format!("{id}.png")), bytes)).and_then(|()| {
+    let bytes = B64.decode(png).ok().filter(|b| image_type(b) == Some("image/png")).ok_or_else(|| ApiError::new(400, "bad_picture", "the picture is not a PNG"))?;
+    let id = new_id('p');
+    let done = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(dir.join(format!("{id}.png")), bytes)).and_then(|()| {
         let mut all: Vec<_> = std::fs::read_dir(dir)?.flatten().filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
         all.sort();
         all.iter().rev().skip(PATCHES_MAX).try_for_each(|(_, old)| std::fs::remove_file(old))
     });
-    kept.map(|()| id).map_err(|_| ApiError::new(500, "store", "Houston could not keep the picture"))
+    done.map(|()| id).map_err(|_| ApiError::new(500, "store", "Houston could not keep the picture"))
 }
 
 async fn comment(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)): Path<(String, String)>, body: Bytes) -> Result<Json<Value>, ApiError> {
@@ -135,6 +141,7 @@ mod tests {
     use super::*;
     use crate::http::tests::{ask, json_headers, site, HOST};
 
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
     const CC: &str = "cc0a3b7e7bd495448ea3bea297269e91a8";
 
     #[tokio::test]

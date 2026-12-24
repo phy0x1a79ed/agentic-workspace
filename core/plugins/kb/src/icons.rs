@@ -31,7 +31,7 @@ impl Icons {
     pub fn load(&self) -> anyhow::Result<()> {
         let model = self.model.as_ref().context("no model")?;
         let id = format!("{}\0{}", model.name(), awm_icons::DATA);
-        let file = self.dir.join(format!("icons-{:016x}.f32", fnv(id.as_bytes())));
+        let file = self.dir.join(format!("icons-{}.f32", awm_embed::chunk::text_hash(&id)));
         let len = awm_icons::all().len() * model.dim();
         let kept = std::fs::read(&file).ok().and_then(|b| awm_embed::embed::from_blob(&b)).filter(|v| v.len() == len);
         let vectors = match kept {
@@ -69,10 +69,6 @@ impl Icons {
         found.sort_by(|a, b| b.0.total_cmp(&a.0));
         Ok(json!(found.iter().take(limit).map(|(_, i)| json!({"name": i.name, "category": i.category})).collect::<Vec<_>>()))
     }
-}
-
-fn fnv(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
 }
 
 pub fn register(svc: Service, icons: Arc<Icons>) -> Service {

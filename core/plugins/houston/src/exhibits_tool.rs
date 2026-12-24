@@ -5,22 +5,22 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use awm_plugin_sdk::{Call, Service, VerbError};
-use base64::engine::general_purpose::STANDARD as B64;
-use base64::Engine;
-use futures_util::future::join_all;
+use futures_util::{stream, StreamExt};
 use serde_json::{json, Value};
 
-use crate::basic::{absolute, caller, p, refusal, text};
-use crate::exhibits::{self, anywhere, change, checked_title, locate, new_id, on_node, open, place_of, Beside, Change, Exhibit, Held, Source};
+use crate::basic::{caller, p, refusal, text};
+use crate::exhibits::{self, anywhere, change, checked_title, locate, on_node, open, place_of, Beside, Change, Exhibit, Held, Source};
+use crate::files::{piece_args, PIECE};
 use crate::fleet;
 use crate::http::App;
-use crate::util::{cut, now_ms, safe};
+use crate::util::{self, cut, new_id, now_ms, safe};
 
 const TOOL: &str = "exhibits";
 const TIMEOUT: Duration = Duration::from_secs(90);
 const LINES_MAX: usize = 100;
 const LINE_MAX: usize = 240;
-const PIECE: usize = 512 * 1024;
+/// Texts read from the nodes at once.
+const AT_ONCE: usize = 8;
 /// Where a patch goes on the agent's node.
 const PATCHES: &str = "~/.cache/houston/patches";
 
@@ -29,6 +29,16 @@ struct Who {
     node: String,
     project: String,
     scope: String,
+}
+
+impl Who {
+    async fn open(&self, app: &App) -> Result<Held, String> {
+        open(app, &self.node, &self.project, Some(&self.scope)).await
+    }
+
+    async fn change<T>(&self, app: &App, plan: impl FnOnce(&Held) -> Result<(Change, T), String>) -> Result<T, String> {
+        change(app, &self.node, &self.project, &self.scope, plan).await
+    }
 }
 
 type Answer = Result<Value, String>;
@@ -54,9 +64,8 @@ fn split(place: &str) -> (&str, Option<&str>) {
 /// Where the content is: a file of this node, or `project:group/title`.
 async fn source_of(app: &App, who: &Who, held: &Held, path: &str) -> Result<Source, String> {
     if path.starts_with('/') {
-        absolute(path).map_err(|e| e["error"].as_str().unwrap_or_default().to_string())?;
         let given = Source::Node { node: who.node.clone(), path: path.into() };
-        let found = locate(app, held, &[&given]).await.remove(0).ok_or_else(|| format!("no file at {path} on {}", who.node))?;
+        let found = locate(app, held, [&given]).await.remove(0).ok_or_else(|| format!("no file at {path} on {}", who.node))?;
         let source = held.scoped(path).or_else(|| held.scoped(&found.path)).unwrap_or(given);
         if found.private && !held.private {
             return Err("that file is private, and this project's exhibits are not".into());
@@ -73,10 +82,10 @@ async fn source_of(app: &App, who: &Who, held: &Held, path: &str) -> Result<Sour
 
 async fn present(app: &App, who: &Who, args: &Value) -> Answer {
     let path = need(args, "path")?;
-    let held = open(app, &who.node, &who.project, Some(&who.scope)).await?;
+    let held = who.open(app).await?;
     let source = source_of(app, who, &held, &path).await?;
     let (title, group, icon, near) = (text(args, "title"), text(args, "group"), text(args, "icon"), near(args));
-    change(app, &who.node, &who.project, &who.scope, move |held| {
+    who.change(app, move |held| {
         let mut change = Change::default();
         let was = held.tree.exhibits.iter().find(|x| x.source == source);
         let title = match (&title, was) {
@@ -84,16 +93,12 @@ async fn present(app: &App, who: &Who, args: &Value) -> Answer {
             (None, Some(w)) => w.title.clone(),
             (None, None) => return Err("a new exhibit needs a title".into()),
         };
-        let group = match (&group, was) {
-            (Some(g), _) => change.group(&held.tree, g, icon.as_deref())?.id,
-            (None, Some(w)) => w.group.clone(),
-            (None, None) => return Err("a new exhibit needs a group".into()),
-        };
-        let x = Exhibit { id: was.map_or_else(|| new_id('x'), |w| w.id.clone()), title, group, pos: was.map_or(0.0, |w| w.pos), at: now_ms(), source };
+        let wanted = group.as_deref().or(was.map(|w| w.group.as_str())).ok_or("a new exhibit needs a group")?;
+        let group = change.group(&held.tree, wanted, icon.as_deref())?;
+        let x = Exhibit { id: was.map_or_else(|| new_id('x'), |w| w.id.clone()), title, group: group.id, pos: was.map_or(0.0, |w| w.pos), at: now_ms(), source };
         let x = change.arrange(&held.tree, x, &near)?;
         change.expose.push(x.id.clone());
-        let title = change.groups.iter().chain(&held.tree.groups).find(|g| g.id == x.group).map(|g| g.title.clone()).unwrap_or_default();
-        Ok((change, json!({"ok": true, "id": x.id, "place": format!("{title}/{}", x.title), "new": was.is_none()})))
+        Ok((change, json!({"ok": true, "id": x.id, "place": format!("{}/{}", group.title, x.title), "new": was.is_none()})))
     })
     .await
 }
@@ -106,15 +111,19 @@ fn path_of(source: &Source) -> String {
     }
 }
 
-/// The exhibits of the scope, or all of the project's, that `want` keeps.
-async fn listed(app: &App, who: &Who, args: &Value, want: impl Fn(&Held, &Exhibit) -> bool) -> Result<(Held, Vec<Exhibit>), String> {
-    let held = open(app, &who.node, &who.project, Some(&who.scope)).await?;
-    let found = held.tree.exhibits.iter().filter(|x| (all(args) || held.shows(x)) && want(&held, x)).cloned().collect();
+/// The exhibits of the scope, or all of the project's, under `place` and that `want` keeps.
+async fn listed(app: &App, who: &Who, args: &Value, place: Option<String>, want: impl Fn(&Held, &Exhibit) -> bool) -> Result<(Held, Vec<Exhibit>), String> {
+    let held = who.open(app).await?;
+    let under = match &place {
+        Some(place) => held.tree.under(place)?,
+        None => held.tree.exhibits.iter().collect(),
+    };
+    let found = under.into_iter().filter(|x| (all(args) || held.shows(x)) && want(&held, x)).cloned().collect();
     Ok((held, found))
 }
 
 async fn rows(app: &App, held: &Held, found: &[Exhibit]) -> Vec<Value> {
-    let files = locate(app, held, &found.iter().map(|x| &x.source).collect::<Vec<_>>()).await;
+    let files = locate(app, held, found.iter().map(|x| &x.source)).await;
     let row = |(x, f): (&Exhibit, Option<exhibits::Found>)| {
         let mut row = json!({"place": held.tree.place(x), "id": x.id, "source": path_of(&x.source), "exposed": held.shows(x)});
         match f {
@@ -127,8 +136,7 @@ async fn rows(app: &App, held: &Held, found: &[Exhibit]) -> Vec<Value> {
 }
 
 async fn ls(app: &App, who: &Who, args: &Value) -> Answer {
-    let only = text(args, "group");
-    let (held, found) = listed(app, who, args, |held, x| only.as_deref().is_none_or(|g| held.tree.group(g).is_some_and(|g| g.id == x.group))).await?;
+    let (held, found) = listed(app, who, args, text(args, "group"), |_, _| true).await?;
     let groups: Vec<Value> = held.tree.groups.iter().map(|g| json!({"group": g.title, "icon": g.icon, "exhibits": held.tree.of_group(&g.id).count()})).collect();
     let hidden = held.tree.exhibits.iter().filter(|x| !held.shows(x)).count();
     Ok(json!({"ok": true, "groups": groups, "exhibits": rows(app, &held, &found).await, "not_exposed": hidden}))
@@ -136,7 +144,7 @@ async fn ls(app: &App, who: &Who, args: &Value) -> Answer {
 
 async fn find(app: &App, who: &Who, args: &Value) -> Answer {
     let words: Vec<String> = need(args, "query")?.to_lowercase().split_whitespace().map(str::to_string).collect();
-    let (held, found) = listed(app, who, args, |held, x| {
+    let (held, found) = listed(app, who, args, None, |held, x| {
         let line = format!("{} {}", held.tree.place(x), path_of(&x.source)).to_lowercase();
         words.iter().all(|w| line.contains(w))
     })
@@ -146,14 +154,14 @@ async fn find(app: &App, who: &Who, args: &Value) -> Answer {
 
 async fn grep(app: &App, who: &Who, args: &Value) -> Answer {
     let pattern = regex::RegexBuilder::new(&need(args, "pattern")?).case_insensitive(args["ignore_case"] == json!(true)).size_limit(1 << 20).build().map_err(|e| e.to_string())?;
-    let only = text(args, "place");
-    let (held, found) = listed(app, who, args, |held, x| only.as_deref().is_none_or(|p| held.tree.at(p).is_ok_and(|o| o.id == x.id) || held.tree.group(p.trim_end_matches('/')).is_some_and(|g| g.id == x.group))).await?;
-    let files = locate(app, &held, &found.iter().map(|x| &x.source).collect::<Vec<_>>()).await;
+    let (held, found) = listed(app, who, args, text(args, "place"), |_, _| true).await?;
+    let files = locate(app, &held, found.iter().map(|x| &x.source)).await;
     let read = |f: Option<exhibits::Found>| async move {
         let f = f?;
         on_node(app, &f.node, "text", json!({"path": f.path})).await.ok()?["text"].as_str().map(str::to_string)
     };
-    let texts = join_all(files.into_iter().map(read)).await;
+    let reads: Vec<_> = files.into_iter().map(read).collect();
+    let texts: Vec<Option<String>> = stream::iter(reads).buffered(AT_ONCE).collect().await;
     let mut lines = vec![];
     for (x, body) in found.iter().zip(&texts) {
         for (n, line) in body.iter().flat_map(|b| b.lines()).enumerate().filter(|(_, l)| pattern.is_match(l)) {
@@ -167,7 +175,7 @@ async fn grep(app: &App, who: &Who, args: &Value) -> Answer {
 
 async fn mv(app: &App, who: &Who, args: &Value) -> Answer {
     let (place, to, icon, near) = (need(args, "place")?, text(args, "to"), text(args, "icon"), near(args));
-    change(app, &who.node, &who.project, &who.scope, move |held| {
+    who.change(app, move |held| {
         let mut change = Change::default();
         let mut x = held.tree.at(&place)?.clone();
         if let Some(to) = to.as_deref().filter(|t| !t.trim().is_empty()) {
@@ -183,7 +191,7 @@ async fn mv(app: &App, who: &Who, args: &Value) -> Answer {
 
 async fn rm(app: &App, who: &Who, args: &Value) -> Answer {
     let place = need(args, "place")?;
-    change(app, &who.node, &who.project, &who.scope, move |held| {
+    who.change(app, move |held| {
         let empty = held.tree.group(place.trim_end_matches('/')).filter(|g| held.tree.of_group(&g.id).next().is_none());
         let id = match empty {
             Some(g) => &g.id,
@@ -198,11 +206,8 @@ async fn rm(app: &App, who: &Who, args: &Value) -> Answer {
 
 async fn mask(app: &App, who: &Who, args: &Value, show: bool) -> Answer {
     let place = need(args, "place")?;
-    change(app, &who.node, &who.project, &who.scope, move |held| {
-        let chosen: Vec<&Exhibit> = match held.tree.group(place.trim_end_matches('/')) {
-            Some(g) => held.tree.of_group(&g.id).collect(),
-            None => vec![held.tree.at(&place)?],
-        };
+    who.change(app, move |held| {
+        let chosen = held.tree.under(&place)?;
         let places: Vec<String> = chosen.iter().map(|x| held.tree.place(x)).collect();
         let ids = chosen.iter().flat_map(|x| held.tree.ids(&x.id)).map(str::to_string).collect();
         let change = if show { Change { expose: ids, ..Change::default() } } else { Change { hide: ids, ..Change::default() } };
@@ -213,7 +218,7 @@ async fn mask(app: &App, who: &Who, args: &Value, show: bool) -> Answer {
 
 async fn group(app: &App, who: &Who, args: &Value) -> Answer {
     let (name, title, icon, near) = (need(args, "group")?, text(args, "title"), text(args, "icon"), near(args));
-    change(app, &who.node, &who.project, &who.scope, move |held| {
+    who.change(app, move |held| {
         let mut change = Change::default();
         let g = change.regroup(&held.tree, &name, title.as_deref(), icon.as_deref(), &near)?;
         Ok((change, json!({"ok": true, "group": g.title, "icon": g.icon})))
@@ -237,7 +242,7 @@ async fn patch(app: &App, who: &Who, args: &Value) -> Answer {
     let (mut upload, mut at) = (None::<String>, 0);
     loop {
         let end = (at + PIECE).min(bytes.len());
-        let args = json!({"id": upload, "dir": PATCHES, "name": format!("{id}.png"), "offset": at, "b64": B64.encode(&bytes[at..end]), "last": end == bytes.len()});
+        let args = piece_args(&upload, PATCHES, &format!("{id}.png"), at, &bytes[at..end], end == bytes.len());
         let got = on_node(app, &who.node, "upload", args).await?;
         if let Some(path) = got["path"].as_str() {
             return Ok(json!({"ok": true, "path": path}));
@@ -247,7 +252,7 @@ async fn patch(app: &App, who: &Who, args: &Value) -> Answer {
 }
 
 async fn run(verb: &'static str, app: Arc<App>, call: Call) -> Answer {
-    let (node, session, _) = caller(&call).map_err(|e| e["error"].as_str().unwrap_or_default().to_string())?;
+    let (node, session, _) = caller(&call).map_err(|e| util::refusal(&e, "refused"))?;
     if !call.trusted() {
         return Err("only a trusted session arranges exhibits".into());
     }

@@ -167,7 +167,7 @@ class App {
         if (this.seatsDue()) void this.loadSeats();
       }
       else if (p.t === 'events') this.takeOpen(p.open);
-      else if (p.t === 'exhibits') { if (this.gallery?.project === p.project || this.subs.some((s) => s.kind === 'exhibit')) this.exhibitsChanged(); }
+      else if (p.t === 'exhibits') { if (this.gallery?.project === p.project || this.subs.some((s) => s.kind === 'exhibit')) void this.exhibitsChanged(); }
       else if (p.t === 'conv' && p.node === this.selected?.node && p.id === this.selected.id) this.workSoon();
     });
     this.api.startLive();
@@ -263,7 +263,7 @@ class App {
   private workSoon(): void {
     clearTimeout(this.workTimer);
     if (!this.desk && !this.view && !this.subs.length) return;
-    this.workTimer = setTimeout(() => { void this.loadWork(); this.exhibitsChanged(); }, WORK_AFTER_MS);
+    this.workTimer = setTimeout(() => { void this.loadWork(); void this.exhibitsChanged(); }, WORK_AFTER_MS);
   }
 
   async loadWork(): Promise<void> {
@@ -281,9 +281,11 @@ class App {
   private browsing = () => (this.desk ? this.view || this.last : this.view) === 'exhibits';
 
   /** A file changes without a word to Houston, so the exhibits on the screen are read again when the session does something. */
-  private exhibitsChanged(): void {
-    if (this.browsing()) void this.loadGallery();
-    const open = this.subs.flatMap((s) => (s.kind === 'exhibit' ? [s.ref] : []));
+  private async exhibitsChanged(): Promise<void> {
+    if (this.browsing()) await this.loadGallery();
+    // What the gallery just read needs no read of its own.
+    const read = (ref: string) => this.browsing() && !!this.gallery?.exhibits.some((x) => x.id === ref);
+    const open = this.subs.flatMap((s) => (s.kind === 'exhibit' && !read(s.ref) ? [s.ref] : []));
     this.linked = Object.fromEntries(Object.entries(this.linked).filter(([ref]) => open.includes(ref)));
     for (const ref of open) void this.readExhibit(ref);
   }

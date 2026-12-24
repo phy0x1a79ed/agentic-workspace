@@ -2,9 +2,9 @@
   import { tick } from 'svelte';
   import { ApiError, problem } from '../lib/api';
   import { app } from '../lib/state.svelte';
-  import { isMarkdown, isPage, isPicture } from '../lib/attached';
+  import { kindOf } from '../lib/attached';
   import { basename } from '../lib/paths';
-  import { pictureAt, sentenceAt } from '../lib/spot';
+  import { pictureAt, textAt } from '../lib/spot';
   import type { Exhibit, Pick } from '../lib/types';
   import Markdown from '../chat/Markdown.svelte';
   import Comment from './Comment.svelte';
@@ -12,12 +12,15 @@
   import Sealed from './Sealed.svelte';
 
   /** A file in full, from the chat or as an exhibit. A tap on a spot opens a comment on it. A page takes taps itself, so there it does so only while `picking`. */
-  let { node, path, version = null, exhibit, picking = false, box = $bindable() }: { node: string; path: string; version?: number | null; exhibit?: Exhibit; picking?: boolean; box?: HTMLElement } = $props();
+  let { node, path, exhibit, picking = false, box = $bindable() }: { node: string; path: string; exhibit?: Exhibit; picking?: boolean; box?: HTMLElement } = $props();
+  const kind = $derived(kindOf(path));
+  const version = $derived(exhibit?.version ?? null);
+  const title = $derived(exhibit?.title ?? basename(path));
   let text = $state<string | null>(null);
   let why = $state('');
   $effect(() => {
     void version;
-    if (isPicture(path) || isPage(path)) return;
+    if (kind === 'picture' || kind === 'page') return;
     let live = true;
     app.api.fileText(node, path).then((f) => { if (live) { text = f.text; why = ''; } }).catch((e) => {
       const code = e instanceof ApiError ? e.code : '';
@@ -32,11 +35,11 @@
   function open(p: Pick, at: [number, number] | null) { pick = p; mark = at; }
   function close() { pick = mark = null; CSS.highlights?.delete('spot'); }
   $effect(() => close);
-  $effect(() => { if (!picking && isPage(path)) close(); });
+  $effect(() => { if (!picking && kind === 'page') close(); });
 
   function tapped(e: MouseEvent) {
     if (!(e.target instanceof Element) || e.target.closest('a,button') || !getSelection()?.isCollapsed) return;
-    const found = sentenceAt(e.clientX, e.clientY, box!);
+    const found = textAt(e.clientX, e.clientY, box!);
     if (!found) return;
     open(found.pick, null);
     CSS.highlights?.set('spot', new Highlight(found.range));
@@ -45,22 +48,22 @@
   }
 </script>
 
-{#if isPicture(path)}
-  <Picture src={app.api.rawUrl(node, path, false, version)} alt={exhibit?.title ?? basename(path)} {mark} onspot={(at, img) => open(pictureAt(at, img), at)} />
-{:else if isPage(path)}
+{#if kind === 'picture'}
+  <Picture src={app.api.rawUrl(node, path, false, version)} alt={title} {mark} onspot={(at, img) => open(pictureAt(at, img), at)} />
+{:else if kind === 'page'}
   <div class="page" class:over={!!pick}>
-    <Sealed src={app.api.sealedUrl(node, path, version)} title={exhibit?.title ?? basename(path)} {picking} onpick={open} />
+    <Sealed src={app.api.sealedUrl(node, path, version)} {title} {picking} onpick={open} />
     {#if mark}<i class="spot" style:left="{mark[0]}px" style:top="{mark[1]}px"></i>{/if}
   </div>
 {:else}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div id="smsgs" bind:this={box} onclick={tapped}>
     {#if why}<p class="note">{why}</p>{:else if text === null}<p class="note">Loading</p>
-    {:else if isMarkdown(path)}<div class="it"><Markdown {text} /></div>
+    {:else if kind === 'markdown'}<div class="it"><Markdown {text} /></div>
     {:else}<pre>{text}</pre>{/if}
   </div>
 {/if}
-{#if pick}<Comment {pick} title={exhibit?.title ?? basename(path)} {path} exhibit={exhibit?.id} bind:words onclose={close} />{/if}
+{#if pick}<Comment {pick} {title} {path} exhibit={exhibit?.id} bind:words onclose={close} />{/if}
 
 <style>
   .page { flex: 1; min-height: 0; position: relative; overflow: hidden; }
