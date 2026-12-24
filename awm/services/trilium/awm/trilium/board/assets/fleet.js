@@ -100,12 +100,12 @@ function blocks(n) {
     b[key] = blk(title, [el("span", { class: "cap" }, `${bytes(net[key], "/s")} | ${bytes(top, "/s")}`)],
       graph(a, top, [[a, top, "var(--rm-mem)"]]));
   }
-  b.disks = (now1.disks || []).map((d) => {
-    const hist = s.map((x) => (x.disks || []).find((y) => y.mount === d.mount) || {});
+  b.disks = (now1.drives || []).map((d) => {
+    const hist = s.map((x) => (x.drives || []).find((y) => y.name === d.name) || {});
     const reads = hist.map((x) => x.read), writes = hist.map((x) => x.write);
     const top = peak(reads.concat(writes), 1 << 20);
-    const pct = d.total ? 100 * d.used / d.total : 0;
-    return blk(`DISK ${d.mount}`, [el("span", { class: "cap" }, `${bytes(d.total - d.used)} Free / ${bytes(d.total)}`)],
+    const pct = d.size ? 100 * d.used / d.size : 0;
+    return blk(`DISK ${d.label || d.name}`, [el("span", { class: "cap" }, `${bytes(d.size - d.used)} Free / ${bytes(d.size)}`)],
       el("div", { class: "awm-usedbar" }, el("i", { class: pct > DISK_WARN ? "warn" : "", style: `width:${pct.toFixed(0)}%` })),
       graph(reads, top, [[writes, top, "var(--rm-mem)"]], null,
         el("span", { class: "rt" }, el("span", {}, `R ${bytes(d.read, "/s")}`), el("br"), el("span", { class: "r" }, `W ${bytes(d.write, "/s")}`))));
@@ -153,9 +153,9 @@ function problems() {
     for (const s of n.services || []) if (s.enabled && !s.up) out.push(["bad", n.name, `${s.service} is enabled but not running`]);
     const m = metrics.get(n.name);
     if (m && m.err && !silent(n)) out.push(["warn", n.name, `no machine report: ${m.err}`]);
-    for (const d of ((m && last(m.samples)) || {}).disks || []) {
-      const pct = d.total ? 100 * d.used / d.total : 0;
-      if (pct > DISK_WARN) out.push(["warn", n.name, `disk ${d.mount} is ${pct.toFixed(0)}% full`]);
+    for (const d of ((m && last(m.samples)) || {}).drives || []) {
+      const pct = d.size ? 100 * d.used / d.size : 0;
+      if (pct > DISK_WARN) out.push(["warn", n.name, `disk ${d.label || d.name} is ${pct.toFixed(0)}% full`]);
     }
   }
   for (const s of roster.services || []) if (s.health === "down") out.push(["bad", s.host, `singleton ${s.service} is down`]);

@@ -34,7 +34,7 @@ export type AgentEvent = 'started' | 'finished' | 'failed' | 'stopped';
 
 interface ItemBase { id: string; at: number }
 export type Item =
-  | (ItemBase & { kind: 'user'; text: string; from: 'person' | 'agent' | 'system'; sender?: string; images?: ImageRef[] })
+  | (ItemBase & { kind: 'user'; text: string; from: 'person' | 'agent' | 'system'; sender?: string; images?: ImageRef[]; dictated?: boolean; seeded?: Selected })
   | (ItemBase & { kind: 'text'; text: string })
   | (ItemBase & { kind: 'tool'; tool: string; title: string; input: string; cut: boolean; agent?: boolean })
   | (ItemBase & { kind: 'tool_result'; for: string; error: boolean; text: string; cut: boolean; launched?: boolean; images?: ImageRef[] })
@@ -43,7 +43,7 @@ export type Item =
   | (ItemBase & { kind: 'notice'; text: string });
 
 export interface LiveText { id: string; kind: 'text'; text: string }
-export interface Queued { text: string; at: number; from: 'person' | 'agent'; sender?: string }
+export interface Queued { text: string; at: number; from: 'person' | 'agent'; sender?: string; dictated?: boolean }
 
 export interface ConvPage {
   items: Item[];
@@ -57,6 +57,8 @@ export interface ConvPage {
   context: { used: number; limit: number } | null;
   /** The task in progress, from the session's own list. */
   task?: string | null;
+  /** How many subagents run now. */
+  agents?: number;
 }
 
 export interface Me { subject: string; signed_in_until: number; approver_origin: string }
@@ -76,13 +78,16 @@ export interface TreeNode {
   private: boolean;
 }
 /** `from` is the older session. A session has at most one `main` edge to it, which places it in the tree. */
-export interface TreeEdge { from: string; to: string; kind: 'cites' | 'opened' | 'started' | 'continues'; main: boolean }
-export interface Tree { nodes: TreeNode[]; edges: TreeEdge[]; projects: string[]; at: number }
+export type EdgeKind = 'continued' | 'seeded' | 'cleared' | 'started' | 'scope' | 'cites' | 'opened' | 'alike';
+export interface TreeEdge { from: string; to: string; kind: EdgeKind; main: boolean; at: number; title: string | null; score?: number }
+export interface Tree { nodes: TreeNode[]; edges: TreeEdge[]; order: { projects: string[]; families: string[]; hues?: Record<string, number> }; at: number }
+export interface Join { title: string | null; text: string; at: number | null }
 
 export interface ModelRow {
-  id: string; label: string; efforts: string[]; default_effort: string | null;
+  id: string; label: string; family?: string; efforts: string[]; default_effort: string | null;
   available: boolean; reason?: string; named_only: boolean;
 }
+export interface ModelsAnswer { harnesses: HarnessRow[] }
 export interface HarnessRow {
   harness: string; platform: Platform; label: string; models: ModelRow[];
   allowance?: { service: string; label: string; error?: string; windows?: { label: string; used_percent: number; resets_at_ms: number }[] }[];
@@ -95,34 +100,6 @@ export type LivePush =
   | { t: 'events'; open: EventEntry[] };
 
 export interface Selected { node: string; id: string }
-
-/** The board's standing facts, by name. */
-export interface Facts {
-  sessions: { sessions: Session[]; nodes: NodeStatus[] };
-  selected: Selected | null;
-  /** The open Events entries of every session. */
-  events: EventEntry[];
-  /** The plan of the session on screen, also once it is closed. */
-  plan: EventEntry | null;
-  /** The model of the session on screen and how full its context is, in percent. */
-  about: { model: string | null; percent: number | null } | null;
-  view: 'home' | 'session' | 'events' | 'machines';
-}
-
-export type Slot = 'tree' | 'chat' | 'new' | 'events' | 'status' | 'files' | 'machines';
-
-/** What a module's index.ts exports as its default. */
-export interface Module {
-  name: string;
-  slot: Slot;
-  /** Draw into `target`. The answer takes the module down again. */
-  mount(target: HTMLElement, ctx: ModuleContext): () => void;
-}
-
-export interface ModuleContext {
-  space: import('./space').Space;
-  api: import('./api').Api;
-}
 
 // --- Events and Status ---------------------------------------------------------------------
 
@@ -171,26 +148,33 @@ export interface Work {
 export interface WorkList { todos: Todo[]; work: Work[] }
 export interface WorkOutput { text: string; end: string; done: boolean; skipped: boolean }
 
-// --- Machines --------------------------------------------------------------------------------
+// --- Systems ---------------------------------------------------------------------------------
 
-export interface Sample {
-  /** Epoch seconds. */
-  ts: number;
+export interface Drive { name: string; label?: string; size: number; used: number; read?: number; write?: number }
+interface Load {
   cpu?: number;
   cpu_temp?: number;
   mem?: { used: number; total: number };
-  net?: { ip?: string; iface?: string; down?: number; up?: number };
-  disks?: { mount: string; used: number; total: number; read?: number; write?: number }[];
+  net?: { down?: number; up?: number };
+  drives?: Drive[];
   gpus?: { name?: string; util?: number; mem_used?: number; mem_total?: number; temp?: number }[];
 }
-export interface SshLink { status: 'connected' | 'connecting' | 'disconnecting' | string }
-export interface NodeFigures { node?: string; samples: Sample[]; ssh: Record<string, SshLink> | null }
-/** `GET /api/machines`: with a node its figures, without every node's under `nodes`. */
-export type MachinesAnswer = NodeFigures & { nodes?: Record<string, NodeFigures> };
+export interface Hog { name: string; cpu: number; mem: number; platform?: Platform; session?: string }
+/** One sample of the machine history, every 30 s. */
+/** `work` is the CPU load of outsourced jobs and of agents with awm itself, in percent of the machine. */
+export interface Coarse extends Load { at: number; top?: Hog[]; work?: { jobs: number; agents: number } }
+export interface History { at: number; step_s: number; nodes: Record<string, { samples: Coarse[]; seen: number | null }> }
 
 /** A time of the roster: epoch seconds or an ISO string. */
 export type Stamp = number | string | null;
 export interface FleetService { service: string; plugin: string | null; tools: string[]; up: boolean; since: Stamp; enabled: boolean }
+export interface Link { to: string; key: 'user' | 'service'; network?: string; state: 'up' | 'down' | 'signed_out' | 'off'; detail: string | null; checked_at: number | null }
+export interface Backup { name: string; enabled: boolean; last_run: number | null; ok: boolean | null; error: string | null; next_run: number | null }
+export interface Provider {
+  id: string; ssh?: string; slots: number; running: number; cpus?: number; mem_mb?: number;
+  /** `share_used` is the group's recent use of a cluster, in percent of its fair share. */
+  load?: { share_used: number; at: number } | null;
+}
 export interface FleetNode {
   node: string;
   role: string | null;
@@ -200,27 +184,32 @@ export interface FleetNode {
   sessions: { all: number; need: number };
   services: FleetService[];
   plugins: { name: string; version?: string; core: boolean }[];
-  providers: { id: string; ssh?: string; slots: number; running: number; cpus?: number; mem_mb?: number }[];
+  providers: Provider[];
+  links?: Link[];
+  backups?: Backup[];
 }
 export interface Singleton { tool: string; host: string; service: string | null; health: 'up' | 'down' | 'unknown'; since: Stamp; last_response: Stamp; last_used: Stamp }
-export interface Edge { from: string; to: string; network: string; key: 'user' | 'service' }
-export interface MeshEntry {
-  tool: string;
-  plugin: string;
-  implements?: string[];
-  calls?: { tool?: string; contract?: string; verbs?: string[]; soft?: boolean }[];
+export interface QuotaRow {
+  service: string; label: string; at_ms: number; resets_at_ms: number; used_percent: number;
+  projected_percent: number | null; ratio: number | null; basis: 'weeks' | 'pace'; advice: 'faster' | 'slower' | 'steady'; typical_percent: number | null;
 }
-export interface Fleet {
-  nodes: FleetNode[];
-  services: Singleton[];
-  edges: Edge[];
-  mesh: { nodes: { node: string; connected: boolean; entries: MeshEntry[] }[]; calls: { node: string; caller: string; tool: string; n: number }[] };
-}
+export interface Fleet { nodes: FleetNode[]; services: Singleton[]; quotas?: QuotaRow[]; tailscale?: Record<string, string> }
 
-// Files and the terminal.
+export interface Engine { node: string; model: string; state: 'stopped' | 'starting' | 'ready' | 'active' | 'busy' | 'unknown'; reason: string | null }
+export interface Account {
+  node: string; platform: Platform; ok: boolean; error?: string | null; service?: string;
+  signed_in?: boolean | null; expires_at?: number | null; detail?: string | null;
+  default_model?: string | null; default_effort?: string | null; can_set_default?: boolean;
+  credit?: { left: number; total: number; currency: string } | null; engine?: Engine | null;
+}
+export interface Accounts { accounts: Account[] }
+export interface Job {
+  id: string; title: string; node: string; caller: { node: string; session: string | null } | null; provider: string; provider_node: string | null;
+  phase: string; asked_at: number | null; started_at: number | null; ended_at: number | null; estimate_s: number | null;
+}
+export type Group = 'personal' | 'service' | 'lab' | 'hpc';
+export interface Settings { version: number; groups: Record<string, Group>; hidden: string[] }
+
 export interface FileEntry { name: string; dir: boolean; link: boolean; size: number; mtime: number }
 export interface FolderList { path: string; parent: string | null; entries: FileEntry[]; cut: boolean }
-export interface FileText { path: string; text: string; size: number; mtime: number; hash: string; writable: boolean }
-export type ChangeStatus = 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked' | 'conflict';
-export interface Changes { root: string | null; branch?: string | null; files?: { path: string; status: ChangeStatus }[]; cut?: boolean }
-export interface FileDiff { path: string; before: string; after: string }
+export interface FileText { path: string; text: string; size: number; mtime: number }

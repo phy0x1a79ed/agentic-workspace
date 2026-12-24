@@ -35,6 +35,11 @@ verbs = ["providers"]
 soft = true
 
 [[calls]]
+tool = "dvc"
+verbs = ["jobs"]
+soft = true
+
+[[calls]]
 tool = "ssh"
 verbs = ["status"]
 soft = true

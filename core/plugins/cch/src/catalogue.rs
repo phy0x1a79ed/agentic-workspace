@@ -9,10 +9,10 @@ use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
 use regex::Regex;
 use serde_json::Value;
 
-use crate::lifecycle::EFFORTS;
+use crate::lifecycle::{EFFORTS, OVER_CEILING};
 use crate::paths::Paths;
 
-/// The alias and its label. Fable runs only when a person names it.
+/// The alias and its label. Each takes every effort level, and only Tony may start one above high. Fable runs only when a person names it.
 const MODELS: [(&str, &str); 4] = [("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku"), ("fable", "Fable")];
 const NAMED_ONLY: &str = "fable";
 const USAGE_TIMEOUT: Duration = Duration::from_secs(25);
@@ -23,7 +23,7 @@ pub fn models() -> Vec<Model> {
     let row = |(id, label): (&str, &str)| Model {
         id: id.into(),
         label: label.into(),
-        efforts: EFFORTS.map(str::to_string).to_vec(),
+        efforts: EFFORTS.iter().chain(&OVER_CEILING).map(|e| e.to_string()).collect(),
         default_effort: Some("medium".into()),
         available: true,
         reason: None,

@@ -6,13 +6,19 @@ mod basic;
 mod conv;
 mod drafts;
 mod events;
+mod facts;
 mod files;
 mod fleet;
 mod gate;
+mod handover;
 mod http;
 mod live;
-mod machines;
+mod models;
+mod notes;
+mod services;
 mod sessions;
+mod settings;
+mod start;
 mod term;
 mod tree;
 mod util;
@@ -60,7 +66,9 @@ async fn main() -> anyhow::Result<()> {
         tree: tree::TreeCache::new(fleet.clone(), &env.node, &state_dir, Box::new(|project, scope| awm_plugin_sdk::privacy::hidden(project, Some(scope).filter(|s| !s.is_empty())))),
         web: web::Web::new(&state_dir, env.plugin_dir.as_deref()),
         live: live::Live::new(),
+        prefs: settings::Prefs::open(state_dir.join("settings.json"))?,
         models: Default::default(),
+        facts: Default::default(),
         fleet,
         settings,
     });
@@ -71,9 +79,15 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(async move { axum::serve(listener, http::router(serving)).await });
     tokio::spawn(live::keep_fresh(fresh));
     tokio::spawn(events::keep(app.clone()));
+    for fact in facts::Fact::ALL {
+        tokio::spawn(facts::keep(app.clone(), fact));
+    }
+    // The first read of every journal takes seconds, so no page waits for it.
+    let early = app.clone();
+    tokio::spawn(async move { early.tree.get(http::DAYS_DEFAULT, &early.sessions.current(http::FRESH).await).await });
 
     let status = app.clone();
-    let service = basic::register(service, app.events.clone());
+    let service = basic::register(service, app.clone());
     service
         .verb("houston", "status", "Where Houston listens, which page version it serves, and whether each node answered last.", json!([]), move |_call: Call| {
             let app = status.clone();

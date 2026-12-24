@@ -520,11 +520,31 @@ async fn test_start_other_defaults_to_opus_at_medium_effort() {
 
 #[tokio::test]
 async fn test_effort_above_high_is_refused_on_start_and_on_the_effort_verb() {
-    for level in ["xhigh", "max"] {
+    for (level, why) in [("xhigh", "upper limit for any model."), ("max", "upper limit for any model."), ("ultra", "one of low, medium, high")] {
         let fx = Fx::new();
         let out = fx.run_me("start_other", json!({"project": "awm", "scope": "x", "model": "opus", "effort": level})).await;
-        assert!(refused(&out) && reason(&out).contains("upper limit"), "{level}: {out}");
-        assert!(reason(&fx.run("effort", json!({"level": level})).await).ends_with("upper limit for any model."), "{level}");
+        assert!(refused(&out) && reason(&out).ends_with(why), "{level}: {out}");
+        assert!(reason(&fx.run("effort", json!({"level": level})).await).ends_with(why), "{level}");
+    }
+}
+
+#[tokio::test]
+async fn only_houstons_own_start_carries_plain_words_and_any_effort() {
+    let args = |effort: &str| json!({"model": "opus", "effort": effort, "prompt": "hello", "_person": true});
+    let houston = || Frame { plugin: Some("houston".into()), plugin_node: Some("far".into()), remote: true, ..Frame::default() };
+    let fx = Fx::new();
+    let out = fx.app.handle("start_other", &houston(), &args("max")).await;
+    assert!(ok(&out), "{out}");
+    let start = fx.cc().calls_of("start").pop().unwrap();
+    assert_eq!((&start["prompt"], &start["effort"], &start["_person"]), (&json!("hello"), &json!("max"), &json!(true)));
+    let others = [me(), Frame { session_id: Some(my_id()), ..houston() }, Frame::service("houston-node"), Frame::default()];
+    for (i, frame) in others.iter().enumerate() {
+        let fx = Fx::new();
+        assert!(refused(&fx.app.handle("start_other", frame, &args("max")).await), "caller {i}");
+        fx.app.handle("start_other", frame, &args("high")).await;
+        let start = fx.cc().calls_of("start").pop().unwrap();
+        assert!(start["prompt"].as_str().unwrap().starts_with("from ") && start.get("_person").is_none(), "caller {i}: {start}");
+        fx.app.settle().await;
     }
 }
 

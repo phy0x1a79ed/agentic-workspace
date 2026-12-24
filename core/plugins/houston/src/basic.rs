@@ -3,10 +3,14 @@
 
 use std::sync::Arc;
 
+use awm_plugin_sdk::ids::SessionId;
 use awm_plugin_sdk::{Call, Service, VerbError};
 use serde_json::{json, Value};
 
+use crate::conv::{Failure, Target};
 use crate::events::{Events, Kind, New, Patch};
+use crate::handover::{self, How};
+use crate::http::App;
 
 pub const TOOL: &str = "basic";
 
@@ -86,17 +90,51 @@ fn shown_file(call: &Call) -> Result<Value, Value> {
     Ok(json!({"ok": true, "path": path}))
 }
 
+fn why(failure: Failure) -> Value {
+    refusal(match failure {
+        Failure::Refused(why) | Failure::Mesh(why) => why,
+        Failure::Gone => "no machine holds that session any more".into(),
+        other => format!("its chat could not be read: {other:?}"),
+    })
+}
+
+/// The handover of an earlier session, recorded as a parent of the calling one.
+async fn continued(call: Call, app: Arc<App>) -> Result<Value, Value> {
+    let (node, session, _) = caller(&call)?;
+    if !call.trusted() {
+        return Err(refusal("only a trusted session reads another session's work"));
+    }
+    let args = call.declared_args();
+    let id = text(&args, "session_id").and_then(|id| SessionId::checked(&id)).ok_or_else(|| refusal("session_id is the id of a session, such as cc and 32 hex digits"))?;
+    if id == session {
+        return Err(refusal("that is this session"));
+    }
+    let on = |node: &str, id: &str| Target::new(&app.sessions.known_nodes(), node, id).map_err(|_| refusal(format!("no such session on {node}")));
+    let child = on(&node, &session)?;
+    let parent = match text(&args, "node") {
+        Some(node) => on(&node, &id)?,
+        None => handover::locate(&app, &id).await.ok_or_else(|| why(Failure::Gone))?,
+    };
+    let given = handover::of(&app, &parent, &node).await.map_err(why)?;
+    let recorded = handover::record(&app, How::Continued, &child, &parent, &given.text).await;
+    if let Err(e) = &recorded {
+        tracing::warn!("houston: the parent of {session} is not recorded: {e:?}");
+    }
+    Ok(json!({"ok": true, "node": parent.node, "session_id": parent.id, "title": given.title, "text": given.text, "recorded": recorded.is_ok()}))
+}
+
 type Verb = fn(&Call, &Events) -> Result<Value, Value>;
 
-pub fn register(service: Service, events: Arc<Events>) -> Service {
+pub fn register(service: Service, app: Arc<App>) -> Service {
     let id = || p("id", "string", true, "The entry's id, as ask or show gave it.");
     let title = |required| p("title", "string", required, "One line Tony reads in his list.");
     let body = p("text", "string", false, "Markdown: the question's detail, or what the result is.");
     let options = p("options", "array", false, "Answers Tony picks with one tap. He can also type his own.");
     let path = |desc: &str| p("path", "string", false, desc);
     let verbs: Vec<(&str, &str, Value, Verb)> = vec![
-        ("ask", "Ask Tony a question in his Houston list and keep working. Use this and not your harness's question tool. You need not end your turn: \
-his answer arrives in this session as a message that starts with Answer to \"<title>\", and wakes you when you are idle. Returns the entry's id.",
+        ("ask", "Ask Tony a question and keep working. Use this and not your harness's question tool. Houston shows the question in this chat and in Tony's list by itself, \
+so do not repeat it in your reply. You need not end your turn: his answer arrives in this session as a message that starts with Answer to \"<title>\", \
+and wakes you when you are idle. When the chat has already answered the question, close it with withdraw. Returns the entry's id.",
          json!([title(true), body.clone(), options.clone()]), |c, e| filed(Kind::Question, c, e)),
         ("show", "Put a result in Tony's Houston list for him to read. You go on working. It is a report: he may reply, which you get as a message, \
 and you hear nothing when he marks it done. Set review when you need his approval: you then get his approval or his feedback as a message, \
@@ -105,11 +143,20 @@ and the entry stays open until he approves, so edit it after each round. Returns
         ("file", "Show a file in the Houston chat as it is on disk, a link and no copy. Use this and not your harness's own way to show a file. Keeps no entry.",
          json!([p("path", "string", true, "Absolute path of the file."), p("caption", "string", false, "")]), |c, _| shown_file(c)),
         ("edit", "Change one of your own open entries, by id.", json!([id(), title(false), body, options, path("A new absolute path.")]), edited),
-        ("withdraw", "Close one of your own open entries that no longer needs Tony, by id.", json!([id()]), withdrawn),
+        ("withdraw", "Close one of your own open entries that no longer needs Tony, by id. Withdraw a question as soon as the chat has answered it.", json!([id()]), withdrawn),
         ("mine", "List your own open entries.", json!([]), |c, e| listed(c, e)),
     ];
+    let handing = app.clone();
+    let service = service.verb(TOOL, "continue", "Take up the work of an earlier session. Call it when Tony asks you to carry on what another session did, and before you start on it. \
+Returns that session's last journal, its open tasks and the end of its chat as text, and records it as the session yours came from. It does not wake or change the other session.",
+        json!([p("session_id", "string", true, "The earlier session's id."), p("node", "string", false, "Its machine. Without it, Houston looks for the session.")]), move |call: Call| {
+            let app = handing.clone();
+            // Its own task drops the caller's identity: Houston has checked it, and reads and records as itself.
+            async move { tokio::spawn(continued(call, app)).await.map(|r| r.unwrap_or_else(|refused| refused)).map_err(|e| VerbError::new("RuntimeError", e.to_string())) }
+        })
+        .timeout(std::time::Duration::from_secs(90));
     verbs.into_iter().fold(service, |service, (name, description, params, run)| {
-        let events = events.clone();
+        let events = app.events.clone();
         service.verb(TOOL, name, description, params, move |call: Call| {
             let events = events.clone();
             async move { Ok::<Value, VerbError>(run(&call, &events).unwrap_or_else(|refused| refused)) }

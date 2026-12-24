@@ -8,6 +8,8 @@ const DAY: i64 = 24 * HOUR;
 const WEEK: i64 = 7 * DAY;
 const FRESH: i64 = HOUR / 2;
 const PAST_WEEKS: usize = 6;
+/// A week that will end below this leaves enough unused to say so.
+const UNDER: f64 = 90.0;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct History(Vec<Limit>);
@@ -84,12 +86,9 @@ impl Week {
 }
 
 fn median(mut values: Vec<f64>) -> Option<f64> {
-    if values.len() < 2 {
-        return None;
-    }
     values.sort_by(f64::total_cmp);
     let n = values.len();
-    Some((values[n / 2] + values[(n - 1) / 2]) / 2.0)
+    Some((values.get(n / 2)? + values[n.div_ceil(2) - 1]) / 2.0)
 }
 
 impl Limit {
@@ -120,59 +119,57 @@ impl Limit {
         self.weeks.push(Week { reset, samples: vec![(at, used)] });
     }
 
+    /// The points used in the `span` that ends at `at` in the week `i`, counted across its start.
+    fn spent(&self, i: usize, at: i64, span: i64) -> Option<f64> {
+        let week = &self.weeks[i];
+        let (since, start) = (at - span, week.reset - WEEK);
+        let before = if since >= start {
+            week.usage(since)?
+        } else {
+            let prev = self.weeks[..i].last().filter(|w| (w.reset - start).abs() <= FRESH)?;
+            prev.usage(since)? - prev.usage(prev.reset)?
+        };
+        Some(week.usage(at)? - before).filter(|d| *d >= 0.0)
+    }
+
+    /// Tony's rule: the last 24 hours against the same 24 hours of past weeks says how busy this
+    /// week is, and the usual rest of the week is scaled by that.
     fn summary(&self, now: i64) -> Option<Value> {
         let (current, past) = self.weeks.split_last()?;
         let &(at, used) = current.samples.last()?;
         if now >= current.reset || now - at > FRESH {
             return None;
         }
-        let start = current.reset - WEEK;
         let left = current.reset - at;
-        let horizon = left.min(DAY);
-        let rate = |days: i64| -> Option<f64> {
-            let since = at - days * DAY;
-            let delta = if since >= start {
-                used - current.usage(since)?
-            } else {
-                let prev = past.last().filter(|w| (w.reset - start).abs() <= FRESH)?;
-                prev.usage(prev.reset)? - prev.usage(since)? + used
-            };
-            (delta >= 0.0).then(|| delta / days as f64)
-        };
-        let day = rate(1);
-        let week = rate(7);
-        let mut typical = vec![];
-        let mut shares = vec![];
-        for w in past {
+        let day = self.spent(past.len(), at, DAY);
+        let (mut typical, mut days, mut rests) = (vec![], vec![], vec![]);
+        for (i, w) in past.iter().enumerate() {
             let then = w.reset - left;
             let Some(before) = w.usage(then) else { continue };
             typical.push(before);
-            if let (Some(after), Some(end)) = (w.usage(then + horizon), w.usage(w.reset)) {
-                if end > before && (before..=end).contains(&after) {
-                    shares.push((after - before) / (end - before));
-                }
+            if let (Some(day), Some(end)) = (self.spent(i, then, DAY), w.usage(w.reset).filter(|end| *end >= before)) {
+                days.push(day);
+                rests.push(end - before);
             }
         }
-        let typical = median(typical);
-        // Weight by the fraction of remaining work done in this interval. A heavy
-        // week counts just as much as a light one, even if neither hit its limit.
-        let pattern = median(shares);
-        let budget = (100.0 - used) * pattern.unwrap_or(horizon as f64 / left as f64);
-        let (basis, pace) = if let Some(pace) = day {
-            ("24h", Some(pace))
-        } else if let Some(pace) = week {
-            ("7d", Some(pace))
-        } else {
-            ("since_reset", (at - start >= HOUR).then(|| used * DAY as f64 / (at - start) as f64))
+        // A usual day of nothing gives no ratio, unless today is one too.
+        let ratio = day.zip(median(days)).and_then(|(day, usual)| if usual > 0.0 { Some(day / usual) } else { (day == 0.0).then_some(1.0) });
+        let since_reset = at - (current.reset - WEEK);
+        let rest = match ratio {
+            Some(r) => median(rests).map(|rest| rest * r),
+            None => day.or_else(|| (since_reset >= HOUR).then(|| used * DAY as f64 / since_reset as f64)).map(|pace| pace * left as f64 / DAY as f64),
         };
+        let projected = rest.map(|rest| used + rest);
         Some(json!({
             "service": self.service, "label": self.label, "at_ms": at, "resets_at_ms": current.reset,
-            "used_percent": used, "rate_24h": day, "rate_7d": week,
-            "typical_percent": typical, "difference_points": typical.map(|u| used - u),
-            "adaptive": pattern.is_some(), "budget_points": budget, "budget_until_ms": at + horizon,
-            "pace_basis": basis, "pace_points_per_day": pace,
-            "projected_percent": pace.map(|p| used + p * left as f64 / DAY as f64),
-            "pace_multiplier": pace.filter(|p| *p > 0.0).map(|p| budget * DAY as f64 / horizon as f64 / p),
+            "used_percent": used, "rate_24h": day, "rate_7d": self.spent(past.len(), at, WEEK).map(|d| d / 7.0),
+            "typical_percent": median(typical), "projected_percent": projected, "ratio": ratio,
+            "basis": if ratio.is_some() { "weeks" } else { "pace" },
+            "advice": match projected {
+                Some(p) if p > 100.0 => "slower",
+                Some(p) if p < UNDER => "faster",
+                _ => "steady",
+            },
         }))
     }
 }
@@ -186,7 +183,7 @@ mod tests {
     }
 
     #[test]
-    fn rates_count_only_consumption_across_a_reset() {
+    fn rates_count_only_consumption_across_a_reset_and_a_short_history_goes_on_at_its_pace() {
         let mut l = limit();
         l.add(WEEK, 12 * HOUR, 5.0);
         l.add(WEEK, WEEK - 12 * HOUR, 65.0);
@@ -197,34 +194,39 @@ mod tests {
         assert_eq!(q["rate_24h"], 17.0);
         assert_eq!(q["rate_7d"], 11.0);
         assert!((q["projected_percent"].as_f64().unwrap() - 117.5).abs() < 0.02);
-        assert_eq!(q["adaptive"], false);
-        assert!(q["typical_percent"].is_null());
-        assert!((q["budget_points"].as_f64().unwrap() - 93.0 / 6.5).abs() < 0.01);
+        assert_eq!((q["basis"].as_str(), q["ratio"].is_null(), q["advice"].as_str()), (Some("pace"), true, Some("slower")), "the past week has no day before this point");
         assert!(l.summary(now + FRESH + 1).is_none());
+
+        let mut new = limit();
+        new.add(WEEK, 2 * DAY, 10.0);
+        let q = new.summary(2 * DAY).unwrap();
+        assert!(q["rate_24h"].is_null(), "no measurement a day ago");
+        assert_eq!((q["projected_percent"].as_f64(), q["advice"].as_str()), (Some(35.0), Some("faster")), "the pace since the reset");
+        assert!(new.summary(WEEK).is_none());
     }
 
     #[test]
-    fn busier_days_get_a_larger_share_and_the_final_budget_stops_at_reset() {
+    fn a_quiet_day_that_is_always_quiet_does_not_read_as_a_slow_week() {
         let mut l = limit();
-        for (i, before) in [10.0, 20.0, 70.0].into_iter().enumerate() {
-            let start = i as i64 * WEEK;
-            l.add(start + WEEK, start + DAY, before);
-            l.add(start + WEEK, start + 2 * DAY, before + 20.0);
-            l.add(start + WEEK, start + WEEK - 1, 100.0);
+        // Three weeks that rest on their third day: 20, 20, 2, then 50 more by the end.
+        for i in 0..3 {
+            let start = i * WEEK;
+            for (day, used) in [(1, 20.0), (2, 40.0), (3, 42.0)] {
+                l.add(start + WEEK, start + day * DAY, used);
+            }
+            l.add(start + WEEK, start + WEEK - 1, 92.0);
         }
-        let now = 3 * WEEK + DAY;
-        l.add(4 * WEEK, now, 12.0);
+        let start = 3 * WEEK;
+        l.add(4 * WEEK, start + 2 * DAY, 44.0);
+        let now = start + 3 * DAY;
+        l.add(4 * WEEK, now, 46.0);
         let q = l.summary(now).unwrap();
-        assert_eq!(q["typical_percent"], 20.0);
-        assert_eq!(q["difference_points"], -8.0);
-        assert_eq!(q["adaptive"], true);
-        assert_eq!(q["budget_points"], 22.0);
-        assert_eq!(q["pace_multiplier"], 22.0 / 12.0);
-        l.add(4 * WEEK, 4 * WEEK - HOUR, 95.0);
-        let end = l.summary(4 * WEEK - HOUR).unwrap();
-        assert_eq!(end["budget_points"], 5.0);
-        assert_eq!(end["budget_until_ms"], 4 * WEEK);
-        assert!(end["rate_24h"].is_null(), "no measurement a day ago");
-        assert!(l.summary(4 * WEEK).is_none());
+        assert_eq!((q["ratio"].as_f64(), q["basis"].as_str()), (Some(1.0), Some("weeks")));
+        assert_eq!((q["projected_percent"].as_f64(), q["advice"].as_str()), (Some(96.0), Some("steady")));
+        assert_eq!(q["typical_percent"], 42.0);
+        l.add(4 * WEEK, now + 1, 47.0);
+        let busier = l.summary(now + 1).unwrap();
+        assert!((busier["ratio"].as_f64().unwrap() - 1.5).abs() < 0.01 && (busier["projected_percent"].as_f64().unwrap() - 122.0).abs() < 0.1, "{busier}");
+        assert_eq!(busier["advice"], "slower");
     }
 }

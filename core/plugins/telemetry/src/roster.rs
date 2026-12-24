@@ -125,6 +125,34 @@ pub struct ProviderRow {
     pub mem_mb: Option<u64>,
     #[serde(default)]
     pub running: u32,
+    /// How full a cluster account's cluster is, as the provider last read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load: Option<Value>,
+}
+
+/// One connection that a node itself has, from its edge list.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LinkRow {
+    pub to: String,
+    pub key: String,
+    pub network: String,
+    /// `up`, `down`, `signed_out`, or `off` when no connection is meant to be there.
+    pub state: String,
+    pub detail: Option<String>,
+    /// Epoch ms.
+    pub checked_at: i64,
+}
+
+/// One scheduled backup of a node. Times are epoch ms.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BackupRow {
+    pub name: String,
+    pub enabled: bool,
+    pub last_run: Option<i64>,
+    /// None while a run is on its way, and before the first.
+    pub ok: Option<bool>,
+    pub error: Option<String>,
+    pub next_run: Option<i64>,
 }
 
 /// One fact a node part forwards. A report carries a batch of them.
@@ -158,6 +186,10 @@ pub enum Item {
     Boot(Boot),
     /// The node's outsource providers, read on each beat.
     Providers { rows: Vec<ProviderRow> },
+    /// The node's own connections, read on each beat.
+    Links { rows: Vec<LinkRow> },
+    /// The node's scheduled backups, read with each resync.
+    Backups { rows: Vec<BackupRow> },
     /// Each harness of the node with its models and allowance: the answer of `reflection models`.
     Harnesses { rows: Vec<Value> },
     /// The node's own catalogue entries as other nodes may see them, and the calls its plugins
@@ -248,6 +280,10 @@ pub struct NodeState {
     pub plugins: Vec<PluginRow>,
     #[serde(default)]
     pub providers: Vec<ProviderRow>,
+    #[serde(default)]
+    pub links: Vec<LinkRow>,
+    #[serde(default)]
+    pub backups: Vec<BackupRow>,
     /// The last `reflection models` rows. Empty until the node reports them.
     #[serde(default)]
     pub harnesses: Vec<Value>,
@@ -538,6 +574,18 @@ impl Roster {
         json!({"nodes": nodes.into_values().collect::<Vec<_>>(), "calls": calls, "faces": faces})
     }
 
+    /// The connections of `node`. A node cannot tell a broken connection from a machine that is
+    /// off, and this roster can: nothing has come from that machine.
+    pub fn links_view(&self, node: &str) -> Vec<LinkRow> {
+        let mut links = self.nodes.get(node).map(|n| n.links.clone()).unwrap_or_default();
+        for l in links.iter_mut().filter(|l| l.state == "down") {
+            if self.nodes.get(&l.to).is_some_and(|to| to.down.is_some()) {
+                (l.state, l.detail) = ("off".into(), Some(format!("{} is silent", l.to)));
+            }
+        }
+        links
+    }
+
     pub fn seats_view(&self) -> Value {
         json!({"rev": self.rev, "seats": self.seats.values().collect::<Vec<_>>()})
     }
@@ -818,6 +866,20 @@ fn apply_item(state: &mut NodeState, node: &str, item: Item, silent_from: Option
         Item::Providers { rows } => {
             if rows != state.providers {
                 state.providers = rows;
+                out.changed.insert("nodes");
+            }
+        }
+        Item::Links { rows } => {
+            // Each check has a new time, which alone is no change to save and publish.
+            let states = |rows: &[LinkRow]| rows.iter().map(|l| LinkRow { checked_at: 0, ..l.clone() }).collect::<Vec<_>>();
+            if states(&rows) != states(&state.links) {
+                out.changed.insert("nodes");
+            }
+            state.links = rows;
+        }
+        Item::Backups { rows } => {
+            if rows != state.backups {
+                state.backups = rows;
                 out.changed.insert("nodes");
             }
         }

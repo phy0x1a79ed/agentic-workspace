@@ -4,8 +4,8 @@
 //! alcor cannot call most nodes (its one edge is to mizar), so the node holds the line open: a
 //! `metrics_sync` call through the telemetry door waits on alcor until a viewer asks for that
 //! node. alcor then answers at once, the node sends what alcor lacks, and repeats every
-//! [`PUSH_EVERY`] while the viewer stays. With no viewer the call carries no sample. Sampling is
-//! the one timer here: CPU load has no event to wait on.
+//! [`PUSH_EVERY`] while the viewer stays. With no viewer the call carries no live sample, only the
+//! coarse one of [`crate::history`]. Sampling is the one timer here: CPU load has no event to wait on.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
@@ -24,16 +24,20 @@ use tokio::sync::Notify;
 pub const RING: usize = 300;
 /// How often a watched node sends its new samples.
 pub const PUSH_EVERY: Duration = Duration::from_secs(2);
-/// How long alcor holds a node's sync with no viewer, under the door's 130 s cap.
-pub const HOLD: Duration = Duration::from_secs(50);
+/// How long alcor holds a node's sync with no viewer: each return brings the next coarse sample.
+pub const HOLD: Duration = crate::history::EVERY;
 /// How long a viewer's ask keeps a node watched after the ask returns.
 pub const WATCH_FOR: Duration = Duration::from_secs(10);
 /// How often a watched node reads its SSH connections.
 const SSH_EVERY: Duration = Duration::from_secs(10);
 
-type Ring = Arc<Mutex<VecDeque<Value>>>;
+pub type Ring = Arc<Mutex<VecDeque<Value>>>;
 
-fn now() -> f64 {
+pub fn lock(ring: &Ring) -> std::sync::MutexGuard<'_, VecDeque<Value>> {
+    ring.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+pub fn now() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
@@ -41,7 +45,7 @@ fn ts(v: &Value) -> f64 {
     v["ts"].as_f64().unwrap_or(0.0)
 }
 
-fn after(ring: &VecDeque<Value>, t: f64) -> Vec<Value> {
+pub fn after(ring: &VecDeque<Value>, t: f64) -> Vec<Value> {
     ring.iter().filter(|s| ts(s) > t).cloned().collect()
 }
 
@@ -67,7 +71,9 @@ pub fn start(hub: Hub, node: String, swarm: String) {
         .name("metrics-sampler".into())
         .spawn(move || sample_loop(sampled, children))
         .expect("the sampler thread starts");
-    tokio::spawn(sync_loop(hub, node, swarm, ring));
+    let coarse = crate::history::ring();
+    tokio::spawn(crate::history::sample_loop(ring.clone(), coarse.clone()));
+    tokio::spawn(sync_loop(hub, node, swarm, ring, coarse));
 }
 
 /// Reads /proc, /sys and statvfs, which block, so it runs on its own thread, once a second.
@@ -80,7 +86,7 @@ fn sample_loop(ring: Ring, children: Arc<Mutex<Children>>) {
             (c.gpus.clone(), c.windows.clone())
         };
         let sample = probe.sample(now(), gpus, windows.as_ref());
-        let mut r = ring.lock().unwrap_or_else(|p| p.into_inner());
+        let mut r = lock(&ring);
         if r.len() == RING {
             r.pop_front();
         }
@@ -90,14 +96,15 @@ fn sample_loop(ring: Ring, children: Arc<Mutex<Children>>) {
     }
 }
 
-async fn sync_loop(hub: Hub, node: String, swarm: String, ring: Ring) {
+async fn sync_loop(hub: Hub, node: String, swarm: String, ring: Ring, coarse: Ring) {
     let opts = CallOpts { timeout: HOLD + Duration::from_secs(20), ..CallOpts::default() };
     let (mut want, mut fresh, mut failed, mut have) = (false, false, false, 0.0);
+    let mut have_coarse = 0;
     let mut ssh_at: Option<Instant> = None;
     loop {
-        let mut args = json!({"swarm": swarm, "node": node, "samples": []});
+        let mut args = json!({"swarm": swarm, "node": node, "samples": [], "coarse": crate::history::since(&lock(&coarse), have_coarse)});
         if want {
-            args["samples"] = json!(after(&ring.lock().unwrap_or_else(|p| p.into_inner()), have));
+            args["samples"] = json!(after(&lock(&ring), have));
             if !fresh && ssh_at.is_none_or(|t| t.elapsed() >= SSH_EVERY) {
                 ssh_at = Some(Instant::now());
                 if let Ok(out) = hub.call_with("ssh", "status", json!({}), &CallOpts { timeout: Duration::from_secs(5), ..CallOpts::default() }).await {
@@ -112,6 +119,7 @@ async fn sync_loop(hub: Hub, node: String, swarm: String, ring: Ring) {
                 fresh = want && !was;
                 failed = false;
                 have = out["have"].as_f64().unwrap_or(have);
+                have_coarse = out["have_coarse"].as_u64().unwrap_or(have_coarse);
                 if want && was {
                     tokio::time::sleep(PUSH_EVERY).await;
                 } else if !want {
@@ -137,7 +145,7 @@ fn is_wsl() -> bool {
 #[derive(Default)]
 struct Probe {
     cpu: Option<(u64, u64)>,
-    disks: HashMap<String, (u64, u64)>,
+    drives: crate::drives::Drives,
     net: Option<(String, u64, u64)>,
     ip: Option<(Instant, String)>,
     at: Option<f64>,
@@ -157,7 +165,7 @@ impl Probe {
         if let Some((used, total)) = memory() {
             s["mem"] = json!({"used": used, "total": total});
         }
-        s["disks"] = json!(self.disks(dt));
+        s["drives"] = json!(self.drives.read(dt));
         if let Some(net) = self.net(dt) {
             s["net"] = net;
         }
@@ -181,25 +189,6 @@ impl Probe {
         });
         self.cpu = Some((idle, total));
         pct.map(|p| (p * 10.0).round() / 10.0)
-    }
-
-    fn disks(&mut self, dt: Option<f64>) -> Vec<Value> {
-        let io = diskstats();
-        let mut out = vec![];
-        for (dev, mount) in mounts() {
-            let Some((used, total)) = statvfs(&mount) else { continue };
-            let mut d = json!({"mount": mount, "used": used, "total": total});
-            let name = dev.trim_start_matches("/dev/").to_string();
-            if let Some(&(r, w)) = io.get(&name) {
-                if let (Some(dt), Some(&(r0, w0))) = (dt, self.disks.get(&name)) {
-                    d["read"] = json!((r.saturating_sub(r0) as f64 / dt).round());
-                    d["write"] = json!((w.saturating_sub(w0) as f64 / dt).round());
-                }
-                self.disks.insert(name, (r, w));
-            }
-            out.push(d);
-        }
-        out
     }
 
     fn net(&mut self, dt: Option<f64>) -> Option<Value> {
@@ -248,47 +237,6 @@ fn cpu_temp() -> Option<f64> {
         }
     }
     None
-}
-
-/// The real filesystems, one per device: no pseudo, loop, snap or container mounts.
-fn mounts() -> Vec<(String, String)> {
-    let kinds = ["ext4", "ext3", "xfs", "btrfs", "zfs", "f2fs", "ntfs", "ntfs3", "vfat", "exfat", "9p", "drvfs"];
-    let text = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
-    let mut seen = std::collections::HashSet::new();
-    text.lines()
-        .filter_map(|l| {
-            let f: Vec<&str> = l.split_whitespace().collect();
-            let (dev, mount, kind) = (*f.first()?, f.get(1)?.replace("\\040", " "), *f.get(2)?);
-            let skip = mount.starts_with("/snap") || mount.starts_with("/var/lib/docker") || mount.starts_with("/boot")
-                || mount.starts_with("/usr/lib/wsl") || mount.contains("/.cache") || dev.starts_with("/dev/loop");
-            (kinds.contains(&kind) && !skip && seen.insert(dev.to_string())).then(|| (dev.to_string(), mount))
-        })
-        .take(8)
-        .collect()
-}
-
-fn statvfs(mount: &str) -> Option<(u64, u64)> {
-    let path = std::ffi::CString::new(mount).ok()?;
-    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid C string and a zeroed out-struct, as statvfs(3) takes them.
-    if unsafe { libc::statvfs(path.as_ptr(), &mut s) } != 0 {
-        return None;
-    }
-    let unit = s.f_frsize as u64;
-    let total = s.f_blocks as u64 * unit;
-    (total > 0).then(|| (total - s.f_bavail as u64 * unit, total))
-}
-
-/// Bytes read and written per block device, from /proc/diskstats.
-fn diskstats() -> HashMap<String, (u64, u64)> {
-    let text = std::fs::read_to_string("/proc/diskstats").unwrap_or_default();
-    text.lines()
-        .filter_map(|l| {
-            let f: Vec<&str> = l.split_whitespace().collect();
-            let sectors = |i: usize| f.get(i)?.parse::<u64>().ok().map(|s| s * 512);
-            Some((f.get(2)?.to_string(), (sectors(5)?, sectors(9)?)))
-        })
-        .collect()
 }
 
 fn default_iface() -> Option<String> {
@@ -431,8 +379,8 @@ async fn windows_child(children: Arc<Mutex<Children>>) {
 }
 
 /// Fold one line of Windows counters into a sample: the whole machine's CPU, memory and network,
-/// each drive's rates on its /mnt mount, the CPU temperature, and every display adapter. nvidia-smi's row stands for an
-/// NVIDIA adapter of the same name, because it carries the temperature.
+/// each drive's rates, the CPU temperature, and every display adapter. nvidia-smi's row stands for
+/// an NVIDIA adapter of the same name, because it carries the temperature.
 fn windows_into(s: &mut Value, w: &Value) {
     let Some(map) = w.as_object() else { return };
     let mut net = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
@@ -449,9 +397,9 @@ fn windows_into(s: &mut Value, w: &Value) {
                 s["mem"] = json!({"used": (total - v).max(0.0), "total": total});
             }
         } else if p.contains("\\logicaldisk(") && instance.len() == 2 && instance.ends_with(':') {
-            let mount = format!("/mnt/{}", &instance[..1]);
+            let letter = instance.to_uppercase();
             let key = if p.ends_with("read bytes/sec") { "read" } else { "write" };
-            if let Some(d) = s["disks"].as_array_mut().and_then(|ds| ds.iter_mut().find(|d| d["mount"] == mount.as_str())) {
+            if let Some(d) = s["drives"].as_array_mut().and_then(|ds| ds.iter_mut().find(|d| d["name"] == letter.as_str())) {
                 d[key] = json!(v.round());
             }
         } else if p.contains("\\network interface(") {
@@ -592,7 +540,7 @@ impl Desk {
 }
 
 /// The `metrics_sync` verb: only the node itself syncs, as only it reports.
-pub async fn sync_verb(desk: &Desk, swarm: Option<&str>, c: &Call) -> Result<Value, VerbError> {
+pub async fn sync_verb(desk: &Desk, history: &crate::history::Store, swarm: Option<&str>, c: &Call) -> Result<Value, VerbError> {
     let theirs: String = c.req("swarm")?;
     if swarm != Some(theirs.as_str()) {
         return Err(VerbError::permission(format!("swarm {theirs:?} is not this roster's swarm")));
@@ -602,8 +550,11 @@ pub async fn sync_verb(desk: &Desk, swarm: Option<&str>, c: &Call) -> Result<Val
     if !from.is_empty() && from != node {
         return Err(VerbError::permission(format!("metrics for {node} must come from {node}, not {from}")));
     }
-    let samples: Vec<Value> = c.arg("samples")?.unwrap_or_default();
-    Ok(desk.sync(&node, samples.into_iter().take(RING).collect(), c.arg("ssh")?, HOLD).await)
+    let list = |key: &str, most: usize| Ok::<Vec<Value>, VerbError>(c.arg::<Vec<Value>>(key)?.unwrap_or_default().into_iter().take(most).collect());
+    let have_coarse = history.add(&node, list("coarse", crate::history::KEEP)?, (now() * 1000.0) as u64);
+    let mut out = desk.sync(&node, list("samples", RING)?, c.arg("ssh")?, HOLD).await;
+    out["have_coarse"] = json!(have_coarse);
+    Ok(out)
 }
 
 /// Whether a call may read the page's figures: a plugin of this node, or Houston's plugin from another.
@@ -671,7 +622,7 @@ mod tests {
 
     #[test]
     fn windows_counters_fill_the_whole_machine_and_each_drive() {
-        let mut s = json!({"ts": 1.0, "cpu": 3.0, "disks": [{"mount": "/mnt/c", "used": 1, "total": 2}], "net": {"iface": "eth0"}});
+        let mut s = json!({"ts": 1.0, "cpu": 3.0, "drives": [{"name": "C:", "used": 1, "size": 2}], "net": {"iface": "eth0"}});
         let w = json!({"mem_total": 1000.0, "cpu_temp": 57.75, "\\\\capella\\processor(_total)\\% processor time": 42.04,
                        "\\\\capella\\memory\\available bytes": 400.0,
                        "\\\\capella\\logicaldisk(c:)\\disk read bytes/sec": 10.4, "\\\\capella\\logicaldisk(_total)\\disk read bytes/sec": 99.0,
@@ -681,7 +632,7 @@ mod tests {
         s["gpus"] = json!([{"name": "NVIDIA GeForce RTX 3060 Ti", "util": 5.0, "temp": 38.0}]);
         windows_into(&mut s, &w);
         assert_eq!((s["cpu"].clone(), s["mem"]["used"].clone(), s["cpu_temp"].clone()), (json!(42.0), json!(600.0), json!(57.8)));
-        assert_eq!((s["disks"][0]["read"].clone(), s["net"]["down"].clone()), (json!(10.0), json!(7.0)));
+        assert_eq!((s["drives"][0]["read"].clone(), s["net"]["down"].clone()), (json!(10.0), json!(7.0)));
         assert_eq!(s["gpus"][0]["temp"], 38.0, "nvidia-smi's row stands for its adapter");
         assert_eq!((s["gpus"][1]["util"].clone(), s["gpus"][1]["mem_total"].clone()), (json!(42.5), json!(16.0)), "an adapter nvidia-smi misses still shows");
         assert_eq!(s["gpus"][1]["temp"], 52.0, "with the temperature the Windows probe read");
@@ -692,6 +643,6 @@ mod tests {
         let mut p = Probe::default();
         p.sample(1.0, None, None);
         let s = p.sample(2.0, None, None);
-        assert!(s["mem"]["total"].as_u64().unwrap() > 0 && s["cpu"].is_number() && s["disks"].is_array(), "{s}");
+        assert!(s["mem"]["total"].as_u64().unwrap() > 0 && s["cpu"].is_number() && !s["drives"].as_array().unwrap().is_empty(), "{s}");
     }
 }

@@ -784,13 +784,22 @@ impl Convo<'_> {
         tasks.into_iter().find(|t| t["status"] == "in_progress").map(|t| t["subject"].clone())
     }
 
+    /// The subagents that run now. One that is read itself starts none that anybody lists.
+    fn agents(&self) -> usize {
+        if self.sidechain() {
+            return 0;
+        }
+        let (uuid, transcript, job) = (&self.who.uuid, self.path.as_deref(), self.who.job.as_deref());
+        crate::work::running_agents(&crate::work::Session { home: self.home, uuid, transcript, job, pid: self.who.pid })
+    }
+
     async fn answer(&self, page: Page, state: String, facts: Facts) -> Value {
         let settings = records::read_json(&self.home.settings());
         let context = facts.model.as_deref().zip(facts.used).map(|(model, used)| json!({"used": used, "limit": window_of(model, used, &self.launch, &settings)}));
         json!({
             "ok": true, "items": page.items, "start": (page.start > 0).then(|| self.cursor(page.start)), "end": self.cursor(page.end),
             "state": state, "queued": if state == "stopped" { vec![] } else { facts.queued }, "live": [], "model": facts.model, "effort": facts.effort.or_else(|| self.launch.effort.clone()),
-            "context": context, "task": self.task(),
+            "context": context, "task": self.task(), "agents": self.agents(),
         })
     }
 

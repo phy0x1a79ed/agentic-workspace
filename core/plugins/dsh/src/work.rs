@@ -129,9 +129,9 @@ impl Sessions {
         Ok(json!({"ok": true, "plan_mode": on}))
     }
 
-    /// The direct subagents of the session `row`, as `(id, mode, running, label)`.
-    pub async fn children(&self, row: &Value) -> Result<Vec<(String, String, bool, Option<String>)>, ForkError> {
-        let listed = self.fork.rpc("subagent.list", json!({"parentSessionId": text_of(row, "fork_session_id")})).await?;
+    /// The direct subagents of the fork session `parent`, as `(id, mode, running, label)`.
+    pub async fn children(&self, parent: &str) -> Result<Vec<(String, String, bool, Option<String>)>, ForkError> {
+        let listed = self.fork.rpc("subagent.list", json!({"parentSessionId": parent})).await?;
         let entries = listed["entries"].as_array().into_iter().flatten().filter(|e| e["kind"] == "child");
         Ok(entries
             .filter_map(|e| Some((e["id"].as_str()?.to_string(), e["mode"].as_str()?.to_string(), e["activity"] == "running", e["label"].as_str().map(str::to_string))))
@@ -140,7 +140,15 @@ impl Sessions {
 
     /// One subagent of `row` by id, as `(id, mode, running)`.
     pub async fn child(&self, row: &Value, id: &str) -> Result<Option<(String, String, bool)>, ForkError> {
-        Ok(self.children(row).await?.into_iter().find(|c| c.0 == id).map(|(id, mode, running, _)| (id, mode, running)))
+        Ok(self.children(&text_of(row, "fork_session_id")).await?.into_iter().find(|c| c.0 == id).map(|(id, mode, running, _)| (id, mode, running)))
+    }
+
+    /// When the fork made the session `id`. Its list names no time, so this is the age of the folder
+    /// that holds the session's log.
+    fn made_at(&self, id: &str) -> Option<i64> {
+        let folders = std::fs::read_dir(self.paths.home.join("sessions")).ok()?;
+        let made = folders.flatten().find_map(|cwd| std::fs::metadata(cwd.path().join(id)).ok()?.created().ok())?;
+        Some(made.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64)
     }
 
     /// The todos, the subagents and the background commands of a session.
@@ -152,11 +160,12 @@ impl Sessions {
         let todos: Vec<Value> = row["todos"].as_array().into_iter().flatten().map(|t| json!({"id": t["id"], "text": t["subject"], "state": t["status"]})).collect();
         // Rows with no end sort after those with one, so a subagent that ended counts as the oldest.
         let mut work: Vec<(Option<i64>, Value)> = vec![];
-        for (id, mode, running, label) in self.children(&row).await? {
+        for (id, mode, running, label) in self.children(&text_of(&row, "fork_session_id")).await? {
             let state = if running { "running" } else { "done" };
             let stop = running && mode == "continuable";
+            let started = self.made_at(&id);
             work.push((None, json!({"id": id, "kind": "agent", "title": label.unwrap_or_else(|| "subagent".into()), "detail": mode, "state": state,
-                                    "started_at": null, "ended_at": null, "can_stop": stop})));
+                                    "started_at": started, "ended_at": null, "can_stop": stop})));
         }
         for job in self.lifecycle.feed.jobs(&text_of(&row, "fork_session_id")).into_iter().filter(|j| j["kind"] != "subagent") {
             let state = work_state(job["status"].as_str().unwrap_or_default());
@@ -340,6 +349,7 @@ mod tests {
         all.push(json!({"id": "subagent-1", "kind": "subagent", "label": "dup", "status": "running", "startedAt": 1}));
         w.s.lifecycle.frame(&jobs(json!(all)));
 
+        std::fs::create_dir_all(w.s.paths.home.join("sessions/--w--/session-c1")).unwrap();
         let out = call(&w, "work", json!({})).await;
         assert_eq!(out["todos"], json!([{"id": "1", "text": "write it", "state": "in_progress"}, {"id": "2", "text": "test it", "state": "pending"}]));
         let work = out["work"].as_array().unwrap();
@@ -349,6 +359,7 @@ mod tests {
         assert_eq!(ids[3], "bash-29", "newest first");
         let by = |id: &str| work.iter().find(|x| x["id"] == id).cloned().unwrap();
         assert_eq!((by("session-c1")["can_stop"].clone(), by("session-c2")["can_stop"].clone(), by("bash-1")["can_stop"].clone()), (json!(true), json!(false), json!(false)));
+        assert!(by("session-c1")["started_at"].is_i64() && by("session-c2")["started_at"].is_null());
         assert_eq!((by("session-c1")["kind"].clone(), by("session-c1")["title"].clone(), by("bash-1")["kind"].clone()), (json!("agent"), json!("reviewer"), json!("task")));
 
         assert_eq!(call(&w, "work_stop", json!({"id": "session-c1"})).await, json!({"ok": true, "stopped": true}));
@@ -376,6 +387,7 @@ mod tests {
         let args = |agent: &str| json!({"session_id": R9, "agent": agent});
         let page = w.s.read(&args("session-c1"), &Who::default()).await.unwrap();
         assert_eq!((page["items"][0]["text"].clone(), page["state"].clone()), (json!("do the review"), json!("busy")));
+        assert_eq!(w.s.read(&json!({"session_id": R9}), &Who::default()).await.unwrap()["agents"], 1);
         assert!(page["end"].as_str().unwrap().starts_with("session-c1:"), "the cursor names the child");
         let (method, payload) = w.stub.calls().into_iter().find(|(m, _)| m == "subagent.history").unwrap();
         assert_eq!(method, "subagent.history");

@@ -70,7 +70,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 **Tony's words.** "houston has no way to retire sessions"
 
 - The chat's header has Retire, with one confirmation. It calls `reflection stop`, which also wakes the sessions that wait on this one.
-- The chat stays readable. A message to a session that has stopped resumes it.
+- The chat stays readable. A message to a session that has stopped resumes it, once Reopen in Houston brings the message box back.
 
 ## basic-listed, 2026-12-19
 
@@ -80,9 +80,7 @@ Every session on every harness lists the tool `basic`, beside `gateway` and `too
 
 ## files/zoom, 2026-12-19
 
-**Tony's words.** "images shown in file tab cant be zommed/panned"
-
-An image zooms by pinch, wheel or double tap, and pans with one finger or a drag. While it fits, a swipe still changes the tab. Fit brings the whole image back. `modules/files/Picture.svelte`.
+An image zooms by pinch, wheel or double tap, and pans with one finger or a drag. Fit brings the whole image back. `panel/Picture.svelte`.
 
 ## chat/attachments and chat/phone, 2026-12-19
 
@@ -133,11 +131,7 @@ An image zooms by pinch, wheel or double tap, and pans with one finger or a drag
 
 ## cases/session-tree, 2026-12-17 (first version, "We can iterate on the tree later")
 
-**Question.** How does Houston show how sessions relate to each other?
-
-**Tony's words.** "instead of like a flat list, I think my real work exists as like a DAG." "I'm really liking the radial tree view." "I really like what you did with the time going outwards radially." "We just do like a phylogenetic layout with horizontal lines being arc segments. That's good enough."
-
-**Design.** A phylogenetic tree: time runs outwards, related sessions are neighbours, and a branch leaves its parent's line. It is changed by tree/layout (its form and its controls) and tree/parents (its links).
+Replaced by `sessions-wheel` in `docs/houston-gui/DECISIONS.md`.
 
 ## cases/files-and-terminal, 2026-12-17
 
@@ -146,11 +140,11 @@ An image zooms by pinch, wheel or double tap, and pans with one finger or a drag
 **Tony's words.** "what I'm lacking is some way to manipulate files and run terminal commands through my phone, and I think this Houston should help us with that. That would allow me to do things like log into Codex". "We don't want to re-implement this for all 3 harnesses. That needs to be a Houston specific module." "option A for security makes sense. We may just want to have the page show like a tmux terminal."
 
 **Design.**
-- Two Houston modules, files and terminal, with a small part on every machine. The harness plugins provide nothing here.
-- The terminal shows a tmux session on the machine. It stays when the page closes, and a computer can attach to the same one. A row of keys gives what a phone lacks: Esc, Tab, Ctrl and the arrows.
-- Files: browse from the session's folder, open, edit, upload, download, rename, and delete after a confirmation. The editor is CodeMirror.
+- The terminal and the files that an agent shows have a small part on every machine. The harness plugins provide nothing here.
+- The terminal shows a tmux session on the machine, one per scope. It stays when the page closes, and a computer can attach to the same one. A row of keys gives what a phone lacks: Esc, Tab, Ctrl and the arrows.
+- Houston has no file browser and no editor. `exhibits-screen` in `docs/houston-gui/DECISIONS.md` dropped them.
 - Both work on every machine that is on, except alcor, which holds the sign-ins and approvals, and deneb, which is public.
-- A signed-in browser can send messages, use the terminal and change files. See § single-sign-in.
+- A signed-in browser can send messages, use the terminal and upload files. See § single-sign-in.
 
 ## cases/questions-plans-approvals, 2026-12-17
 
@@ -165,7 +159,7 @@ An image zooms by pinch, wheel or double tap, and pans with one finger or a drag
 - The harnesses' own question dialogs are soft-blocked with a line that says to use `basic`.
 - Plans come from the harness's own plan mode, which keeps its safeguards. The entry opens the plan's full markdown. Only the Approve button approves it, and a chat message sends it back. The agent compacts itself before it starts. `docs/houston-plan-mode/DECISIONS.md` holds the whole design. For Claude, the plugin finds that option in the dialog by its words and presses its number, and it presses nothing when the words do not match.
 - Approvals are awm's existing ones. Each keeps its own passkey tap in alcor's frame.
-- Plans and approvals enter the list by themselves and cannot be dismissed. The Plan switch drops a plan.
+- Plans and approvals enter the list by themselves and cannot be dismissed. "Drop the plan" beside Approve drops one.
 - Files that need no answer stay in the chat, as cases/images-and-files says.
 
 **Evidence.** Sending a plan back through a hook and approving one by key press each worked on mizar. Picking the option by its words worked in five of five approvals, kept the context, and pressed nothing in three mismatch tests. Details are in `STACK.md`. Codex's plan mode is read from its schema only.
@@ -186,15 +180,7 @@ An image zooms by pinch, wheel or double tap, and pans with one finger or a drag
 
 ## cases/workspace-view, 2026-12-17
 
-**Question.** How does Tony look around a session's workspace, and is a fork of VS Code worth it?
-
-**Tony's words.** "we probably also want the file and terminal viewer. So that's 4 elements." "light viewer it is."
-
-**Design.**
-- No fork of VS Code. Houston's files module is a light viewer: a folder list, files with code colouring and simple editing, a view of what the agent changed, and the terminal beside it. It builds on CodeMirror and follows cases/files-and-terminal.
-- A button that opens unmodified code-server on a desktop can come later.
-
-**Evidence.** code-server at phone size was unusable, and cost 0.7 to 1.5 GB of memory per open window. CodeMirror with its diff view is 177 KB and opened in under a second at phone size.
+Replaced by `exhibits-screen` in `docs/houston-gui/DECISIONS.md`, which drops the file viewer. Before that, Tony chose a light viewer over a fork of VS Code. code-server at phone size was unusable, and cost 0.7 to 1.5 GB of memory per open window.
 
 ## names/events, 2026-12-17
 
@@ -202,7 +188,7 @@ An image zooms by pinch, wheel or double tap, and pans with one finger or a drag
 
 **Tony's words.** "It's really like a space to share things." "instead of desk, which is pretty close, let's call it just events."
 
-**Design.** The module is called Events. The home page shows the entries of all sessions, and a session view shows only its own. It is not the event stream of a harness, so in code and docs write "Events module" where the two could be confused.
+**Design.** The screen is called Exhibits since `exhibits-screen` in `docs/houston-gui/DECISIONS.md`, and it shows the open session's own entries. The routes and the code keep the name events. It is not the event stream of a harness, so in code and docs write "Events module" where the two could be confused.
 
 ## cases/model-and-effort, 2026-12-17
 
@@ -216,15 +202,7 @@ An image zooms by pinch, wheel or double tap, and pans with one finger or a drag
 
 ## cases/new-session, 2026-12-17
 
-**Question.** How does Tony start a session from his phone?
-
-**Tony's words.** "can we have a harness selector -> this shows what models can select". On choosing a workspace: "no workspce, same as now".
-
-**Design.**
-- The form asks for machine, harness, model and effort, in that order. Each choice narrows the next: the harnesses installed on that machine, the models of that harness, the efforts of that model. It remembers the last choices.
-- The remaining allowance shows beside each harness. A model that cannot run now is greyed out with its reason.
-- The form does not ask for a workspace. The first message says what Tony wants, and the agent finds or creates the workspace.
-- A start opens the empty chat.
+Replaced by `new-session` in `docs/houston-gui/DECISIONS.md`.
 
 ## cases/notification, 2026-12-17
 
@@ -297,35 +275,11 @@ An image zooms by pinch, wheel or double tap, and pans with one finger or a drag
 
 ## layout, 2026-12-17
 
-**Question.** How do the parts sit on a phone and on a desktop?
-
-**Tony's words.** On a clickable mock: "A", good enough to build.
-
-**Design.** The mock is `docs/harness-chat/mock/index.html`.
-- Phone: a bottom bar with Tree, Events, New, Machines and Settings. A session replaces the screen, with Chat, Events, Status and Files as tabs that also swipe. The terminal is inside Files.
-- Desktop: with no session open, the tree fills the middle and all waiting events are on the right. An open session puts the tree or the events on the left, the chat in the middle, and Events, Status or Files on the right. The columns can be dragged. Machines shows in the middle.
-- For the tree in the build: fold fewer sessions by default, and narrow the sideways gaps as the view zooms in.
+Replaced by `docs/houston-gui/DECISIONS.md`: the bottom bars of `systems` and `status-view`, and `desktop`.
 
 ## tree/layout, 2026-12-18
 
-**Question.** What replaces the circular session tree, whose zoom pulls to the centre and where a running session is hard to find?
-
-**Tony's words.** "I want to change so that the center is on the left instead. Then the scroll goes vertically, and then time is still radial outwards." "sessions just get a single dot, and the dot is like current now." "as I zoom out, becomes more curved and then eventually turns into the full ring tree. It lets me see like the phylogeny of all projects."
-
-**Design.** This replaces cases/session-tree and the 90-degree arc of the first answer.
-- Zoomed in, each session has one row. Time runs left to right, the names stand in a column at the right, and the view scrolls up and down.
-- The rows go round: after the last one comes the first. They stand still when they all fit.
-- A session has one dot, at now or at its last activity. Its line starts where the session started, on its parent's line.
-- Time is squeezed: the last hour, day, week and month each get the same width.
-- A project groups the sessions that have no parent. The project with the latest running session comes first, and "No project" comes last.
-- Zooming out bends the rows until they close into a ring around one point. The order never changes.
-- In the ring, the sessions older than a week that are too small to read become one count per project. A tap on the count opens them. Rows never become a count.
-- The line has the colour of the project. The dot has the colour of the status. Houston keeps the list of projects, so a project has one colour on every device and for good.
-- "Running only" hides ended sessions and keeps the ended ancestors of running ones as faint lines.
-- "Find my chat" puts the open chat's row in the middle, up and down.
-- A session that starts or ends does not move the row at hand.
-
-**Where it landed.** `core/plugins/houston/pages/app/src/modules/tree/`.
+Replaced by `sessions-wheel` in `docs/houston-gui/DECISIONS.md`.
 
 ## tree/active, 2026-12-18
 
@@ -339,19 +293,11 @@ An image zooms by pinch, wheel or double tap, and pans with one finger or a drag
 - An ended session opens too. Houston finds the machine that holds its chat, and says so when none does.
 - The chat is always on screen. It starts with the last session that was open.
 
-**Where it landed.** The tap is in the tree module. The chat that is always on screen is not built (§ columns).
+**Where it landed.** `pages/app/src/home/`.
 
 ## columns, 2026-12-18
 
-**Question.** How do the tree, the permanent chat and the other panels share the screen?
-
-**Tony's words.** "I think we can go with 3 columns." "for the phone view, since there's like 3 panels, that means maybe something like on the bottom where you can just click between the 3."
-
-**Design.** This changes § layout.
-- Desktop: the tree on the left, the chat in the middle, and Events, Status and Files on the right, at all times.
-- Phone: one column at a time, with a bar at the bottom that switches between the three.
-
-**Where it landed.** Not built. Where New, Machines and Settings go on the phone is open.
+Replaced by `desktop` in `docs/houston-gui/DECISIONS.md`.
 
 ## single-sign-in, 2026-12-18
 
@@ -396,7 +342,7 @@ An image zooms by pinch, wheel or double tap, and pans with one finger or a drag
 **Tony.** "we need to differentiate read vs search hit" and "then cited > opened > started > same scope". On the confounders: "there are cases of cross misc opens. have a look at teh misc session and also find the plans for a general secretary agent... these will confound the opened by metric". On sessions with no project: "A".
 
 **Design.**
-- The main parent is the strongest link: cited, then opened, then started, then same scope. The first one opened wins a tie.
+- The main parent follows `sessions-wheel` in `docs/houston-gui/DECISIONS.md`: continued or seeded, cleared, started, then same scope. Cited and opened are links only.
 - Opened means that the session fetched that one journal in full. A search hit or a list does not count. A list once gave one session 88 parents.
 - A main parent is in the project where the session works. Tony, 2026-12-19: "the gen3d sessions are listed under awm project, despite working in avatar". A session once sat under its oldest ancestor's project. A link to another project shows for the selected session and places nothing, a citation included.
 - A session with no project, such as misc or the secretary, stands apart in its own group. The sessions it starts sit in their own projects. Selecting one shows the link. Between two sessions with no project, only a citation makes a main parent.

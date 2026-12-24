@@ -17,7 +17,7 @@ use crate::conv::{self, Failure, Target};
 use crate::fleet::Fleet;
 use crate::http::App;
 use crate::sessions::Snapshot;
-use crate::util::{cut, lock, now_ms};
+use crate::util::{cut, lock, now_ms, save};
 
 /// Closed entries kept in the state folder.
 pub const KEEP_CLOSED: usize = 500;
@@ -183,9 +183,7 @@ impl Events {
             let gone: HashSet<String> = closed.iter().take(extra).map(|(_, id)| id.to_string()).collect();
             kept.retain(|e| !gone.contains(&e.id));
         }
-        let tmp = self.file.with_extension("tmp");
-        let bytes = serde_json::to_vec(&*kept).map_err(|e| e.to_string())?;
-        std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, &self.file)).map_err(|e| format!("could not keep the entry: {e}"))
+        save(&self.file, &*kept).map_err(|e| format!("could not keep the entry: {e}"))
     }
 
     pub fn add(&self, new: New) -> Result<Entry, String> {

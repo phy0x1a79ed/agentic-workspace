@@ -472,7 +472,7 @@ impl Convo<'_> {
         if ends.is_empty() {
             return Ok(());
         }
-        let children = self.s.children(self.row).await?;
+        let children = self.s.children(self.row["fork_session_id"].as_str().unwrap_or_default()).await?;
         for end in &mut ends {
             let child = end.as_object_mut().and_then(|e| e.remove("child")).unwrap_or_default();
             if let Some(label) = children.iter().find(|c| child == c.0.as_str()).and_then(|c| c.3.clone()) {
@@ -491,15 +491,16 @@ impl Convo<'_> {
         }
     }
 
-    fn answer(&self, rows: Vec<Row>, start: Option<i64>, end: i64, facts: Facts, state: &str) -> Value {
+    async fn answer(&self, rows: Vec<Row>, start: Option<i64>, end: i64, facts: Facts, state: &str) -> Value {
         let queued: Vec<Value> = if state == "stopped" { vec![] } else { self.s.lifecycle.feed.queued(&self.fork_id).iter().map(queued_item).collect() };
+        let agents = self.s.children(&self.fork_id).await.ok().map(|c| c.iter().filter(|(_, _, running, _)| *running).count());
         let row_text = |k: &str| self.row[k].as_str().map(str::to_string);
         json!({
             "ok": true, "items": rows.into_iter().flat_map(|r| r.items).collect::<Vec<_>>(),
             "start": start.map(|s| self.cursor(s)), "end": self.cursor(end),
             "state": state, "queued": queued, "live": facts.live,
             "model": facts.model.or_else(|| row_text("model")), "effort": facts.effort.or_else(|| row_text("effort")),
-            "context": facts.context, "task": task_of(&self.row["todos"]),
+            "context": facts.context, "task": task_of(&self.row["todos"]), "agents": agents,
         })
     }
 
@@ -555,10 +556,10 @@ impl Convo<'_> {
             let state = self.state(running);
             let signs = Signs { state, queued: self.s.lifecycle.feed.queued(&self.fork_id), live: facts.live.clone() };
             let changed = first.as_ref().is_some_and(|f| *f != signs);
-            let Some(news) = news.as_mut().filter(|_| rows.is_empty() && !changed) else { return Ok(self.answer(rows, Some(from), end, facts, state)) };
+            let Some(news) = news.as_mut().filter(|_| rows.is_empty() && !changed) else { return Ok(self.answer(rows, Some(from), end, facts, state).await) };
             first.get_or_insert(signs);
             if !woken(news, &self.fork_id, deadline).await {
-                return Ok(self.answer(rows, Some(from), end, facts, state));
+                return Ok(self.answer(rows, Some(from), end, facts, state).await);
             }
         }
     }
@@ -587,7 +588,7 @@ impl Convo<'_> {
         let (rows, more) = self.back(&first, limit, 0).await?;
         let (rows, start) = self.newest(rows, more, limit);
         let state = self.state(facts.running.unwrap_or(running));
-        Ok(self.answer(rows, start, end, facts, state))
+        Ok(self.answer(rows, start, end, facts, state).await)
     }
 }
 

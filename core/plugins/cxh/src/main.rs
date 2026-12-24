@@ -1,6 +1,7 @@
 //! The cxh plugin: serves harness@1 as `harness-cx` over Codex sessions, which one Codex server
 //! per node hosts. `cxh hook <name>` and `cxh open <session>` are the command's other two uses.
 
+mod account;
 mod app;
 mod brief;
 mod catalogue;
@@ -67,7 +68,7 @@ async fn serve() -> anyhow::Result<()> {
         svc.verb(HARNESS_TOOL, verb, &spec.description, spec.params, move |c: Call| {
             let app = app.clone();
             async move {
-                let who = Who { session: c.caller_session().map(str::to_string), remote: c.remote(), houston: c.caller_plugin() == Some("houston") };
+                let who = Who { session: c.caller_session().map(str::to_string), remote: c.remote(), houston: c.caller_plugin() == Some("houston"), plugin: c.caller_plugin().is_some() };
                 let out = app.handle(verb, &c.args, &who).await?;
                 Ok::<_, VerbError>(if verb == "list" { awm_sight::Sight::of(&c).trim(out, "sessions") } else { out })
             }

@@ -110,6 +110,11 @@ pub trait Backend: Send + Sync {
     fn pooled(&self) -> bool {
         true
     }
+    /// The load of the cluster account the jobs run on, as `Provider::summary` shows it: what was last
+    /// read, never a wait. `None` for a host, whose load its own machine shows.
+    fn load(&self) -> Option<Value> {
+        None
+    }
     /// Hands the job over. Returns at once; completion arrives as a `Done`.
     async fn launch(&self, job: JobSpec) -> anyhow::Result<()>;
     /// Sign of life for a running job, from what the backend already knows (process alive,

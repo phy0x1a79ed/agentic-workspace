@@ -3,6 +3,8 @@
 //! `telemetry-node` is the part on every node that opts in.
 
 pub mod alcor;
+mod drives;
+pub mod history;
 pub mod metrics;
 pub mod node;
 mod quotas;

@@ -1,6 +1,7 @@
 //! One node's entry to the outsource market: runs bid rounds over the providers it reaches and keeps its own promises, across restarts when given a folder.
 //! Undirected rounds close one at a time, so each bid sees the awards before it.
 
+mod jobs;
 mod score;
 mod store;
 #[cfg(test)]
@@ -108,6 +109,10 @@ struct Watch {
 struct Promise {
     /// Its place in the order the promises were posted.
     seq: u64,
+    /// None on a promise kept by a build that did not record it, as is `started_ms`.
+    asked_ms: Option<u64>,
+    /// When the provider that holds it now took its job up.
+    started_ms: Option<u64>,
     ended_ms: Option<u64>,
     set: OfferSet,
     v: u32,
@@ -671,6 +676,11 @@ impl Inner {
         let p = self.promises.get_mut(id).unwrap();
         let old = std::mem::replace(&mut p.phase, phase);
         p.ended_ms = p.phase.is_final().then(now_ms);
+        match p.phase {
+            Phase::Started { .. } => p.started_ms = Some(now_ms()),
+            Phase::Open | Phase::Awarded { .. } => p.started_ms = None,
+            _ => {}
+        }
         if holder(&old).is_some() && holder(&p.phase).is_none() {
             self.line.extend(self.waiting.drain(..));
         }
@@ -786,6 +796,8 @@ impl Inner {
             id.clone(),
             Promise {
                 seq,
+                asked_ms: Some(now_ms()),
+                started_ms: None,
                 ended_ms: None,
                 set,
                 v,

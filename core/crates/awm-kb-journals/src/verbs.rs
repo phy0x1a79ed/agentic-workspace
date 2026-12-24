@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 use crate::caller::{hides_post, Who};
 use crate::channel::{count, nest, reply_targets, NewPost, Query};
-use crate::lineage::{fold_cites, stamp};
+use crate::lineage::{fold_cites, stamp, HANDOVER_KINDS};
 use crate::posts::Post;
 use crate::schema::JOURNAL;
 use crate::tags::parse_filter;
@@ -181,6 +181,7 @@ impl Journals {
             order,
             sight: sight.clone(),
             tags,
+            session: truthy_str(a, "session"),
         };
         let (mut posts, degraded, semantic) = if query.is_some() {
             let (mut posts, degraded, semantic) = self.search(&q).await?;
@@ -223,9 +224,7 @@ impl Journals {
     }
 
     pub async fn h_reads(&self, a: &Value, who: &Who) -> Result<Value> {
-        if who.peer() {
-            return Err(Fail::permission("a session's reads stay on its own node"));
-        }
+        Self::near(who)?;
         if let Some(many) = a.get("sessions").and_then(Value::as_array) {
             return Ok(json!({"opened": self.opens(session_ids(many), &who.sight()).await?}));
         }
@@ -414,15 +413,19 @@ impl Journals {
 
     fn local(who: &Who) -> Result<()> {
         if who.peer() {
-            return Err(Fail::permission("lineage stays on its own node"));
+            return Err(Fail::permission("lineage is written on its own node"));
         }
         Ok(())
     }
 
+    fn near(who: &Who) -> Result<()> {
+        who.reads_history().then_some(()).ok_or_else(|| Fail::permission("what a session opened and came from stays on its own node"))
+    }
+
     pub async fn h_lineage(&self, a: &Value, who: &Who) -> Result<Value> {
-        Self::local(who)?;
+        Self::near(who)?;
         if let Some(many) = a.get("sessions").and_then(Value::as_array) {
-            return Ok(json!({"edges": self.parents_of(session_ids(many))?}));
+            return Ok(json!({"edges": self.parents_of(session_ids(many), a.get("text").is_some_and(truthy) && !who.peer())?}));
         }
         let session = truthy_str(a, "session").or(who.session.clone()).ok_or_else(|| Fail::value("no calling session; pass session"))?;
         self.walk(&session, crate::lineage::MAX_EDGES, &who.sight()).await
@@ -431,7 +434,12 @@ impl Journals {
     pub async fn h_session_parent(&self, a: &Value, who: &Who) -> Result<Value> {
         Self::local(who)?;
         let how = truthy_str(a, "how").unwrap_or_else(|| "start".into());
-        let made = self.set_parent(&req_str(a, "session_id"), &req_str(a, "parent"), &how, &truthy_str(a, "node").unwrap_or_default(), None)?;
+        let (session, parent, node) = (req_str(a, "session_id"), req_str(a, "parent"), truthy_str(a, "node").unwrap_or_default());
+        let made = if HANDOVER_KINDS.contains(&how.as_str()) {
+            self.set_handover(&session, &parent, &how, &node, &req_str(a, "text"))?
+        } else {
+            self.set_parent(&session, &parent, &how, &node, None)?
+        };
         Ok(json!({"ok": true, "recorded": made}))
     }
 
@@ -536,7 +544,7 @@ pub fn specs() -> Vec<(&'static str, String, Value)> {
                 p("body", "string", true, "Free-text post content. Pass this argument LAST \u{2014} emit every other parameter before it.")])),
         ("fetch", "Fetch or search a scope's posts \u{2014} messages and journal entries. Pass project and scope for one channel (a literal scope needs its project: scope names repeat across projects); add query to rank posts by relevance (the search service's meaning and keyword match over each post's full text, best first, each hit with match.snippet \u{2014} a limit of ~10 is plenty; the reply's `semantic` says what ranked them: search, or none for a substring match); omit scope to search across scopes; a query returns each thread's first post with its comment count. tags filters with 'and' and '!' (e.g. tags='journal' for session logs, '!closed and complaint' for open complaints); post_id fetches one with its thread of comments. Without a query, tags='journal' reads newest-first (e.g. last 5 awm session logs: project='awm', tags='journal', limit=5).".into(),
          json!([p("project", "string", false, ""), p("scope", "string", false, ""), p("tags", "string", false, "A tag filter: names joined by 'and', '!' negates one."),
-                p("query", "string", false, ""), p("author", "string", false, ""), p("post_id", "string", false, ""),
+                p("query", "string", false, ""), p("author", "string", false, ""), p("session", "string", false, "Only the posts that cover this session. Not with query."), p("post_id", "string", false, ""),
                 p("limit", "integer", false, ""), p("offset", "integer", false, ""), p("before_ts", "string", false, ""),
                 p("order", "string", false, "'asc' (oldest-first) or 'desc' (newest-first). Default: 'desc' for tags='journal', else 'asc' within one scope.")])),
         ("reads", "The journals a session read through fetch, newest first: the candidates to cite at debrief. Also lists the citations its own journals already make. `opened` is when the session first asked for that one journal, and null when only a list or a search handed it over. session defaults to yours.".into(),
@@ -579,9 +587,9 @@ pub fn specs() -> Vec<(&'static str, String, Value)> {
         ("precedent_import", "Import precedence.db once: each decision becomes a workspace post tagged precedent, its notes comments, its supersedes replies. A rerun adds nothing. dry_run reports without writing.".into(),
          json!([p("path", "string", false, "The precedence.db to read. Default: this node's."), p("dry_run", "boolean", false, "")])),
         ("lineage", "A session's lineage, walked forward only: the session that started it (or that it was before a clear), that session's parent and so on, and the journals its debrief cites, then what those sessions came from. session defaults to yours.".into(),
-         json!([p("session", "string", false, ""), p("sessions", "array", false, "Session ids. Answers instead with the parents of them all, without the citations.")])),
-        ("session_parent", "Record who started a session, or which session it was before a clear. For reflection and the harness, not agents. The first link wins.".into(),
-         json!([p("session_id", "string", true, ""), p("parent", "string", true, ""), p("how", "string", false, "start or clear. Default start."), p("node", "string", false, "")])),
+         json!([p("session", "string", false, ""), p("sessions", "array", false, "Session ids. Answers instead with the parents of them all, without the citations."), p("text", "boolean", false, "With sessions: also give the text of each handover.")])),
+        ("session_parent", "Record who started a session, or which session it was before a clear. For reflection and the harness, not agents. An earlier session that handed its work over (continued or seeded) stands beside that link, with the text it gave. The first of each wins.".into(),
+         json!([p("session_id", "string", true, ""), p("parent", "string", true, ""), p("how", "string", false, "start, clear, continued or seeded. Default start."), p("node", "string", false, "Where the session runs."), p("text", "string", false, "What was handed over, for continued and seeded.")])),
         ("lineage_import", "Copy the parent links reporting kept (its session_parents table) once.".into(),
          json!([p("path", "string", true, "The reporting work database to read.")])),
     ]
