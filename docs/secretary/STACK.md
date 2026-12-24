@@ -10,7 +10,7 @@ Tony, 2026-12-17: "I want like a special persistent agent for me that could act 
 
 ## Current
 
-None. The plan for steps 1 and 2 (the secretary seat, seats in Houston) is being written.
+Building steps 1 and 2. Tony approved the plan on 2026-12-23: /home/tony/.claude/plans/gentle-mapping-rabbit-of-fc6df483-b309-4e40-9147-604aa02ea3c5.md (T1 to T19, mirrored in the todo list). It adds: the secretary sees everything and changes itself, except its gate, which waits for Tony; reads and drafts only, no Send yet; it runs in Tony's account for now. The exhibits/design session's Seats mock changes (journal 3dac90ed, mock version 1798081726-0885) are folded in.
 
 ## Waiting on the user
 
@@ -54,7 +54,7 @@ Both builders finished on 2026-12-19 and were retired on 2026-12-20 at Tony's re
 - Fixes from the reviews, not checked: the unlocked app stays open for 30 s after leaving it, the pairing prompt does not name the relay, setup does not ask for the battery exemption, and the plugin needs an account of its own.
 - License: 107 upstream files carry BUSL-1.1 headers, the first from August 2026, while LICENSE and README say GPL-3.0. 105 of them are in Opus's build, the Keystore code included. Upstream has no BUSL text in the repository.
 - 2026-12-23: the pause (31af1a39 on feat/opus, unpushed) is installed on Tony's phone as versionCode 2 (sha 238605b1…b6c). The pairing held. Only the pause tests and the touched tests ran on it.
-- Running: a subagent rebuilds the acceptance tests to run in under 10 minutes serial, by moving the clock and starting from snapshots. It commits on feat/opus and reports once.
+- Running: a subagent rebuilds the acceptance tests. 42 tests became 20, one serial run took 662 s, uncommitted in projects/authenticator/opus. Plan mode paused it; it was told on 2026-12-23 to finish (CPU limit, fold r21 into r18, two cold runs under 600 s, walk-release, commit on feat/opus) and report once.
 - The signing keys of Opus's build are copied to mizar, `~/.local/share/latchkey-signing/` (0700), and still on altair.
 
 ## Closed
