@@ -137,6 +137,11 @@ check "a failed deploy keeps the restart pending" '! FAKE_FAIL=1 deploy >/dev/nu
 check "the binary lands at <AWM_DIR>/bin/hello" '[ "$("$node/.awm/bin/hello")" = "hello two" ]'
 check "the next deploy restarts the pending plugin" 'deploy | grep -q -- "--reload-restart hello$" && [ ! -e "$node/.awm/bin/.hello.restart" ]'
 check "an unchanged plugin is not replaced or restarted" '! deploy | grep -q -- "--reload-restart"'
+mkdir -p "$tmp/protected/hello"; rm "$node/.awm/bin/hello"
+check "a protected plugin is left alone and named when behind" \
+    'AWM_PROTECTED_DIR="$tmp/protected" deploy | grep -q "hello: BEHIND" && [ ! -e "$node/.awm/bin/hello" ]'
+pv hello > "$tmp/protected/hello/version"
+check "a current protected plugin is not named" '! AWM_PROTECTED_DIR="$tmp/protected" deploy | grep -q BEHIND'
 echo four > "$node/core/plugins/hello/x"; commit "hello four"
 check "a stale plugin pin stops the deploy" 'out="$(deploy 2>&1)"; [[ $out == *"hello.pin names"*"refresh-pins.sh"* ]]'
 rm "$node/scripts/plugins/hello.pin"; commit "no pin"
