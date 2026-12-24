@@ -326,7 +326,7 @@ impl Host {
             }
             End::Refused(why) => {
                 let told = run.door.ask("refused", &run.host).await;
-                let why = said(why);
+                let why = said(why.trim_end_matches('.').to_string());
                 self.end(run).await;
                 let asked = if told.is_ok() { "Tony was asked to check it in the vault" } else { "Tony could not be told: tell him" };
                 Err(seat(format!("the site refused this login: {why}. {asked}. Do not try it again until he has.")))
