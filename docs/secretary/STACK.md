@@ -10,11 +10,10 @@ Tony, 2026-12-17: "I want like a special persistent agent for me that could act 
 
 ## Current
 
-name
+order
 
 ## Waiting on the user
 
-- name: asked again on 2026-12-23 with options Iris (recommended), Milo, Wren, his own pick, or later with the secretary.
 - authenticator trial: step 1 passed on 2026-12-23. Latchkey is on his phone (SM-S942W, Android 17), installed by USB through capella. He said "looks good". Step 2 is set up (cloud dev 7216193, authenticator feat/opus b0515cc3). Tony paired at 16:04 on 2026-12-23. `status` was refused (403) after the pairing, and the deploy subagent is finding why. Tony, 2026-12-23: "set without fingerprint, unlock with fingerprint for the awm lock on latchkey". A subagent added that pause (versionCode 2). Its full run was stopped on Tony's word. Next: install versionCode 2 on his phone through capella (adb.exe at C:\Users\phybe\latchkey\platform-tools, needs the phone on USB). Then start a subagent that rebuilds the acceptance tests to finish in under 10 minutes, with the clock moved and not waited on, a set-up phone restored from a snapshot, and parallel emulators if needed, while the driver still acts only through the real app. Then test open, confirm, never and the pause on the real phone, which needs a caller standing in for the browser: the relay on deneb at latchkey (direct) and latchkey-cf (through Cloudflare) under his domain, his choice A on 2026-12-23, through the deneb_station role in scope `cloud/latchkey-relay`. Also the plugin on alcor under its own account, and latchkey-sync on capella. He pairs once it is ready.
 - Tony renews mizar's Claude sign-in by hand between 2026-12-19 and 2026-12-22, because `credentials` will not exist by then. He was told on 2026-12-17.
 
@@ -31,7 +30,6 @@ name
 
 ## Stack (top first)
 
-- name: "I want like a real person name."
 - order: how it ships beside the Houston build.
   - Found on 2026-12-21: an agent in the gateway's account can ask the authenticator for codes in the browser plugin's name, with `keys/plugins/browser.key` or with `keys/node.key`. Real logins stay at confirm or never until awm closes both. That takes two changes: the browser plugin gets an account of its own, and the SDK admits callers of `authenticator-codes` only against a pinned browser key. The same hole applies to the `secrets` plugin's design.
   - Found on 2026-12-23: the gateway's account on alcor has passwordless sudo, so any agent there can read the plugin's `pairing.json`, whatever account the plugin runs under. Closing this is Tony's call.
@@ -70,5 +68,7 @@ Both builders finished on 2026-12-19 and were retired on 2026-12-20 at Tony's re
 - The signing keys of Opus's build are copied to mizar, `~/.local/share/latchkey-signing/` (0700), and still on altair.
 
 ## Closed
+
+- name, 2026-12-23: later, with the secretary.
 
 - gate, action-window, peers, passwords, handles, authenticator, sign-ins, purchases, accounts, watching, memory, sight, distance

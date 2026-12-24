@@ -210,3 +210,13 @@ This file holds one section per closed topic of the helper agent interview, in t
 - Tony works out the rest with the secretary once it runs: what the form holds, and when the secretary may read an original.
 
 **Where it landed.** Design only.
+
+## name, 2026-12-23
+
+**Question.** What is the secretary called?
+
+**Tony's words.** "I want like a real person name." Given Iris, Milo, Wren, his own pick, or later, he chose "E": later.
+
+**Design.** The secretary starts under a working name. Tony and the secretary pick its real person name together once it runs.
+
+**Where it landed.** Design only.
