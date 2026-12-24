@@ -21,7 +21,14 @@ Tony, 2026-12-17: "I can't use the Claude app and Claude like remote control to 
 
 The build runs release by release. Tony, 2026-12-17: "just get something up and running. will need to iterate through use anyways".
 
-No interview topic is open. The Events, artifacts and files questions belong to the redesign: Tony, 2026-12-23: "a redesign is underway dont worry about this". This session takes his fixes as they come.
+Topic now: **phone/bars**. Tony, 2026-12-23: "in the mobile scrolling, hides and unhides the top bars for the mobile window. And I'd like for that to not happen somehow", then "For the title and search bars, though, probably need to talk more before taking action." Change nothing before he decides.
+
+- Two bars hide on scroll: Chrome's own toolbar, and Houston's title bar, which hides by decision (`docs/houston-gui/DECISIONS.md`, `app.away` in `Thread.svelte`). He has not said whether the second one bothers him.
+- He uses Chrome on Android. It offered no install, and "Add to home screen" made a shortcut that opens in plain Chrome.
+- Likely cause, not proven on his phone: `index.html` links the manifest without `crossorigin="use-credentials"`, so Chrome asks for it without the sign-in cookie. Without the cookie, `/manifest.webmanifest` and the icons answer 401. The manifest itself asks for `standalone`.
+- Options: serve the manifest and the icons without sign-in, or link the manifest with the cookie, and then install again. An app of our own that wraps the page is the fallback.
+
+The other Events, artifacts and files questions belong to the redesign: "a redesign is underway dont worry about this".
 
 State, 2026-12-22:
 - **Live:** awm release 1c790fd8, with messages that go in between steps on Codex and DeepSeek, long agent messages cut to four lines, the sender on waiting messages, a context bar that drops at a compaction, a line per subagent start and end, the task on the working line, take-back, the messages between steps and the multiline scroll fix, server-side chat drafts, weekly quota tracking and the slash menu. Houston runs on mizar as a core plugin at https://houston.tony-xy-liu.com; houston-node runs on mizar, altair, capella and lyra; stt runs on alcor as its own user with its own rootless Docker, signed in, "the dictation is ready". Cloud dev fd74055, release 11e0ca0. altair's plugin list was edited in place (its playbook would drop LOADOUT_WRITE); the copy before is `.awm/config.toml.pre-houston`. lyra's and capella's lists gained `cxh` and `houston-node` in place on 2026-12-20, with `DSH_OPENROUTER_PROVIDER = "morph/fp8"` in `[env]` as on mizar (copies `.awm/config.toml.pre-harnesses-20261220`); the cloud inventory holds neither, so a cloud awm_config run drops them.
@@ -182,6 +189,8 @@ Run Rust builds and tests on altair. The page's browser checks are in `~/.local/
 - From journal-sync/plan, 2026-12-17: a node's journals can be read while it is off, from alcor's copy (not alcor's own). Private projects are hidden from sessions outside them, and private journals open for 8 hours on Tony's approval. So the session tree's server must be allowed to read the private projects' links, and that approval must appear in Events.
 
 ## Workers
+
+- secretary/design (a session, not a subagent) was asked on 2026-12-23, with Tony's OK, to make his Houston lines to the Secretary arrive untagged. That also cures the dictated message that stays as a waiting box. It is to report to Tony or to this session when live.
 
 No implementation workers are running. Browser checks for drafts covered switching devices and retrying an old message after a newer draft arrived.
 
