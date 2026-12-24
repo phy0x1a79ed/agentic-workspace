@@ -30,6 +30,7 @@ This doc holds a session's id, the id of its task, its lifecycle from start to r
   4. The coordinator renames itself to the task name with `reflection rename`, for legibility (R56).
   5. Tony joins a session to a running task, as in R52 path 3, with the prompt `claim task <id>`. cch's prompt hook makes the claim, and the session calls nothing. A job keeps its card across a `/clear`: the new session takes the old one's place. Tony: "Job keeps its card" (2026-11-09). awm tells the task's main session that it joined. The main session is the coordinator, or the one session of a simple task. Tony: "Lets aim for b actually. The coordinator or main session should know when thjs happens" (2026-11-01).
 - **R13.** Each session records the id of the session that started it. A session that clears itself gets a new id, with the old id as its parent. One parent link covers both a clear and a `start_other`.
+  - A session can also continue from a session that did not start it. `continues_from` names that one, and Houston's tree branches there. The default is the starter. It is a separate link, because trust and reports go by the starter. Tony: "continues from with default option set to self" (2026-12-24).
 
 ### Lifecycle
 

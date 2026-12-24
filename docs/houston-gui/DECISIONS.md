@@ -92,7 +92,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - A project's name is white on a band in its colour, from "now" to the right edge. The name of the project in view stays under the time line until the next one pushes it out, and it covers the nodes that pass under it. Neighbours have clearly different colours. A project keeps the colour it got first, on every device. Houston gives a new one a colour far from its neighbours'. A project with nothing active is left out, except in a search or a selection. Warm agents are not sessions.
 - A live session shows its name. A full dot needs Tony, and a ring is fine alone. Ended sessions that sit together fold into one thin line in the order of time, with a dim count. A tap opens the names. There are no filters.
 - A small pie of the projects shows the place on the wheel. It grows towards the centre under a finger, and a drag turns the wheel.
-- A branch means "this work came from that work". It comes from `basic continue` or "Seed new session", a cleared chat, a start by another session, and last the session before it in the same scope. The card then says "Same scope, not recorded".
+- A branch means "this work came from that work". It comes first from the session that `continues_from` names (Tony, 2026-12-24), then from `basic continue` or "Seed new session", a cleared chat, a start by another session, and last the session before it in the same scope. The card then says "Same scope, not recorded".
 - `basic continue` returns the old session's last journal, its open tasks and the end of its chat. "Seed new session" in Status does the same. Both record the parent and keep what they handed over.
 - Likeness is the average vector of a session's journals with its project's average taken off, because otherwise everything in a project sounds alike. A session with no journal uses its first message. A project with one short session lands close to chance.
 - A journal's title can name a private project, so the card and the server check titles too.
@@ -146,8 +146,8 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 **Tony's words.** "lets just drop file browser, diff, and terminal (move terminal to somewhere else that's global and have an "open terminal in workspace" button in status." "so all are exhibits". "do not have a banner above text entry for questions." "when anwered these should be filled in so that the chat can read consistently".
 
 **Design.** This replaces the Events and Files tabs of `docs/harness-chat/DECISIONS.md`.
-- Exhibits, beside Status, lists what waits for Tony, then what came before. How one exhibit looks inside is for the scope awm/exhibits.
-- The chat shows a question or a plan as one line, which opens it in Exhibits. An answered line is filled in. The agent withdraws a question that the chat has answered.
+- Exhibits, beside Status, is a gallery of the project, whose first group holds what waits for Tony. `docs/exhibits/DECISIONS.md` has its design.
+- The chat shows a question or a plan as one line, which opens the entry itself. An answered line is filled in. The agent withdraws a question that the chat has answered.
 - The count of what waits is on the arrow and on Exhibits.
 - There is no file browser, diff or editor. A file or picture that an agent shows still opens.
 - A terminal belongs to a scope, or to a machine when it opens from Network. It folds below the chat on a desktop, and takes the place of the message box on a phone. Each is its own tmux session, so it is still there after it closes. The down arrow and Ctrl+D at a prompt both leave it running. The power button ends it, here and beside the button in Status. A scope's terminal ends with the last session of that scope.

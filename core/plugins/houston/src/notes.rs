@@ -11,8 +11,13 @@ const CLOSE: &str = "</houston-note>";
 const DICTATED: &str = "This message was dictated, so it can hold misheard words. A misheard word can usually be worked out from the \
 context. Ask about a word that makes no sense and that you cannot work out.";
 
+const COMMENT: &str = "The person tapped this spot of the exhibit and wrote the comment. When `picture` is set, the verb patch of the tool \
+exhibits gives the picture around the spot.";
+
 pub enum Note<'a> {
     Dictated,
+    /// Where in an exhibit the person's comment points, as JSON.
+    Comment(&'a str),
     /// The handover of the session `id` of `node`.
     Seed { node: &'a str, id: &'a str, text: &'a str },
 }
@@ -21,6 +26,7 @@ impl Note<'_> {
     fn written(&self) -> String {
         match self {
             Note::Dictated => format!("\n\n{OPEN} kind=\"dictated\">{DICTATED}{CLOSE}"),
+            Note::Comment(spot) => format!("\n\n{OPEN} kind=\"comment\">{COMMENT}\n{}\n{CLOSE}", escaped(spot)),
             Note::Seed { node, id, text } => format!("\n\n{OPEN} kind=\"seed\" node=\"{node}\" session=\"{id}\">\n{}\n{CLOSE}", escaped(text)),
         }
     }

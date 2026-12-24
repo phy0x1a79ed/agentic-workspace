@@ -64,6 +64,7 @@ const PARENTS: Param = param("parents", "boolean", "Drive: make the missing fold
 
 const DRIVE: &[Action] = &[
     OPEN,
+    action("open", "reconnect", "sign a Google drive in again when its connection is broken. It answers the page Tony approves; call again with the address that page returned to", &[param("answer", "string", "Reconnect: the whole address the page returned to.")], false),
     CLOSE,
     action("get", "ls", "a folder's entries", &[PATH, param("recursive", "boolean", "Ls: every entry below the folder."), LIMIT], true),
     action("get", "stat", "one entry", &[PATH], false),
@@ -107,6 +108,17 @@ impl Names {
 
     async fn find(&self, call: &Call, verb: &str, key: &str, name: &str) -> Option<Value> {
         self.get(call, verb, key).await.into_iter().find(|r| r["name"] == name)
+    }
+}
+
+/// social's rows of one listing, each probed now, with `live` and the `error` of one that does not answer.
+async fn probed(call: &Call, least: Level, verb: &str, key: &str) -> Vec<Value> {
+    if call.level() < least {
+        return vec![];
+    }
+    match backend(call, "social", verb, json!({"probe": true}), None, 120).await {
+        Ok(out) => out[key].as_array().cloned().unwrap_or_default(),
+        Err(e) => vec![json!({"name": "social", "live": false, "error": e.message})],
     }
 }
 
@@ -164,6 +176,10 @@ impl Kind for Inbox {
             return vec![];
         }
         self.names.get(call, "tony_accounts", "accounts").await.into_iter().map(|r| json!({"name": r["name"], "platform": r["platform"], "via": r["via"]})).collect()
+    }
+
+    async fn check(&self, call: &Call) -> Vec<Value> {
+        probed(call, Level::Trusted, "tony_accounts", "accounts").await
     }
 
     async fn act(&self, ask: Ask) -> Result<Value, VerbError> {
@@ -241,8 +257,16 @@ impl Kind for Drive {
         out["buckets"].as_array().into_iter().flatten().map(|r| json!({"name": r["name"], "drive": r["kind"], "root": r["root"]})).collect()
     }
 
+    async fn check(&self, call: &Call) -> Vec<Value> {
+        probed(call, Level::Cooperative, "buckets", "buckets").await
+    }
+
     async fn act(&self, ask: Ask) -> Result<Value, VerbError> {
         match ask.verb.as_str() {
+            "open" if ask.action == "reconnect" => {
+                let given = args(&ask.call.args, &[("answer", "answer")], &[("bucket", json!(ask.named()?))]);
+                return backend(&ask.call, "social", "bucket_reconnect", given, None, 120).await;
+            }
             "open" => return handle(&ask, "buckets", "buckets", "drive").await,
             "close" => return Ok(json!({"closed": ask.named()?})),
             _ => {}
@@ -325,7 +349,7 @@ mod tests {
         for kind in ["inbox", "drive"] {
             for action in ["create", "start", "claim"] {
                 let e = svc.call("open", json!({"kind": kind, "name": "gmail", "action": action, "_caller_trust": "trusted"})).await.unwrap_err();
-                assert!(e.message.contains(&format!("open on a {kind} takes action open, not '{action}'")), "{e}");
+                assert!(e.message.contains(&format!("open on a {kind} takes action open")) && e.message.contains(&format!("not '{action}'")), "{e}");
             }
         }
     }

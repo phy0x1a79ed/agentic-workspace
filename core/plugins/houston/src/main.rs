@@ -3,9 +3,13 @@
 //! Houston uses a dedicated loopback port so its own sign-in governs access independently of gateway trust.
 
 mod basic;
+mod comments;
 mod conv;
 mod drafts;
 mod events;
+mod expiry;
+mod exhibits;
+mod exhibits_tool;
 mod facts;
 mod files;
 mod fleet;
@@ -71,7 +75,10 @@ async fn main() -> anyhow::Result<()> {
         prefs: settings::Prefs::open(state_dir.join("settings.json"))?,
         models: Default::default(),
         facts: Default::default(),
+        expiry: expiry::Expiry::open(state_dir.join("sign-ins-seen.json")),
         seats: Default::default(),
+        exhibits: exhibits::Exhibits::open(&state_dir),
+        comments: comments::Comments::open(&state_dir),
         fleet,
         settings,
     });
@@ -90,7 +97,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(async move { early.tree.get(http::DAYS_DEFAULT, &early.sessions.current(http::FRESH).await).await });
 
     let status = app.clone();
-    let service = basic::register(service, app.clone());
+    let service = exhibits_tool::register(basic::register(service, app.clone()), app.clone());
     service
         .verb("houston", "status", "Where Houston listens, which page version it serves, and whether each node answered last.", json!([]), move |_call: Call| {
             let app = status.clone();

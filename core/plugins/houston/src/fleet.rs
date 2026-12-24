@@ -243,12 +243,16 @@ pub mod tests {
         pub calls: Mutex<Vec<(String, String, String, Value)>>,
         /// The far ends of the terminals opened: what the browser typed comes out of `.0`, and `.1` sends bytes back.
         pub terminals: Mutex<Vec<FarEnd>>,
+        /// Answers a tool's verb before the scripts do.
+        pub desk: Mutex<Option<Desk>>,
     }
+
+    pub type Desk = Box<dyn Fn(&str, &str, &Value) -> Option<Value> + Send>;
 
     impl Fake {
         pub fn new(nodes: &[(&str, bool)]) -> Arc<Fake> {
             let nodes = nodes.iter().map(|(n, up)| (n.to_string(), *up)).collect();
-            Arc::new(Fake { nodes, scripts: Mutex::default(), stalls: Mutex::default(), voice: Mutex::default(), calls: Mutex::default(), terminals: Mutex::default() })
+            Arc::new(Fake { nodes, scripts: Mutex::default(), stalls: Mutex::default(), voice: Mutex::default(), calls: Mutex::default(), terminals: Mutex::default(), desk: Mutex::default() })
         }
 
         pub fn say(&self, node: &str, verb: &str, answer: Value) {
@@ -272,6 +276,9 @@ pub mod tests {
         }
 
         async fn call(&self, tool: &str, verb: &str, args: Value, node: &str, _timeout: Duration) -> Result<Value, CallError> {
+            if let Some(answer) = self.desk.lock().unwrap().as_ref().and_then(|desk| desk(tool, verb, &args)) {
+                return Ok(answer);
+            }
             self.calls.lock().unwrap().push((node.into(), tool.into(), verb.into(), args));
             let stall = self.stalls.lock().unwrap().get(node).copied();
             if let Some(wait) = stall {

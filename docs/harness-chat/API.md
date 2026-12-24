@@ -115,12 +115,57 @@ A handover is markdown of at most 24,000 characters: the last journal, the open 
 
 `basic continue` answers `{ok, node, session_id, title, text, recorded}`, and only a trusted session. `recorded` is false when the parent could not be recorded, and the text is good all the same.
 
+## The tool `exhibits`
+
+Houston's plugin serves a third tool, `exhibits`, with which agents arrange what their project shows. Houston takes the project and the scope from the calling session. It refuses a session of no project and a session that is not trusted. No verb changes or deletes the file that an exhibit shows.
+
+| Verb | Arguments | Does |
+|---|---|---|
+| `present` | `path`, `title?`, `group?`, `icon?`, `before?`, `after?` | adds an exhibit at the top of its group and exposes it in the scope. The same `path` again updates the exhibit in its place |
+| `ls` | `group?`, `all?` | the groups, and the exhibits that the scope shows |
+| `find` | `query`, `all?` | the exhibits whose place or path holds every word |
+| `grep` | `pattern`, `place?`, `ignore_case?`, `all?` | the lines of the exhibits' files that match, at most 100 |
+| `mv` | `place`, `to?`, `icon?`, `before?`, `after?` | renames, regroups or reorders |
+| `rm` | `place` | takes an exhibit or an empty group out of the project |
+| `expose`, `hide` | `place` | changes what the scope shows. A group stands for all it holds |
+| `group` | `group`, `title?`, `icon?`, `before?`, `after?` | makes or changes a group |
+| `icons` | `query`, `limit?` | names of Tabler icons, by meaning |
+| `patch` | `id` | puts the picture of a comment's spot on the agent's machine and answers its `path` |
+
+- A place is `group/title`, or the exhibit's id. `all` adds the exhibits that the scope does not show.
+- A `path` is absolute on the agent's machine, or `project:group/title` for an exhibit of another project on the same machine.
+- A new group needs an `icon` that names a Tabler icon exactly. Houston never picks one.
+- A project that is not private refuses a private file and an exhibit of a private project.
+
+## Exhibits
+
+Each checkout holds the project's exhibits in the tracked folder `exhibits/`. Houston writes the files through `houston-node`, and the agent commits them. One file per exhibit and per group lets two branches merge without a conflict.
+
+- `x<8 hex>.json` is `{title, group, pos, at, source}`. The highest `pos` comes first.
+- `g<8 hex>.json` is `{title, icon, pos}`. The lowest `pos` comes first.
+- `source` is `{scope, path}` for a file of a checkout, `{node, path}` for a file outside the project, or `{project, exhibit}`.
+
+After a merge, two groups of one title show as the older one, and two exhibits of one source show as the newer one. A link to either id opens the one that shows.
+
+The path of a scope is looked up in that scope's checkout, then in the reader's own, then in the hub's. An exhibit so follows the live file while its scope exists, and the merged copy after. The hub is the scope `dev` where the project has one, else the default branch.
+
+The mask is the set of ids that a scope exposes. `scopes` keeps it in its database, outside git, and the hidden verb `scope exhibits` answers only the plugin `houston`. A new scope exposes nothing. The mask ends when the scope completes or is deleted.
+
+A link `[text](x:<place>)` in the text of `ask`, `show` or `edit` is stored with the exhibit's id, so a rename does not break it. A place that does not exist refuses the call. A link in code stays as written.
+
+**WARNING** An exhibit's page is a file that an agent wrote, so it never runs as Houston. The route `sealed` answers HTML and SVG with a `Content-Security-Policy` of `sandbox allow-scripts` and no network. The page runs its own scripts, and it reaches neither the cookie, the storage, the API nor any other address. A page has to hold its libraries and data inline.
+
+## Comments
+
+A comment on a spot goes to the session as a message: a quote with a link to the exhibit, the person's words, and a `comment` note with the spot. Houston keeps the newest 300 pictures in its state folder. While the session's plan waits for an answer Houston holds the comment, because a message would reject the plan. It sends the comment once the plan has its answer.
+
 ## Houston's notes to the agent
 
 Houston adds a note at the end of a message for what only the agent needs. The form is `\n\n<houston-note kind="dictated">…</houston-note>`. The note comes last, because a message that starts with a tag shows as a system line. Houston writes the notes and takes them out again: every `user` item, waiting message and taken-back text that passes through Houston loses its notes, and so do the names and details that a harness makes from a message. The item gains `dictated: true` or `seeded: {node, id}` instead. A message from an agent keeps its text as it is, so that no agent can hide words from the page. A person's own text that holds such a tag gets a `\` in the tag, which Houston takes out again. A slash command takes no note.
 
 - `dictated` says that the message was dictated, that a misheard word can usually be worked out, and that the agent should ask about one that makes no sense.
 - `seed` carries the `text` of a handover, with the attributes `node` and `session`.
+- `comment` carries `{exhibit, title, path, picture, spot}` as JSON. `spot` depends on what was tapped, such as the words around a sentence, the data row of a figure's mark, or the element of a page. `picture` is the `id` for `exhibits patch`.
 
 ## Events
 
@@ -178,6 +223,11 @@ Require Houston's own `Origin` for every POST and WebSocket. Send JSON for POST 
 | `GET /api/files/<node>/list?path=` | `{path, parent, entries: [{name, dir, link, size, mtime}], cut}`. No `path` gives the home folder |
 | `GET /api/files/<node>/text?path=` | `{path, text, size, mtime}`, for UTF-8 up to 2 MB. Else 415 `not_text` or 413 `too_big` |
 | `GET /api/files/<node>/raw?path=&download=` | the bytes. Only png, jpeg, gif, webp and avif come inline. Everything else is a download |
+| `GET /api/files/<node>/sealed?path=` | an HTML or SVG file as a sealed page, § Exhibits |
+| `GET /api/session/<node>/<id>/exhibits` | `{project, scope, groups: [{id, title, icon}], exhibits: [Exhibit]}`: what the session's scope shows. `icon` is the drawing. An `Exhibit` is `{id, title, group, place, at, node, path, version, size, fresh}`. The file's fields are null when it is gone. `fresh` says that the person has not opened this version |
+| `GET /api/session/<node>/<id>/exhibits/one/<id or place>` | one `Exhibit`, for a link. It looks in every checkout of the project. 404 `gone` |
+| `POST /api/session/<node>/<id>/exhibits/seen {id, version}` | `{}` |
+| `POST /api/session/<node>/<id>/comment {text, exhibit?, title, path, quote?, spot, picture?}` | `{waits}`: true while a plan holds the comment back. `picture` is a PNG in base64 |
 | `POST /api/files/<node>/upload?dir=&name=` | `{path}`. The body is the file, up to 64 MB, as `application/octet-stream`. A taken name gets a number, and a missing folder is made |
 | `GET /api/term/<node>?project=&scope=&cwd=&cols=&rows=` (WebSocket) | below |
 | `GET /api/fleet` | Alcor returns `{nodes, services, edges, mesh, quotas}`. Each node gives session counts `{all, need}` without names. The mesh shows declared calls and their counts. |
@@ -252,11 +302,12 @@ A `TreeEdge` is `{from, to, kind, main, at, title}`. `from` is the older session
 
 | `kind` | Means | Can be `main` |
 |---|---|---|
-| `continued` | an agent called `basic continue` | 1st |
-| `seeded` | Tony started it with "Seed new session" | 1st |
-| `cleared` | the chat was cleared | 2nd |
-| `started` | another session started it | 3rd |
-| `scope` | the session before it in the same scope, not recorded | 4th |
+| `follows` | someone named the session before it, with `continues_from` | 1st |
+| `continued` | an agent called `basic continue` | 2nd |
+| `seeded` | Tony started it with "Seed new session" | 2nd |
+| `cleared` | the chat was cleared | 3rd |
+| `started` | another session started it | 4th |
+| `scope` | the session before it in the same scope, not recorded | 5th |
 | `cites` | a journal of `to` cites one of `from` | no |
 | `opened` | `to` opened a journal of `from` | no |
 | `alike` | the two are about the same things. It also has `score`, from 0 to 1 | no |
@@ -269,7 +320,9 @@ An edge holds the handover, the cited or opened journal, or the last journal tha
 
 A node's `project` is null for a session that stands apart from the projects. The rules are in `DECISIONS.md` § tree/parents.
 
-The records come from the journals of every node that answers. `reads`, `lineage` and `vectors` answer another node only when the plugin `houston` asks at the trusted level. Houston records a handover in the journal of its own node, beside the session's start or clear, and only that node gives its text. `journal vectors {sessions}` gives the average vector of each session's journals, `{dim, vectors: {<id>: <base64 of little-endian f32>}}`, for a plugin only. A session with no journal gets the vector of its transcript's first message when the index holds it. `journal fetch {session}` gives the posts that cover one session. `journal session_parent` takes the `how` `continued` and `seeded` beside `start` and `clear`, and `text`, what was handed over.
+The records come from the journals of every node that answers. `reads`, `lineage` and `vectors` answer another node only when the plugin `houston` asks at the trusted level. Houston records a handover in the journal of its own node, beside the session's start or clear, and only that node gives its text. `journal vectors {sessions}` gives the average vector of each session's journals, `{dim, vectors: {<id>: <base64 of little-endian f32>}}`, for a plugin only. A session with no journal gets the vector of its transcript's first message when the index holds it. `journal fetch {session}` gives the posts that cover one session. `journal session_parent` takes the `how` `continued` and `seeded` beside `start` and `clear`, and `text`, what was handed over. With the `how` `follows` the last call wins, and an empty `parent` takes the link away.
+
+Only `follows` can change. `reflection start_other` takes it as `continues_from`, and `reflection continues_from` sets it on a session that exists, ended ones included. The tree draws it, and trust and reports never read it.
 
 Houston notes the projects that it sees each session work in, in `places.json` in its state folder. No other record says where a session worked before it moved. Without the file, an open in a former project places nothing.
 
@@ -288,6 +341,7 @@ The server sends:
 - `{t: "error", node, id, error: "unsupported"}`: the watched session's harness has no `read`. The watch has ended.
 
 - `{t: "events", open: [Entry]}`: on connect and on each change of the open entries.
+- `{t: "exhibits", node, project, scope}`: an agent changed the project's exhibits. A change of a file's content sends nothing, so the page also reads the versions when it opens the gallery.
 
 After a lost connection the browser connects again and sends its last `end` as `after`.
 
@@ -314,7 +368,7 @@ A singleton on alcor. It serves the direct session `listen` as above, and the ve
 
 ## `houston-node`
 
-The plugin runs on every node but alcor and deneb. Its tool `houston-node` has the verbs `list`, `text`, `raw` (pieces of at most 1 MB) `upload` (pieces) and `shell {name, end?}`, and its direct session `terminal`. All answer only the plugin `houston`, so no agent reaches them. A refusal is an answer, `{ok: false, code, detail}`, with a code such as `not_found`, `denied`, `not_text`, `too_big` or `busy`. Houston turns each into an HTTP status.
+The plugin runs on every node but alcor and deneb. Its tool `houston-node` has the verbs `list`, `text`, `raw` (pieces of at most 1 MB) `upload` (pieces), `shell {name, end?}`, `folder` (reads and writes a checkout's `exhibits/`) and `stat` (the first file that exists of each set of paths), and its direct session `terminal`. All answer only the plugin `houston`, so no agent reaches them. A refusal is an answer, `{ok: false, code, detail}`, with a code such as `not_found`, `denied`, `not_text`, `too_big` or `busy`. Houston turns each into an HTTP status.
 - An upload piece is `{id?, dir, name, offset, b64, last}`. A `raw` call is `{path, offset, len}`.
 - The terminal is two direct sessions, because a bridge cannot be read and written at once. Houston opens both with the same `id` in their init: `half: "out"` (with `name`, `cwd`, `cols`, `rows`) starts the shell client and sends its output, and `half: "in"` takes input and `{op: "resize"}` frames. The `out` session sends `{t: "end", reason}` when the shell ends.
 

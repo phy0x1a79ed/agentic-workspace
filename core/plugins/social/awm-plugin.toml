@@ -18,7 +18,7 @@ service = "social"
 level = "private"
 verbs = [
     "accounts", "bucket_cp", "bucket_get", "bucket_ls", "bucket_mkdir", "bucket_mv", "bucket_put",
-    "bucket_rm", "bucket_search", "bucket_stat", "buckets", "channels", "chat_patch",
+    "bucket_reconnect", "bucket_rm", "bucket_search", "bucket_stat", "buckets", "channels", "chat_patch",
     "download_attachments", "emit_probe", "fetch", "forward", "history", "lookup", "mount",
     "open_dm", "operator_add", "operator_remove", "operators", "react", "seat_act", "seat_pull",
     "seat_refresh", "seat_remote_control", "seat_report", "seats", "send", "tony_accounts",
@@ -103,6 +103,10 @@ files = ["file", "files"]
 user = false
 
 [tool.verb.bucket_rm]
+identity = true
+user = false
+
+[tool.verb.bucket_reconnect]
 identity = true
 user = false
 

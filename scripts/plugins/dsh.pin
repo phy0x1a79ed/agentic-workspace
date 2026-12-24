@@ -1,5 +1,5 @@
 # The dsh core plugin binary (static musl) that a deploy places at <AWM_DIR>/bin/dsh.
 # Written by the deploy on mizar (scripts/refresh-pins.sh). Do not edit.
-version=dsh-213de1c69265
-file=awm-plugin-dsh-213de1c69265-linux-x86_64-musl
-sha256=c11a1ee279a499c4b08018e5fde4cdf59f0987a76f30e43333ce8c2aaabc9df8
+version=dsh-68ca77008b6b
+file=awm-plugin-dsh-68ca77008b6b-linux-x86_64-musl
+sha256=932d0c5239b1d43be037d1001b9630ab70c5232f99db071766c6f83d953d83c7

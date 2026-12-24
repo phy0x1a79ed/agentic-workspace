@@ -100,7 +100,7 @@ export interface TreeNode {
   private: boolean;
 }
 /** `from` is the older session. A session has at most one `main` edge to it, which places it in the tree. */
-export type EdgeKind = 'continued' | 'seeded' | 'cleared' | 'started' | 'scope' | 'cites' | 'opened' | 'alike';
+export type EdgeKind = 'follows' | 'continued' | 'seeded' | 'cleared' | 'started' | 'scope' | 'cites' | 'opened' | 'alike';
 export interface TreeEdge { from: string; to: string; kind: EdgeKind; main: boolean; at: number; title: string | null; score?: number }
 export interface Tree { nodes: TreeNode[]; edges: TreeEdge[]; order: { projects: string[]; families: string[]; hues?: Record<string, number> }; at: number }
 export interface Join { title: string | null; text: string; at: number | null }
@@ -119,7 +119,8 @@ export type LivePush =
   | { t: 'sessions'; sessions: Session[]; nodes: NodeStatus[] }
   | ({ t: 'conv'; node: string; id: string } & Omit<ConvPage, 'start'>)
   | { t: 'stale'; node: string; id: string }
-  | { t: 'events'; open: EventEntry[] };
+  | { t: 'events'; open: EventEntry[] }
+  | { t: 'exhibits'; node: string; project: string; scope: string };
 
 export interface Selected { node: string; id: string }
 
@@ -169,6 +170,19 @@ export interface Work {
 
 export interface WorkList { todos: Todo[]; work: Work[] }
 export interface WorkOutput { text: string; end: string; done: boolean; skipped: boolean }
+
+// --- Exhibits ------------------------------------------------------------------------------
+
+/** One exhibit of a project. `path` is null when its source is gone, and `fresh` says that the person has not opened this version. */
+export interface Exhibit {
+  id: string; title: string; group: string; place: string; at: number;
+  node: string | null; path: string | null; version: number | null; size: number | null; fresh: boolean;
+}
+/** `icon` is the inside of an SVG 24 by 24. */
+export interface ExhibitGroup { id: string; title: string; icon: string }
+export interface Gallery { project: string | null; scope: string | null; groups: ExhibitGroup[]; exhibits: Exhibit[] }
+/** A place in a file that a person points at: the words there, and the spot as data for the agent. */
+export interface Pick { quote: string; spot: Record<string, unknown>; picture?: string | null }
 
 // --- Systems ---------------------------------------------------------------------------------
 

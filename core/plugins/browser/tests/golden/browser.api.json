@@ -87,7 +87,7 @@
     {
       "name": "post",
       "tool": "browser_post",
-      "description": "Act on a channel's tab: navigate, click, type, key, cdp, tab_open, tab_close, tab_activate, publish, pick_login, signin.",
+      "description": "Act on a channel's tab: navigate, click, type, key, cdp, tab_open, tab_close, tab_activate, publish, login, pay, pick_login, signin.",
       "params": [
         {
           "name": "name",
@@ -162,6 +162,36 @@
           "description": ""
         },
         {
+          "name": "item",
+          "type": "string",
+          "required": false,
+          "description": "The login's or card's name, from secrets list."
+        },
+        {
+          "name": "code",
+          "type": "string",
+          "required": false,
+          "description": "The code a sign-in under way waits for."
+        },
+        {
+          "name": "purchase",
+          "type": "object",
+          "required": false,
+          "description": "What pay orders: {amount, currency, items, address?, renews?}."
+        },
+        {
+          "name": "postcode",
+          "type": "string",
+          "required": false,
+          "description": "The card's billing postal code."
+        },
+        {
+          "name": "button",
+          "type": "string",
+          "required": false,
+          "description": "The order button's exact label."
+        },
+        {
           "name": "site",
           "type": "string",
           "required": false,
@@ -173,7 +203,8 @@
           "required": false,
           "description": ""
         }
-      ]
+      ],
+      "timeout": 300.0
     },
     {
       "name": "get",

@@ -15,6 +15,9 @@
   const title = $derived(app.fresh ? 'New session' : app.seatName ? app.seatLabel : app.session?.name ?? conv?.id ?? '');
   const place = $derived(app.seatRow ? PLACES[placeOf(app.seatRow)].one : '');
 
+  const proposed = $derived(app.waiting.find((e) => e.kind === 'plan'));
+  const planning = $derived(!app.fresh && !full && (!!proposed || !!app.session?.plan_mode));
+
   const flip = () => { if (!app.desk && !app.fresh) app.show(app.view ? '' : app.last); };
   // The bars are measured where they leave, so that they can travel to Status.
   let gauge: HTMLElement | undefined = $state();
@@ -34,6 +37,7 @@
         <small id="model">{#if platform}<Logo of={platform} />{/if}{model ?? ''}{effort ? `, ${effort}` : ''}<em class="plus" aria-label={agents ? `${agents} agents running` : undefined}>{agents ? `+${agents}` : ''}</em></small>
       {/if}
     </button>
+    {#if planning}<button class="pm" class:ready={!!proposed} disabled={!proposed} onclick={() => proposed && app.push({ kind: 'entry', id: proposed.id })}><Icon name="plan" />{proposed ? 'Plan ready' : 'Planning'}</button>{/if}
     <button class="rd" id="more" aria-expanded={!!app.view} aria-label="Status and Exhibits" onclick={flip}><Icon name="down" />{#if app.waiting.length}<span class="bdg">{app.waiting.length}</span>{/if}</button>
   </div>
   {#if !app.fresh}

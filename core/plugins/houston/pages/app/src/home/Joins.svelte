@@ -14,11 +14,11 @@
   } = $props();
 
   const HEAD: Record<EdgeKind, string> = {
-    continued: 'Handed over', seeded: 'Handed over', cleared: 'Chat cleared', started: 'First message', scope: 'Same scope, not recorded',
+    follows: 'Continues from', continued: 'Handed over', seeded: 'Handed over', cleared: 'Chat cleared', started: 'First message', scope: 'Same scope, not recorded',
     cites: 'Journal it read', opened: 'Journal it read', alike: 'What they share',
   };
   const FROM: Record<EdgeKind, string> = {
-    continued: 'basic continue', seeded: 'Seed new session', cleared: '', started: 'Started by the other', scope: '',
+    follows: 'Named as the session before it', continued: 'basic continue', seeded: 'Seed new session', cleared: '', started: 'Started by the other', scope: '',
     cites: 'Cited in its own journal', opened: 'Opened, not cited', alike: 'Found by likeness, not recorded by either',
   };
   const name = (id: string) => model.leaves.get(id)?.name ?? '';

@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
 
+use crate::comments;
 use crate::conv::{self, Failure, Target};
 use crate::fleet::Fleet;
 use crate::http::App;
@@ -29,9 +30,9 @@ const TEXT_MAX: usize = 20_000;
 const OPTIONS_MAX: usize = 12;
 const OPTION_MAX: usize = 200;
 /// The node that runs `operations`, which keeps the approvals.
-const APPROVER_NODE: &str = "alcor";
+pub(crate) const APPROVER_NODE: &str = "alcor";
 const APPROVALS_EVERY: Duration = Duration::from_secs(15);
-const CALL_TIMEOUT: Duration = Duration::from_secs(20);
+pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -161,7 +162,7 @@ fn checked_text(text: &str) -> Result<String, String> {
 impl Events {
     /// Read the kept entries from `file`. A missing or unreadable file starts empty.
     pub fn open(file: PathBuf) -> Events {
-        let mut kept: Vec<Entry> = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut kept: Vec<Entry> = crate::util::kept(&file);
         // A question stored before `waiting` was a field.
         kept.iter_mut().filter(|e| e.state == State::Open && e.kind == Kind::Question).for_each(|e| e.waiting = true);
         Events { file, kept: Mutex::new(kept), approvals: Mutex::default(), sending: Mutex::default(), approvals_stale: AtomicBool::new(false), poke: Notify::new() }
@@ -366,6 +367,13 @@ impl Events {
     }
 }
 
+impl Events {
+    /// Whether the session's plan waits for an answer.
+    pub fn plan_waits(&self, node: &str, session: &str) -> bool {
+        self.find_open(&plan_id(node, session)).is_some_and(|e| e.waiting)
+    }
+}
+
 fn shown(mut e: Entry, sessions: &Snapshot) -> Entry {
     if let Some(s) = sessions.sessions.iter().find(|s| s.node == e.node && s.id == e.session) {
         e.name = s.name.clone();
@@ -464,7 +472,7 @@ pub async fn keep(app: Arc<App>) {
     let mut browsers = app.live.browsers_watch();
     let mut approvals_at: Option<Instant> = None;
     loop {
-        while *browsers.borrow_and_update() == 0 {
+        while *browsers.borrow_and_update() == 0 && !app.comments.any() {
             approvals_at = None;
             if browsers.changed().await.is_err() {
                 return;
@@ -473,6 +481,8 @@ pub async fn keep(app: Arc<App>) {
         let snapshot = sessions.borrow_and_update().clone();
         let known = app.sessions.known_nodes();
         app.events.refresh_plans(app.fleet.as_ref(), &known, &snapshot).await;
+        // Its own task: a slow session must not hold back the browsers.
+        tokio::spawn({ let app = app.clone(); async move { comments::release(&app).await } });
         let stale = app.events.approvals_stale.swap(false, Ordering::SeqCst);
         if stale || approvals_at.is_none_or(|t| t.elapsed() >= APPROVALS_EVERY) {
             app.events.refresh_approvals(app.fleet.as_ref()).await;

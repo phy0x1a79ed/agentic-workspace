@@ -68,7 +68,11 @@ name = "search"
 major = 1
 implements = ["search@1"]
 level = "public"
-verbs = ["get", "judge", "judgements", "query", "sources", "status"]
+verbs = ["get", "icons", "judge", "judgements", "query", "sources", "status"]
+
+# The icon search faces Houston, whose tool `exhibits` offers it to agents.
+[tool.verb.icons]
+user = false
 
 # A private search asks Tony in the calling session's name.
 [tool.verb.get]

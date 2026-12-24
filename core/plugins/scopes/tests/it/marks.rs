@@ -296,3 +296,31 @@ fn search_carries_tags_and_filters_by_them() {
     assert_eq!(one["scopes"][0]["tags"], json!(["tony"]));
     assert_eq!(r.call("resolve", json!({"project": "proj-a", "scope": "scope-1"}), None).unwrap()["tags"], json!(["tony"]));
 }
+
+/// A mask starts blank, is its scope's own, and goes with the scope. Only Houston reads it.
+#[test]
+fn a_scopes_mask_of_exhibits_ends_with_the_scope() {
+    let r = common::rig();
+    let bare = common::bare_project(&r, "p");
+    common::git(&bare, &["worktree", "add", "-q", "../main", "main"]);
+    for scope in ["a", "b"] {
+        r.call("create", json!({"project": "p", "scope": scope}), None).unwrap();
+    }
+    assert_eq!(r.call("exhibits", json!({"project": "p"}), None).unwrap_err().error_class, "PermissionError");
+    let sight = awm_sight::Sight::service();
+    let ask = |scope: &str, expose: &[&str], hide: &[&str]| {
+        let own = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        r.op.exhibits("p", Some(scope), &own(expose), &own(hide), &sight).unwrap()
+    };
+    assert_eq!(ask("a", &[], &[])["exposed"], json!([]));
+    assert_eq!(ask("a", &["x2", "x1", "x1"], &[])["exposed"], json!(["x1", "x2"]));
+    assert_eq!(ask("a", &[], &["x1"])["exposed"], json!(["x2"]));
+    let other = ask("b", &[], &[]);
+    assert_eq!((&other["exposed"], &other["hub"]), (&json!([]), &json!("main")));
+    assert_eq!(other["roots"]["a"], json!(r.projects.join("p/a").to_string_lossy()));
+    r.call("delete", json!({"project": "p", "scope": "a", "force": true}), None).unwrap();
+    let gone = ask("a", &[], &[]);
+    assert_eq!((&gone["exposed"], gone["roots"].get("a")), (&json!([]), None));
+    private(&r, json!({"project": "p", "private": true})).unwrap();
+    assert!(r.op.exhibits("p", Some("b"), &[], &[], &awm_sight::Sight::peer()).is_err(), "another node does not see a private project");
+}

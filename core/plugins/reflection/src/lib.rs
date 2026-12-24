@@ -11,6 +11,7 @@ pub mod providers;
 pub mod trust;
 
 pub mod calls;
+pub mod follows;
 pub mod ledger;
 pub mod models;
 pub mod orders;

@@ -1,5 +1,5 @@
 # The kb core plugin binary (static musl) that a deploy places at <AWM_DIR>/bin/kb.
 # Written by the deploy on mizar (scripts/refresh-pins.sh). Do not edit.
-version=kb-f876033c4b96
-file=awm-plugin-kb-f876033c4b96-linux-x86_64-musl
-sha256=4a6a734f84a429123437422309ec0d94250101ad57894ca53aea8d21bcdfb0b7
+version=kb-6a396b2b79a0
+file=awm-plugin-kb-6a396b2b79a0-linux-x86_64-musl
+sha256=8ed4bf709ff7ffe98be7c00a044386810ecd2e2c366e43ee0de6c8937e7b9d8b
