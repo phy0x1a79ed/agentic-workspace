@@ -39,7 +39,6 @@ Run Rust builds and tests on altair. The page's browser checks are in `~/.local/
 
 ## Waiting on the user
 
-- phone/bars: install Houston from Chrome's menu on the phone, and say whether the toolbar is gone.
 - Not confirmed by Tony: the scroll fix on his phone, and Take back on a live Codex or DeepSeek session.
 - Not checked live: a message that waits for a Codex session while cxh restarts, and a message to a busy DeepSeek session. A check needs a test session, which needs his OK.
 - weekly-quotas/display: where should Houston show the weekly figures?

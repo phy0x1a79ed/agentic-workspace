@@ -539,7 +539,7 @@ How do the browser's bars stop hiding and showing while Tony scrolls on his phon
 
 Tony: "Current behaviour is fine. Only the chrome bars are annoying." So Houston's own title bar keeps hiding on scroll. Houston opens as an installed app, which has no Chrome toolbar.
 
-Chrome offered him only a shortcut. It reads the web manifest without cookies, and Houston answered 401. The manifest and the three icons now need no sign-in. They hold the name, the colours and the icon. Every other file still needs the sign-in. Whether this was the whole cause shows only on his phone. An app of our own that wraps the page stays the fallback.
+Chrome offered him only a shortcut. It reads the web manifest without cookies, and Houston answered 401. The manifest and the three icons now need no sign-in. They hold the name, the colours and the icon. Every other file still needs the sign-in. With them open, Houston installed from Chrome on his phone (Tony, 2026-12-24), so no app of our own is needed.
 
 **Where it landed.** `OPEN` in `houston/src/web.rs`.
 
