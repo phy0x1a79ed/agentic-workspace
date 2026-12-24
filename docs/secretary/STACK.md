@@ -10,7 +10,7 @@ Tony, 2026-12-17: "I want like a special persistent agent for me that could act 
 
 ## Current
 
-Building steps 1 and 2. Tony approved the plan on 2026-12-23: /home/tony/.claude/plans/gentle-mapping-rabbit-of-fc6df483-b309-4e40-9147-604aa02ea3c5.md (T1 to T19, mirrored in the todo list). It adds: the secretary sees everything and changes itself, except its gate, which waits for Tony; reads and drafts only, no Send yet; it runs in Tony's account for now. The exhibits/design session's Seats mock changes (journal 3dac90ed, mock version 1798081726-0885) are folded in.
+Steps 1 and 2 are live, 2026-12-23. The secretary is seat `secretary/main` on mizar, reached from Houston. Tony tests it through live use. Steps 3 to 5 of `order` wait for their own plans, as does a Send with approval.
 
 ## Waiting on the user
 
@@ -30,7 +30,7 @@ Building steps 1 and 2. Tony approved the plan on 2026-12-23: /home/tony/.claude
 
 ## Stack (top first)
 
-Empty. This session now plans and builds steps 1 and 2 of `order`.
+Empty.
 
 ## Facts found
 

@@ -237,7 +237,7 @@ This file holds one section per closed topic of the helper agent interview, in t
   5. Purchases last, each on Tony's OK.
 - This session writes the plan for steps 1 and 2, builds it with subagents after Tony approves, and ships it.
 
-**Where it landed.** The plan for steps 1 and 2, written in this session.
+**Where it landed.** Steps 1 and 2 are on awm `release` and live on every node, 2026-12-23 (merges a889b375, then the fixes on `feat/secretary-seats`). The plan changed step 1 in two ways. The secretary runs in Tony's account inside its private project `secretary/main`, and its own account comes with step 3. It reads and drafts only: no channel sends as Tony yet, so a Send with approval is its own later plan.
 
 ## houston-seats, 2026-12-23
 
@@ -253,7 +253,11 @@ This file holds one section per closed topic of the helper agent interview, in t
 - Folded in: hollow circles on the Sessions wheel stay empty; agents give Houston's session link instead of the claude.ai session link; a machine on the network page links to awm's page for that node; social's dead keeper tables go.
 - The mock: https://claude.ai/artifact/NeHAfwzAVUzaByfCXRpGEp (version "seats view").
 
-**Where it landed.** The plan for steps 1 and 2.
+**Where it landed.** awm `release`, 2026-12-23, branch `feat/secretary-seats`. The seat `secretary/main` is declared on mizar with front `houston` and level trusted.
+- A Houston seat has no room. Only the Houston plugin, with no session behind the call, may post to it. Tony's line reaches the agent untagged, as his own turn through the harness `send`, whether the agent is awake or the line wakes it. A line from another agent keeps its tag. A room seat's line comes from anyone holding its link, so a room must never feed a seat that treats its lines as Tony.
+- A drafts-only hook (`core/hooks/secretary-gate-hook.py`) refuses the secretary's posts outside its seat and social's send verbs, and refuses its edits to that hook. The Bash match is best effort, and a session the secretary starts with `start_other` is not gated.
+- kb shows every private journal to the session in the seat that `AWM_KB_STANDING_REVEAL` names. The gateway refuses a `[kb]` table in the install config, so the name rides in the config's `[env]`, set in the cloud inventory's `host_vars/mizar.yml`.
+- Tony, 2026-12-23: "Secretary looks good, I will test through live use."
 
 ## conversation, 2026-12-23
 
