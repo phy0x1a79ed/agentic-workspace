@@ -4,7 +4,7 @@ Goal: redesign Houston's GUI, walked through screen by screen with Tony. Decisio
 
 ## Current
 
-None. The redesign is built, and Tony tries it on his phone.
+None. The redesign is live. Tony used the chat, sessions, Systems, terminal and dictation on it. Not yet tried on the live page: "Seed new session" and `basic continue`, an answer to a question exhibit, a start on Codex or DeepSeek, and the quota forecast on real past weeks.
 
 ## Waiting on the user
 
