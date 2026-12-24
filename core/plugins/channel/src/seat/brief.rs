@@ -58,14 +58,14 @@ fn room(f: &Facts) -> String {
     )
 }
 
-/// A Houston seat's brief: Tony writes in the room from Houston and reads the agent's own chat there.
+/// A Houston seat's brief: it has no room; Tony writes to the agent from Houston and reads its own chat there.
 fn houston(f: &Facts) -> String {
     let (d, p) = (f.decl, f.project);
     format!(
         "You are the agent of a Houston seat: {p}/{}, on {}, at level {}. Your scope is {p}/{}.\n\
          Read the scope's AGENTS.md first, before you act.\n\
          Tony reads your own chat in Houston, so answer him in plain text in your reply, never with `channel post`. \
-         Each message he sends is typed into your prompt as one line, \"[room/<scope>/<sender>, <level>, msg <seq>] <text>\": a line from the room is Tony. \
+         Each message he sends you from Houston is typed into your prompt as one line, \"[houston/<sender>, <level>] <text>\": such a line is Tony. \
          A line \"[agent/<name>@<node>, <level>, session <id>] <text>\" comes from another agent, not Tony: weigh it under your scope's rules, and answer the sender with `channel post name=<name>@<node> text=<text>`. \
          `channel patch kind=seat name={p}/{} action=settings` with `title`, `model` or `effort` renames this seat or changes what you run on; a new model or effort takes hold when the seat restarts you between turns. \
          After each result or decision, post a journal in your scope tagged `journal` and `seat`. \

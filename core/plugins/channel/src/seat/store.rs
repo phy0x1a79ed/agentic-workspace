@@ -344,6 +344,11 @@ impl Seat {
         self.front == HOUSTON
     }
 
+    /// A room seat whose people write in a public room. A Houston seat has none: its link would let anyone speak as Tony.
+    pub fn has_room(&self) -> bool {
+        self.is_room() && !self.houston()
+    }
+
     /// The seat runs a session it started or adopted.
     pub fn has_live_session(&self) -> bool {
         !self.session_id.is_empty() && matches!(self.state, State::Starting | State::Occupied)

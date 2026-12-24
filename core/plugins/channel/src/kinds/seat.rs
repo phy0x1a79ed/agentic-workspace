@@ -142,8 +142,8 @@ impl SeatKind {
         row["name"] = json!(seat.name());
         row["occupant"] = row["session_id"].clone();
         row["session_name"] = json!(seat.decl.name);
-        row["link"] = json!(if seat.is_room() { host.rooms.row(seat).map(|r| r.link).unwrap_or_else(|| seat.room_link.clone()) } else { String::new() });
-        row["room_open"] = json!(seat.is_room() && host.rooms.row(seat).is_some());
+        row["link"] = json!(if seat.has_room() { host.rooms.row(seat).map(|r| r.link).unwrap_or_else(|| seat.room_link.clone()) } else { String::new() });
+        row["room_open"] = json!(seat.has_room() && host.rooms.row(seat).is_some());
         row["chat"] = json!(if seat.is_room() { "room".to_string() } else { seat.id() });
         row
     }
@@ -349,7 +349,7 @@ impl SeatKind {
         if seat.state != State::Empty {
             return Err(refuse(format!("seat {} is {} with session {}; `open claim` with `replace`, or `close stop` first", seat.name(), seat.state.as_str(), seat.session_id)));
         }
-        if seat.is_room() && host.rooms.row(&seat).is_none() {
+        if seat.has_room() && host.rooms.row(&seat).is_none() {
             if seat.room_link.is_empty() {
                 return Err(refuse(format!("seat {} has no room yet; `open create` makes it", seat.name())));
             }
@@ -368,7 +368,7 @@ impl SeatKind {
 
     async fn claim(&self, ask: &Ask, host: &Arc<Host>, seat: Seat) -> Result<Value, VerbError> {
         Self::may_manage(&ask.call, &seat, "claim")?;
-        if seat.is_room() && seat.room_link.is_empty() && host.rooms.row(&seat).is_none() {
+        if seat.has_room() && seat.room_link.is_empty() && host.rooms.row(&seat).is_none() {
             return Err(refuse(format!("seat {} has no room yet; `open create` makes it", seat.name())));
         }
         let me = ask.call.caller_session().map(str::to_string);
@@ -471,24 +471,29 @@ impl SeatKind {
         Ok(json!({"seat": self.row(host, &seat, public)}))
     }
 
+    /// A Houston seat's chat: a trusted caller's `text` goes to its agent, which answers in its own chat.
+    async fn houston_chat(&self, ask: &Ask, host: &Arc<Host>, seat: &Seat, verb: &str, action: &str) -> Result<Value, VerbError> {
+        let from_agent = ask.call.caller_session() == Some(seat.session_id.as_str());
+        if (verb, action) != ("post", "message") || from_agent || !super::room::paths(ask).is_empty() {
+            return Err(refuse(format!("seat {} is a Houston seat: it has no room, takes only `post` of `text` from Houston, and its agent answers in its own chat", seat.name())));
+        }
+        let who = awm_plugin_sdk::holders::caller(&ask.call, "a seat line").map(|h| h.name).unwrap_or_else(|_| ask.call.caller_plugin().unwrap_or("agent").to_string());
+        let (h, key, line) = (host.clone(), seat.key(), crate::seat::room::houston_line(&who, ask.call.level().as_str(), &ask.text("text")));
+        if !detached(async move { h.seats.take_line(&key, &line).await }).await {
+            return Err(refuse(format!("seat {} is gone", seat.name())));
+        }
+        Ok(json!({"seat": seat.name(), "queued": true}))
+    }
+
     async fn room_chat(&self, ask: &Ask, host: &Arc<Host>, seat: &Seat, verb: &str, action: &str) -> Result<Value, VerbError> {
+        if seat.houston() {
+            return self.houston_chat(ask, host, seat, verb, action).await;
+        }
         let rooms = &host.rooms;
         let holder = rooms.holder(seat);
         let row = rooms.row(seat).ok_or_else(|| refuse(format!("seat {}'s room has ended; `open start` opens a fresh one", seat.name())))?;
         let ch = rooms.ch.clone();
         match (verb, action) {
-            ("post", "message") if seat.houston() && ask.call.caller_session() != Some(seat.session_id.as_str()) => {
-                if !super::room::paths(ask).is_empty() {
-                    return Err(refuse(format!("seat {} is a Houston seat, whose agent takes only `text` from the room", seat.name())));
-                }
-                let text = ask.text("text");
-                let out = rooms.write(seat, &text).await?;
-                let who = awm_plugin_sdk::holders::caller(&ask.call, "a seat line").map(|h| h.name).unwrap_or_else(|_| ask.call.caller_plugin().unwrap_or("agent").to_string());
-                let event = json!({"seq": out["sent"], "by": "member", "who": who, "level": ask.call.level().as_str(), "text": text});
-                let (h, key, line) = (host.clone(), seat.key(), crate::seat::room::line(&seat.decl.scope, "", &event));
-                detached(async move { h.seats.take_line(&key, &line).await }).await;
-                Ok(out)
-            }
             ("post", "message") => {
                 let files = super::room::paths(ask);
                 if files.is_empty() { rooms.write(seat, &ask.text("text")).await } else { rooms.send(seat, &files, &ask.text("text")).await }
