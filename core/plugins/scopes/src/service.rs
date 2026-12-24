@@ -319,6 +319,19 @@ pub fn service(svc: Service, app: Arc<App>) -> Service {
     .hidden();
     let svc = verb!(svc, app, "release", "End a session's claim on a scope and notify the first session in its queue.", json!([p("project", "string", true, ""), p("scope", "string", true, ""), p("session_id", "string", true, "The session's id in R9 form (`cc` + hex of its Claude session UUID).")]), |op, a, sight| op.release(&req_str(a, "project")?, &req_str(a, "scope")?, &req_str(a, "session_id")?)).hidden();
     let svc = verb!(svc, app, "withdraw", "Take a session out of a scope's queue (scopes.md R46).", json!([p("project", "string", true, ""), p("scope", "string", true, ""), p("session_id", "string", true, "The session's id in R9 form (`cc` + hex of its Claude session UUID).")]), |op, a, sight| op.withdraw(&req_str(a, "project")?, &req_str(a, "scope")?, &req_str(a, "session_id")?)).hidden();
+    let exhibits = app.clone();
+    let svc = svc
+        .verb(TOOL, "exhibits", "What Houston shows of a project's exhibits: each scope's checkout on this node, the scope that gathers them, and the exhibits that this scope exposes. expose and hide change those first. Only the plugin houston may call it.", json!([p("project", "string", true, ""), p("scope", "string", false, ""), p("expose", "array", false, ""), p("hide", "array", false, "")]), move |call: Call| {
+            let app = exhibits.clone();
+            async move {
+                if call.caller_plugin() != Some("houston") {
+                    return Err(VerbError::permission("only Houston may call this"));
+                }
+                let (expose, hide) = (call.arg::<Vec<String>>("expose")?.unwrap_or_default(), call.arg::<Vec<String>>("hide")?.unwrap_or_default());
+                blocking(app, call, move |op, a, sight| op.exhibits(&req_str(a, "project")?, str_or_none(a, "scope").as_deref(), &expose, &hide, sight)).await
+            }
+        })
+        .hidden();
     verb!(svc, app, "claims", "The live session holding each scope, and each scope's queue.", json!([p("project", "string", false, ""), p("scope", "string", false, "")]), |op, a, sight| {
         let mut out = op.listing(str_or_none(a, "project").as_deref(), str_or_none(a, "scope").as_deref())?;
         let rows = sight.visible_rows(out["claims"].as_array().cloned().unwrap_or_default());

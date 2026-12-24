@@ -6,6 +6,8 @@ mod basic;
 mod conv;
 mod drafts;
 mod events;
+mod exhibits;
+mod exhibits_tool;
 mod facts;
 mod files;
 mod fleet;
@@ -72,6 +74,7 @@ async fn main() -> anyhow::Result<()> {
         models: Default::default(),
         facts: Default::default(),
         seats: Default::default(),
+        exhibits: exhibits::Exhibits::open(&state_dir),
         fleet,
         settings,
     });
@@ -90,7 +93,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(async move { early.tree.get(http::DAYS_DEFAULT, &early.sessions.current(http::FRESH).await).await });
 
     let status = app.clone();
-    let service = basic::register(service, app.clone());
+    let service = exhibits_tool::register(basic::register(service, app.clone()), app.clone());
     service
         .verb("houston", "status", "Where Houston listens, which page version it serves, and whether each node answered last.", json!([]), move |_call: Call| {
             let app = status.clone();

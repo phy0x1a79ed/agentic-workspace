@@ -18,6 +18,7 @@ use tower_http::compression::{CompressionLayer, CompressionLevel};
 use crate::conv::{self, Failure, ReadQuery, Target};
 use crate::drafts::{Draft, Drafts};
 use crate::events::{self, Entry, Events, Kind, State as Closed};
+use crate::exhibits::{self, Exhibits};
 use crate::files;
 use crate::fleet::Fleet;
 use crate::gate::{Browser, Gate, Refusal, SUBJECT};
@@ -73,6 +74,7 @@ pub struct App {
     pub models: models::Held,
     pub facts: facts::Facts,
     pub seats: Seats,
+    pub exhibits: Exhibits,
 }
 
 /// An error answer, `{error, detail}`.
@@ -638,6 +640,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/history", get(facts::history))
         .route("/api/live", get(live::upgrade))
         .merge(files::routes())
+        .merge(exhibits::routes())
         .route("/api/term/{node}", get(term::upgrade))
         .route("/api/term/{node}/shell", get(term::running).post(term::end_shell))
         .route("/api/voice", get(voice::upgrade))
@@ -693,6 +696,7 @@ pub mod tests {
             models: Default::default(),
             facts: Default::default(),
             seats: Default::default(),
+            exhibits: Exhibits::open(state.path()),
             fleet,
         });
         Site { router: router(app.clone()), app, fake, signed_in, _state: state }

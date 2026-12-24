@@ -13,7 +13,7 @@ fn describe_matches_the_baseline() {
     let functions = api["functions"].as_array().unwrap();
     let mut verbs: Vec<Value> = functions
         .iter()
-        .filter(|f| f["name"] != "relocate")
+        .filter(|f| f["name"] != "relocate" && f["name"] != "exhibits")
         .map(|f| {
             let mut v = json!({"description": f["description"], "params": f["params"], "verb": f["name"]});
             if let Some(s) = f.get("surfaces") {

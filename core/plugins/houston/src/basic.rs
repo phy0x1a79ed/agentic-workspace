@@ -14,21 +14,21 @@ use crate::http::App;
 
 pub const TOOL: &str = "basic";
 
-fn p(name: &str, ty: &str, required: bool, desc: &str) -> Value {
+pub fn p(name: &str, ty: &str, required: bool, desc: &str) -> Value {
     json!({"name": name, "type": ty, "required": required, "description": desc})
 }
 
-fn refusal(why: impl Into<String>) -> Value {
+pub fn refusal(why: impl Into<String>) -> Value {
     json!({"ok": false, "error": why.into()})
 }
 
 /// The calling session's node, id and name.
-fn caller(call: &Call) -> Result<(String, String, String), Value> {
+pub fn caller(call: &Call) -> Result<(String, String, String), Value> {
     let session = call.caller_session().ok_or_else(|| refusal("this verb is for a running session: no calling session"))?;
     Ok((call.caller_node().to_string(), session.to_string(), call.caller.name.clone().unwrap_or_default()))
 }
 
-fn text(args: &Value, key: &str) -> Option<String> {
+pub fn text(args: &Value, key: &str) -> Option<String> {
     args.get(key).and_then(Value::as_str).map(str::to_string)
 }
 
@@ -40,7 +40,7 @@ fn options(args: &Value) -> Result<Option<Vec<String>>, Value> {
     }
 }
 
-fn absolute(path: &str) -> Result<(), Value> {
+pub fn absolute(path: &str) -> Result<(), Value> {
     (path.starts_with('/') && !path.contains('\0')).then_some(()).ok_or_else(|| refusal("path is absolute"))
 }
 

@@ -4,6 +4,7 @@
 //! no user verbs. A call from a plugin carries the name its key proves, on this node or across an
 //! edge. Each verb and the session check it, so that an agent cannot read a file or open a shell here.
 
+mod exhibits;
 mod ops;
 mod paths;
 mod pty;
@@ -110,6 +111,14 @@ fn build(service: Service, node: Arc<Node>) -> Service {
         let (name, end) = (Name::new(&text_arg(&c, "name")?).ok_or_else(|| VerbError::value("not a terminal's name"))?, c.arg("end")?.unwrap_or(false));
         let running = blocking(move || if end { n.tmux.end(&name) } else { Ok(()) }.and_then(|_| n.tmux.runs(&name))).await?;
         Ok(json!({"running": running.map_err(|e| VerbError::runtime(e.to_string()))?}))
+    });
+    let service = verb(service, &node, "folder", "The files of a checkout's exhibits folder. `put` and `remove` change them first.", &[("root", true), ("put", false), ("remove", false)], |n, c, remote| async move {
+        let (root, put, remove) = (text_arg(&c, "root")?, c.arg("put")?.unwrap_or_default(), c.arg("remove")?.unwrap_or_default());
+        answer(blocking(move || exhibits::folder(&n.guard, &root, put, remove, remote)).await?)
+    });
+    let service = verb(service, &node, "stat", "For each list of paths, the first that is a file, with its size and its time, or null.", &[("paths", true)], |n, c, remote| async move {
+        let paths: Vec<Vec<String>> = c.req("paths")?;
+        answer(blocking(move || Ok(exhibits::stat(&n.guard, &paths, remote))).await?)
     });
     let terminal = node.clone();
     service.session("terminal", move |s: Session| terminal_session(terminal.clone(), s))
@@ -271,12 +280,14 @@ mod tests {
 
     use super::*;
 
-    const VERBS: [(&str, &str); 5] = [
+    const VERBS: [(&str, &str); 7] = [
         ("list", r#"{"path": "~"}"#),
         ("text", r#"{"path": "~/a.txt"}"#),
         ("raw", r#"{"path": "~/a.txt"}"#),
         ("upload", r#"{"offset": 0, "b64": "", "dir": "~", "name": "u", "last": true}"#),
         ("shell", r#"{"name": "houston-test-none"}"#),
+        ("folder", r#"{"root": "~"}"#),
+        ("stat", r#"{"paths": [["~/a.txt"]]}"#),
     ];
 
     async fn rig() -> (tempfile::TempDir, TestService) {

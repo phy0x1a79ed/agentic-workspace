@@ -133,6 +133,11 @@ impl Guard {
         Ok(path)
     }
 
+    /// Whether the private marks cover a path, whoever asks.
+    pub fn private(&self, path: &Path) -> bool {
+        (self.hidden)(&path.to_string_lossy())
+    }
+
     /// Whether a listing shows `path` to this caller.
     pub fn shows(&self, path: &Path, remote: bool) -> bool {
         !remote || !(self.hidden)(&path.to_string_lossy())

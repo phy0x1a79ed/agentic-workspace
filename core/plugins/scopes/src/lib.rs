@@ -3,7 +3,7 @@
 //! hygiene pass.
 //!
 //! The Python service is the specification: its result shapes, error classes and texts, and
-//! `scopes.db` at schema v7. scopes keeps no search index of its own: `search` ranks scopes
+//! `scopes.db` at schema v8. scopes keeps no search index of its own: `search` ranks scopes
 //! by the journal's brief posts, asked over the hub.
 //!
 //! The work is synchronous, as the Python's was: each verb runs on tokio's blocking pool and
@@ -12,6 +12,7 @@
 pub mod args;
 pub mod claims;
 pub mod db;
+pub mod exhibits;
 pub mod git;
 pub mod hook;
 pub mod hygiene;

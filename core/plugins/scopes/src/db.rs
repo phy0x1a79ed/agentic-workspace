@@ -1,4 +1,4 @@
-//! `scopes.db` at schema v7, and the identity rows: projects,
+//! `scopes.db` at schema v8, and the identity rows: projects,
 //! users and agents (a scope's row).
 //!
 //! The `embeddings` tables are created on a fresh database, as the Python did, and never
@@ -9,7 +9,7 @@ use awm_store::{Migration, Store};
 
 use crate::Fail;
 
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 
 const SCHEMA_SQL: &str = "\
 -- Identity (kept relational — all in the scopes DB) -------------------
@@ -99,6 +99,17 @@ CREATE TABLE IF NOT EXISTS scope_sessions (
 INSERT OR IGNORE INTO scope_sessions (project, scope, session) SELECT project, scope, session FROM scope_claims;
 ";
 
+/// The exhibits that a scope's agents exposed.
+const MASK_SQL: &str = "\
+CREATE TABLE IF NOT EXISTS exhibit_mask (
+    project   TEXT NOT NULL,
+    scope     TEXT NOT NULL,
+    exhibit   TEXT NOT NULL,
+    added_at  INTEGER NOT NULL,
+    PRIMARY KEY (project, scope, exhibit)
+);
+";
+
 /// The Python's `EMBEDDINGS_DDL`, for a fresh database only.
 const EMBEDDINGS_SQL: &str = "\
 CREATE TABLE IF NOT EXISTS embeddings (
@@ -117,7 +128,7 @@ CREATE TABLE IF NOT EXISTS embeddings (
 CREATE VIRTUAL TABLE IF NOT EXISTS embeddings_fts USING fts5(text, tokenize='porter unicode61');
 ";
 
-const MIGRATIONS: [Migration; 5] = [
+const MIGRATIONS: [Migration; 6] = [
     Migration { from: 2, sql: "DROP INDEX IF EXISTS idx_agents_parent;\nALTER TABLE agents DROP COLUMN parent_id;\n" },
     Migration {
         from: 3,
@@ -127,12 +138,13 @@ const MIGRATIONS: [Migration; 5] = [
     // v6 dropped the claims' `job` columns, which every v5 store has since lost.
     Migration { from: 5, sql: "" },
     Migration { from: 6, sql: SESSIONS_SQL },
+    Migration { from: 7, sql: MASK_SQL },
 ];
 
-/// Open `scopes.db` and bring it to v7.
+/// Open `scopes.db` and bring it to v8.
 pub fn open(path: &std::path::Path) -> Result<Store, Fail> {
     let store = Store::open(path)?;
-    let schema = format!("{SCHEMA_SQL}{CLAIMS_SQL}{SESSIONS_SQL}{EMBEDDINGS_SQL}");
+    let schema = format!("{SCHEMA_SQL}{CLAIMS_SQL}{SESSIONS_SQL}{MASK_SQL}{EMBEDDINGS_SQL}");
     store.init(&schema, SCHEMA_VERSION, &MIGRATIONS)?;
     Ok(store)
 }

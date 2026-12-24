@@ -22,7 +22,7 @@ const LIST_MAX: usize = 2000;
 const UPLOADS_OPEN: usize = 8;
 const UPLOAD_IDLE: Duration = Duration::from_secs(300);
 
-fn mtime_ms(m: &std::fs::Metadata) -> i64 {
+pub fn mtime_ms(m: &std::fs::Metadata) -> i64 {
     m.mtime() * 1000 + m.mtime_nsec() / 1_000_000
 }
 

@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 awm-plugin-sdk = { path = "../../sdk/0.4.0/awm-plugin-sdk" }
 awm-trust = { path = "../../sdk/0.4.0/awm-trust" }
+awm-icons.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 base64.workspace = true
@@ -21,6 +22,7 @@ axum.workspace = true
 futures-util.workspace = true
 mime_guess.workspace = true
 rand = "0.8"
+regex = "1"
 serde.workspace = true
 thiserror.workspace = true
 serde_json.workspace = true
