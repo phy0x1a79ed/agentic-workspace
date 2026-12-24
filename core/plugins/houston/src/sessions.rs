@@ -7,7 +7,7 @@ use std::time::Duration;
 use awm_plugin_sdk::{Hub, SupervisedSubscription};
 use futures_util::future::join_all;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 use tokio::sync::Notify;
 
 use crate::fleet::{self, Fleet, Harness};
@@ -112,7 +112,7 @@ pub fn session_of(node: &str, row: &Value) -> Option<Session> {
     let given = row.get("open").filter(|o| o.get("kind").is_some() && o.get("value").is_some()).cloned();
     // A session still in the lobby, or in any folder of no project, shows where its shell works.
     let place = if text(row, "project").is_some() { row } else { row.get("worked_in").unwrap_or(row) };
-    let open = given.or_else(|| text(row, "link").map(|link| serde_json::json!({"kind": "url", "value": link})));
+    let open = given.or_else(|| text(row, "link").map(|link| json!({"kind": "url", "value": link})));
     Some(Session {
         name: text(row, "name").map(|t| label(&t)).filter(|t| !t.is_empty()).unwrap_or_else(|| id.clone()),
         node: node.into(),
@@ -169,7 +169,7 @@ impl Sessions {
     }
 
     async fn ask(&self, h: &Harness) -> Result<Vec<Session>, String> {
-        let answer = fleet::ask(self.fleet.as_ref(), &h.tool, "list", &h.node, NODE_TIMEOUT).await?;
+        let answer = fleet::ask(self.fleet.as_ref(), &h.tool, "list", json!({}), &h.node, NODE_TIMEOUT).await?;
         let rows = answer.get("sessions").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
         Ok(rows.iter().filter_map(|r| session_of(&h.node, r)).collect())
     }
@@ -196,6 +196,11 @@ impl Sessions {
         drop(kept);
         *lock(&self.refreshed) = Some(tokio::time::Instant::now());
         self.snapshot() != before
+    }
+
+    /// Session `id` of `node`, as last listed.
+    pub fn get(&self, node: &str, id: &str) -> Option<Session> {
+        lock(&self.harnesses).iter().filter(|((n, _), _)| n == node).find_map(|(_, h)| h.rows.iter().find(|s| s.id == id).cloned())
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -264,7 +269,6 @@ impl Sessions {
 mod tests {
     use super::*;
     use crate::fleet::tests::Fake;
-    use serde_json::json;
 
     const CC: &str = "cc0a3b7e7bd495448ea3bea297269e91a8";
 

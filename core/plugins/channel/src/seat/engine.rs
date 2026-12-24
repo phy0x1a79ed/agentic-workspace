@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::brief;
-use super::store::{Decl, Failure, Latest, Left, Queued, Seat, Seed, State, Store, ROOM};
+use super::store::{Decl, Failure, Latest, Queued, Seat, Seed, State, Store, ROOM};
 
 /// Transitions one look at a seat may take before it waits for the next tick.
 const STEPS_PER_LOOK: usize = 3;
@@ -278,9 +278,12 @@ impl Seats {
         public["model"] = json!(model);
         public["effort"] = json!(effort);
         public["paused"] = json!(self.paused());
-        let recent = self.store.recent(s.account(), s.channel(), 20).await;
-        public["last_line"] = recent.iter().find_map(|(line, at)| spoken(line).map(|(who, text)| json!({"who": who, "text": text, "at": at}))).unwrap_or(Value::Null);
         public
+    }
+
+    /// The seat's newest line someone spoke, which Houston shows under it.
+    pub async fn last_line(&self, s: &Seat) -> Value {
+        self.store.newest(s.account(), s.channel(), |line, at| spoken(line).map(|(who, text)| json!({"who": who, "text": text, "at": at}))).await.unwrap_or(Value::Null)
     }
 
     /// Tell social what it shows of the seat. `answer` is `(key, text)` for a flip or a refresh
@@ -518,7 +521,7 @@ impl Seats {
             }
             State::Occupied => {
                 if gone(&seat) {
-                    self.lost(&mut seat, "ended", Left::Asleep).await;
+                    self.lost(&mut seat, "ended", true).await;
                     return !pending.is_empty();
                 }
                 if sync_rc(&mut seat, live) {
@@ -535,7 +538,7 @@ impl Seats {
                             self.tell(&seat, &format!("The agent for this chat stopped taking messages ({why}), so a new one starts on your messages now.")).await;
                         }
                         // Only the roster tells a vanished agent: a push that finds it gone could find it gone again.
-                        self.lost(&mut seat, "stopped taking messages", Left::Other).await;
+                        self.lost(&mut seat, "stopped taking messages", false).await;
                         return true;
                     }
                 }
@@ -604,7 +607,7 @@ impl Seats {
         match self.world.stop(&seat.session_id).await {
             Ok(()) => {
                 tracing::info!("seat {}: stopped its {} agent {}", label(&seat), if refresh { "refreshed" } else { "idle" }, seat.session_id);
-                self.vacate(&mut seat, Left::Asleep).await;
+                self.vacate(&mut seat, true).await;
                 if refresh {
                     let (model, effort) = self.pair(&seat);
                     let line = format!("[seat] The seat restarted you on {model} at {effort} effort, as Ops asked. Carry on where you left off.");
@@ -630,19 +633,19 @@ impl Seats {
 
     /// The agent went without the seat stopping it: free the seat, with a notice unless the
     /// session was only adopted.
-    async fn lost(&self, seat: &mut Seat, how: &str, left: Left) {
+    async fn lost(&self, seat: &mut Seat, how: &str, asleep: bool) {
         tracing::info!("seat {}: its agent {} {how}", label(seat), seat.session_id);
         if !seat.adopted {
-            let next = if left == Left::Asleep { "resumes its conversation" } else { "starts a new one" };
+            let next = if asleep { "resumes its conversation" } else { "starts a new one" };
             self.notice(&format!("the agent of the seat {} ({}@{}) {how}. The next message {next}.", label(seat), seat.session_id, seat.decl.node)).await;
         }
-        self.vacate(seat, left).await;
+        self.vacate(seat, asleep).await;
     }
 
     /// The agent is gone: free the seat and keep its lines for the next agent.
-    async fn vacate(&self, seat: &mut Seat, left: Left) {
+    async fn vacate(&self, seat: &mut Seat, asleep: bool) {
         if !seat.session_id.is_empty() {
-            seat.previous = seat.as_previous(left);
+            seat.previous = seat.as_previous(asleep);
             self.unbind(seat).await;
         }
         seat.clear_agent();
@@ -667,7 +670,7 @@ impl Seats {
         seat.state = State::Empty;
         seat.session_id.clear();
         // A resume that did not come up is not tried again.
-        seat.previous.stopped = false;
+        seat.previous.asleep = false;
         let failure = seat.breaker.fail(now);
         self.save(&seat).await;
         let reset = format!("`channel patch kind=seat name={} action=reset` on {}", seat.name(), seat.decl.node);
@@ -720,7 +723,7 @@ impl Seats {
             "pin": false, "brief": false,
         });
         // An agent the seat gave up on may still run: the new one takes its place.
-        if let Some(p) = previous.as_ref().filter(|p| !p.adopted && !p.stopped && p.node == seat.decl.node) {
+        if let Some(p) = previous.as_ref().filter(|p| !p.adopted && !p.asleep && p.node == seat.decl.node) {
             spec["replaces"] = json!(p.session_id);
         }
         let resume = seat.asleep().then(|| seat.previous.session_id.clone());
@@ -733,25 +736,24 @@ impl Seats {
             seat.held.clear();
         }
         self.save(&seat).await;
-        let resumed = match resume {
+        let fresh = |spec: Value| {
+            let ids = ids.clone();
+            async move {
+                self.store.brief_to(ids, "starting").await;
+                self.world.start(spec).await
+            }
+        };
+        let (started, briefed) = match resume {
             Some(session) => match self.world.resume(&session, &model, &effort, &brief::missed(seat.missed), seat.remote_control, &Self::rc_name(&seat)).await {
                 Started::Refused(why) => {
                     // A refusal can mean the session still runs, so the fresh start replaces it.
                     tracing::info!("seat {}: resuming {session} refused, starting afresh: {why}", label(&seat));
                     spec["replaces"] = json!(session);
-                    None
+                    (fresh(spec).await, true)
                 }
-                started => Some(started),
+                started => (started, false),
             },
-            None => None,
-        };
-        let briefed = resumed.is_none();
-        let started = match resumed {
-            Some(started) => started,
-            None => {
-                self.store.brief_to(ids.clone(), "starting").await;
-                self.world.start(spec).await
-            }
+            None => (fresh(spec).await, true),
         };
         match started {
             Started::Session(session) => {
@@ -931,14 +933,14 @@ impl Seats {
         let mut seat = self.store.get(&key.0, &key.1).await?;
         let old = seat.session_id.clone();
         if !old.is_empty() {
-            self.vacate(&mut seat, Left::Other).await;
+            self.vacate(&mut seat, false).await;
         }
         Some((seat, old))
     }
 
-    /// End the seat's occupant: the seat is empty with its link. `Left::Asleep` keeps its
+    /// End the seat's occupant: the seat is empty with its link. `asleep` keeps its
     /// conversation for the next line, as the idle stop does. Answers the session it ended.
-    pub async fn stop_agent(&self, key: &Key, left: Left) -> Result<Option<String>, String> {
+    pub async fn stop_agent(&self, key: &Key, asleep: bool) -> Result<Option<String>, String> {
         let lock = self.lock(key);
         let _held = lock.lock().await;
         let Some(mut seat) = self.store.get(&key.0, &key.1).await else { return Ok(None) };
@@ -946,15 +948,15 @@ impl Seats {
         if old.is_empty() {
             return Ok(None);
         }
-        if left == Left::Asleep && seat.adopted {
+        if asleep && seat.adopted {
             return Err(format!("its agent {old} is a session the seat adopted, which only its starter stops; `close release` lets it go"));
         }
         self.world.stop(&old).await?;
-        self.vacate(&mut seat, left).await;
+        self.vacate(&mut seat, asleep).await;
         Ok(Some(old))
     }
 
-    /// Change the seat's own row under its lock: its title or its front.
+    /// Change the seat's own row under its lock.
     pub async fn update(&self, key: &Key, change: impl FnOnce(&mut Seat)) -> Option<Seat> {
         let lock = self.lock(key);
         let _held = lock.lock().await;
@@ -971,7 +973,7 @@ impl Seats {
         let mut seat = self.store.get(&key.0, &key.1).await?;
         let old = seat.session_id.clone();
         if !old.is_empty() {
-            self.vacate(&mut seat, Left::Other).await;
+            self.vacate(&mut seat, false).await;
         }
         self.store.delete(seat.account(), seat.channel()).await;
         Some((seat, old))
@@ -985,7 +987,7 @@ impl Seats {
         let mut seat = self.upsert(decl).await;
         let now = self.world.now();
         if !seat.session_id.is_empty() && seat.session_id != session {
-            seat.previous = seat.as_previous(Left::Other);
+            seat.previous = seat.as_previous(false);
         }
         seat.state = State::Occupied;
         seat.session_id = session.into();
@@ -1023,7 +1025,7 @@ impl Seats {
     pub async fn released(&self, account: &str, channel: &str, session: &str) {
         if let Some(mut s) = self.store.get(account, channel).await {
             if s.session_id == session && s.state != State::Empty {
-                s.previous = s.as_previous(Left::Other);
+                s.previous = s.as_previous(false);
                 s.clear_agent();
                 self.save(&s).await;
             }

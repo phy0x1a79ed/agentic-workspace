@@ -23,6 +23,8 @@ const LIMIT_OF: Partial<Record<Platform, string>> = { cc: 'claude', cx: 'chatgpt
 const WORK_AFTER_MS = 800;
 /** A change in the sessions reads the seats again at most this often. */
 const SEATS_EVERY_MS = 5000;
+/** A seat's last line comes with no push, so the seats are read again this often while they show. */
+const LINES_EVERY_MS = 30_000;
 const FACTS_EVERY_MS = 60_000;
 
 function kept<T>(key: string, fallback: T): T {
@@ -150,7 +152,7 @@ class App {
     const off = this.api.onPush((p) => {
       if (p.t === 'sessions') {
         this.take(p.sessions, p.nodes);
-        if ((this.seatName || this.tab === 'seats') && Date.now() - this.seatsAt > SEATS_EVERY_MS) void this.loadSeats();
+        if (this.seatsDue()) void this.loadSeats();
       }
       else if (p.t === 'events') this.takeOpen(p.open);
       else if (p.t === 'conv' && p.node === this.selected?.node && p.id === this.selected.id) this.workSoon();
@@ -162,9 +164,12 @@ class App {
     void this.loadSeats();
     void this.models(this.choice.node).catch(() => {});
     void this.loadFacts();
-    const timer = setInterval(() => { if (!document.hidden) void this.loadFleet(); }, FACTS_EVERY_MS);
-    return () => { off(); clearInterval(timer); };
+    const facts = setInterval(() => { if (!document.hidden) void this.loadFleet(); }, FACTS_EVERY_MS);
+    const lines = setInterval(() => { if (!document.hidden && this.seatsDue()) void this.loadSeats(); }, LINES_EVERY_MS);
+    return () => { off(); clearInterval(facts); clearInterval(lines); };
   }
+
+  private seatsDue = () => (!!this.seatName || this.tab === 'seats') && Date.now() - this.seatsAt > SEATS_EVERY_MS;
 
   private take(sessions: Session[], nodes: NodeStatus[]): void {
     this.sessions = sessions;
@@ -278,11 +283,12 @@ class App {
     this.home = home;
   }
 
+  /** Opens the seat on the list it has, unless that is stale: then the read follows the seat to its agent. */
   openSeat(name: string): void {
     this.select(null, undefined, name);
     this.home = false;
-    this.toSeat();
-    void this.loadSeats();
+    if (Date.now() - this.seatsAt > SEATS_EVERY_MS) void this.loadSeats();
+    else this.toSeat();
   }
 
   // --- what is open

@@ -385,7 +385,7 @@ async fn a_refresh_restarts_the_agent_between_turns_on_the_pick_and_keeps_its_co
     assert!(t.world.got("job-2")[0].contains("restarted you on sonnet at medium effort"), "{:?}", t.world.got("job-2"));
     assert_eq!(t.store.line("job-2").await.unwrap().message_id, "1.0", "it answers where the stopped agent last did");
     assert_eq!(t.world.w().reacts, ["1.0"], "no new 👀 for a restart");
-    let last = t.seats.public(&t.seat().await).await["last_line"].clone();
+    let last = t.seats.last_line(&t.seat().await).await;
     assert_eq!((last["who"].clone(), last["text"].clone()), (json!("tester"), json!("task")), "the seat's own line is nobody's last word");
 
     t.world.w().up.clear();
@@ -414,6 +414,8 @@ fn an_older_database_opens_with_no_override_no_pick_no_title_and_no_done_mark() 
     assert_eq!(row, (String::new(), String::new(), false, String::new(), String::new()));
     let done: bool = c.query_row("SELECT COUNT(*) > 0 FROM pragma_table_info('seat_registry') WHERE name = 'done_at'", [], |r| r.get(0)).unwrap();
     assert!(!done);
+    let previous: store::Previous = serde_json::from_str(r#"{"session_id": "job-1", "stopped": true}"#).unwrap();
+    assert!(previous.asleep, "an older row's `stopped` still reads as asleep");
 }
 
 #[tokio::test]
@@ -488,7 +490,7 @@ async fn an_agent_that_vanished_sleeps_and_the_next_message_resumes_it() {
     assert_eq!(t.world.got("job-2"), ["hello again"], "a resume takes no prompt, so the line is pushed once it is up");
 
     let (key, said) = (t.seat().await.key(), t.world.w().said.len());
-    assert_eq!(t.seats.stop_agent(&key, store::Left::Asleep).await, Ok(Some("job-2".into())));
+    assert_eq!(t.seats.stop_agent(&key, true).await, Ok(Some("job-2".into())));
     assert!(t.seat().await.asleep() && t.world.w().said.len() == said, "close sleep is the idle stop, and no news");
     t.send("wake").await;
     assert_eq!(t.world.w().resumed.len(), 2);
@@ -496,7 +498,7 @@ async fn an_agent_that_vanished_sleeps_and_the_next_message_resumes_it() {
 
     t.world.w().up.insert("hand-started".into());
     t.seats.adopt(&decl(), "hand-started").await;
-    assert!(t.seats.stop_agent(&key, store::Left::Asleep).await.unwrap_err().contains("adopted"), "a session the seat only adopted is never put to sleep");
+    assert!(t.seats.stop_agent(&key, true).await.unwrap_err().contains("adopted"), "a session the seat only adopted is never put to sleep");
     let notices = t.world.w().said.len();
     t.world.w().up.remove("hand-started");
     t.tick().await;
@@ -1037,10 +1039,10 @@ async fn a_room_seat_starts_in_its_own_project_and_tells_social_only_its_state()
         assert!(!w.seat_reports.is_empty(), "but its state goes up, for the panel");
     }
     let public = t.seats.public(&seat).await;
-    assert_eq!((public["last_line"].clone(), public["front"].clone()), (json!({"who": "scopeview", "text": "why two MAGs?", "at": 1_000_000.0}), json!("room")));
+    assert_eq!((t.seats.last_line(&seat).await, public["front"].clone(), public["platform"].clone()), (json!({"who": "scopeview", "text": "why two MAGs?", "at": 1_000_000.0}), json!("room"), json!("room")));
     let room_brief = t.seats.claim_brief(&seat);
     assert!(room_brief.contains("`channel post text=<text>`, which writes into the room"), "{room_brief}");
-    let houston = t.seats.update(&seat.key(), |s| (s.front, s.title) = (store::HOUSTON.into(), "Secretary".into())).await.unwrap();
+    let houston = t.seats.update(&seat.key(), |s| (s.decl.front, s.title) = (store::HOUSTON.into(), "Secretary".into())).await.unwrap();
     let brief = t.seats.claim_brief(&houston);
     assert!(brief.starts_with("You are the agent of a Houston seat: cyanoverse/engcyc-visualizer") && brief.contains("AGENTS.md first"), "{brief}");
     assert!(brief.contains("plain text in your reply, never with `channel post`") && brief.contains("\"[houston/<sender>, <level>] <text>\": such a line is Tony") && brief.contains("action=settings"), "{brief}");

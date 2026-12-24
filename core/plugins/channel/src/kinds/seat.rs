@@ -12,11 +12,12 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use awm_plugin_sdk::{Call, Level, VerbError};
+use futures_util::future::join_all;
 use serde_json::{json, Value};
 
 use super::backend;
 use crate::frame::{param, refuse, Action, Ask, Kind, Param};
-use crate::seat::store::{Decl, Left, Seat, State, HOUSTON, ROOM};
+use crate::seat::store::{Decl, Seat, State, HOUSTON, ROOM};
 use crate::seat::Host;
 
 const SESSION: Param = param("session", "string", "Seat: the session that moves in or out, by its `cc…` id or its harness id. Defaults to you.");
@@ -142,26 +143,29 @@ impl SeatKind {
         row["name"] = json!(seat.name());
         row["occupant"] = row["session_id"].clone();
         row["session_name"] = json!(seat.decl.name);
-        row["link"] = json!(if seat.has_room() { host.rooms.row(seat).map(|r| r.link).unwrap_or_else(|| seat.room_link.clone()) } else { String::new() });
-        row["room_open"] = json!(seat.has_room() && host.rooms.row(seat).is_some());
+        row["link"] = json!(if seat.is_room() { host.rooms.row(seat).map(|r| r.link).unwrap_or_else(|| seat.room_link.clone()) } else { String::new() });
+        row["room_open"] = json!(host.rooms.row(seat).is_some());
         row["chat"] = json!(if seat.is_room() { "room".to_string() } else { seat.id() });
         row
     }
 
-    async fn rows(&self, call: &Call) -> Vec<Value> {
+    /// The rows of the seats here the caller sees: all of them, or only `named`.
+    async fn rows(&self, call: &Call, named: Option<&str>) -> Vec<Value> {
         let Some(host) = &self.host else { return vec![] };
         let me = call.caller_session().map(str::to_string);
         let sees_all = call.trusted() || me.is_none();
         let mut rows = vec![];
         for seat in host.seats.store.all().await {
-            if sees_all || me.as_deref() == Some(seat.session_id.as_str()) {
-                let public = host.seats.public(&seat).await;
-                let mut row = self.row(host, &seat, public);
-                if !seat.is_room() {
-                    row["social_link"] = host.link.status().await;
-                }
-                rows.push(row);
+            if named.is_some_and(|n| n != seat.name()) || !(sees_all || me.as_deref() == Some(seat.session_id.as_str())) {
+                continue;
             }
+            let public = host.seats.public(&seat).await;
+            let mut row = self.row(host, &seat, public);
+            row["last_line"] = host.seats.last_line(&seat).await;
+            if !seat.is_room() {
+                row["social_link"] = host.link.status().await;
+            }
+            rows.push(row);
         }
         rows
     }
@@ -248,12 +252,12 @@ impl Kind for SeatKind {
     /// this node hosts asks no other node.
     async fn list(&self, call: &Call) -> Vec<Value> {
         let named = Some(crate::channel::text(&call.args, "name")).filter(|n| !n.is_empty());
-        let mut rows = self.rows(call).await;
-        rows.retain(|r| named.as_ref().is_none_or(|n| r["name"] == n.as_str()));
+        let mut rows = self.rows(call, named.as_deref()).await;
         if (call.trusted() || call.caller_session().is_none()) && !call.remote() && (named.is_none() || rows.is_empty()) {
             let here = call.ctx.env().node.clone();
-            for node in call.hub().nodes_with("channel").into_iter().filter(|n| *n != here) {
-                let Ok(out) = backend(call, "channel", "list", json!({"kind": "seat", "name": named}), Some(&node), 20).await else { continue };
+            let (others, named) = (call.hub().nodes_with("channel").into_iter().filter(|n| *n != here), named.as_deref());
+            let answers = join_all(others.map(|node| async move { backend(call, "channel", "list", json!({"kind": "seat", "name": named}), Some(&node), 20).await })).await;
+            for out in answers.into_iter().flatten() {
                 rows.extend(out["channels"].as_array().cloned().unwrap_or_default().into_iter().map(|mut r| {
                     if let Some(o) = r.as_object_mut() {
                         o.remove("kind");
@@ -329,12 +333,12 @@ impl SeatKind {
             server_label: project.into(),
             chat_label: scope.into(),
             name: format!("seat:room/{project}/{scope}"),
+            front,
             ..Default::default()
         };
         let h = host.clone();
         let (seat, link) = detached(async move {
             let seat = h.seats.upsert(&decl).await;
-            let seat = h.seats.update(&seat.key(), |s| s.front = front).await.unwrap_or(seat);
             let link = h.rooms.mint(&seat).await;
             (seat, link)
         })
@@ -418,9 +422,9 @@ impl SeatKind {
                 Ok(json!({"seat": name, "released": Some(old).filter(|o| !o.is_empty()), "link": seat.room_link}))
             }
             "stop" | "sleep" => {
-                let left = if action == "sleep" { Left::Asleep } else { Left::Other };
-                let old = detached(async move { h.seats.stop_agent(&key, left).await }).await.map_err(|e| VerbError::runtime(format!("the occupant did not stop: {e}")))?;
-                Ok(json!({"seat": name, "stopped": old, "asleep": left == Left::Asleep && old.is_some(), "link": seat.room_link}))
+                let asleep = action == "sleep";
+                let old = detached(async move { h.seats.stop_agent(&key, asleep).await }).await.map_err(|e| VerbError::runtime(format!("the occupant did not stop: {e}")))?;
+                Ok(json!({"seat": name, "stopped": old, "asleep": asleep && old.is_some(), "link": seat.room_link}))
             }
             _ => {
                 if !seat.is_room() {
