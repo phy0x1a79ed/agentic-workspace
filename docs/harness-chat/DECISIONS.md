@@ -342,7 +342,7 @@ Replaced by `desktop` in `docs/houston-gui/DECISIONS.md`.
 **Tony.** "we need to differentiate read vs search hit" and "then cited > opened > started > same scope". On the confounders: "there are cases of cross misc opens. have a look at teh misc session and also find the plans for a general secretary agent... these will confound the opened by metric". On sessions with no project: "A".
 
 **Design.**
-- The main parent follows `sessions-wheel` in `docs/houston-gui/DECISIONS.md`: continued or seeded, cleared, started, then same scope. Cited and opened are links only.
+- The main parent follows `sessions-wheel` in `docs/houston-gui/DECISIONS.md`: the one `continues_from` names, continued or seeded, cleared, started, then same scope. Cited and opened are links only.
 - Opened means that the session fetched that one journal in full. A search hit or a list does not count. A list once gave one session 88 parents.
 - A main parent is in the project where the session works. Tony, 2026-12-19: "the gen3d sessions are listed under awm project, despite working in avatar". A session once sat under its oldest ancestor's project. A link to another project shows for the selected session and places nothing, a citation included.
 - A session with no project, such as misc or the secretary, stands apart in its own group. The sessions it starts sit in their own projects. Selecting one shows the link. Between two sessions with no project, only a citation makes a main parent.

@@ -120,6 +120,7 @@ impl<G: Gateway> App<G> {
             "whoami" => self.whoami(frame).await,
             "session_of" => self.session_of(args).await,
             "start_other" => self.start_other(frame, args).await,
+            "continues_from" => self.continues_from(frame, args).await,
             "list_other" => Ok(self.list_other(frame, args).await),
             "probe" => Ok(self.probe(args).await),
             "stop_other" => self.stop_other(frame, args).await,
@@ -278,7 +279,7 @@ impl<G: Gateway> App<G> {
     /// The one target-and-steer helper: the provider and target args of the session `to` names,
     /// else of the caller's own session, and the level of a session the calling session names. A
     /// `to` is a steer, checked when `steer` names the verb.
-    async fn steer_target(&self, frame: &Frame, to: Option<&Ref>, steer: Option<&str>) -> Result<(Provider, Map<String, Value>, Option<String>), Failure> {
+    pub(crate) async fn steer_target(&self, frame: &Frame, to: Option<&Ref>, steer: Option<&str>) -> Result<(Provider, Map<String, Value>, Option<String>), Failure> {
         let (p, named) = self.target(to, frame).await?;
         let caller = self.caller_level(frame).await;
         if to.is_none() || caller.is_none() {
@@ -459,6 +460,13 @@ impl<G: Gateway> App<G> {
         let mut fwd = declared(args);
         // The gateway routed the call by it and leaves it in the arguments.
         fwd.remove("node");
+        let follows = match fwd.remove("continues_from").filter(|f| truthy(Some(f))) {
+            Some(named) => match self.earlier(&shown(Some(&named))).await {
+                Ok(id) => Some(id),
+                Err(why) => return Ok(reason(&why)),
+            },
+            None => None,
+        };
         let p = match self.choose(&mut fwd).await? {
             Ok(p) => p,
             Err(why) => return Ok(reason(&why)),
@@ -510,6 +518,12 @@ impl<G: Gateway> App<G> {
             out = self.start_claim(&p, place, out).await;
             if !is_ok(&out) {
                 return Ok(out);
+            }
+        }
+        if let Some(from) = &follows {
+            out["continues_from"] = json!(from);
+            if !self.record_parent(&sid, from, "follows").await {
+                out["warning"] = json!("the link to the session it continues from was not recorded; set it with `continues_from`");
             }
         }
         out["harness"] = json!(p.tool);

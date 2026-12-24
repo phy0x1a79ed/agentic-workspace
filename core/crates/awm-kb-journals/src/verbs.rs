@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 use crate::caller::{hides_post, Who};
 use crate::channel::{count, nest, reply_targets, NewPost, Query};
-use crate::lineage::{fold_cites, stamp, HANDOVER_KINDS};
+use crate::lineage::{fold_cites, stamp, FOLLOWS, HANDOVER_KINDS};
 use crate::posts::Post;
 use crate::schema::JOURNAL;
 use crate::tags::parse_filter;
@@ -435,7 +435,9 @@ impl Journals {
         Self::local(who)?;
         let how = truthy_str(a, "how").unwrap_or_else(|| "start".into());
         let (session, parent, node) = (req_str(a, "session_id"), req_str(a, "parent"), truthy_str(a, "node").unwrap_or_default());
-        let made = if HANDOVER_KINDS.contains(&how.as_str()) {
+        let made = if how == FOLLOWS {
+            self.set_follows(&session, &parent, &node)?
+        } else if HANDOVER_KINDS.contains(&how.as_str()) {
             self.set_handover(&session, &parent, &how, &node, &req_str(a, "text"))?
         } else {
             self.set_parent(&session, &parent, &how, &node, None)?
@@ -589,8 +591,8 @@ pub fn specs() -> Vec<(&'static str, String, Value)> {
          json!([p("path", "string", false, "The precedence.db to read. Default: this node's."), p("dry_run", "boolean", false, "")])),
         ("lineage", "A session's lineage, walked forward only: the session that started it (or that it was before a clear), that session's parent and so on, and the journals its debrief cites, then what those sessions came from. session defaults to yours.".into(),
          json!([p("session", "string", false, ""), p("sessions", "array", false, "Session ids. Answers instead with the parents of them all, without the citations."), p("text", "boolean", false, "With sessions: also give the text of each handover.")])),
-        ("session_parent", "Record who started a session, or which session it was before a clear. For reflection and the harness, not agents. An earlier session that handed its work over (continued or seeded) stands beside that link, with the text it gave. The first of each wins.".into(),
-         json!([p("session_id", "string", true, ""), p("parent", "string", true, ""), p("how", "string", false, "start, clear, continued or seeded. Default start."), p("node", "string", false, "Where the session runs."), p("text", "string", false, "What was handed over, for continued and seeded.")])),
+        ("session_parent", "Record who started a session, or which session it was before a clear. For reflection and the harness, not agents. An earlier session that handed its work over (continued or seeded) stands beside that link, with the text it gave. The first of each wins. follows names the session this one continues from in the tree: the last one wins, and an empty parent takes it away.".into(),
+         json!([p("session_id", "string", true, ""), p("parent", "string", true, ""), p("how", "string", false, "start, clear, continued, seeded or follows. Default start."), p("node", "string", false, "Where the session runs."), p("text", "string", false, "What was handed over, for continued and seeded.")])),
         ("lineage_import", "Copy the parent links reporting kept (its session_parents table) once.".into(),
          json!([p("path", "string", true, "The reporting work database to read.")])),
     ]

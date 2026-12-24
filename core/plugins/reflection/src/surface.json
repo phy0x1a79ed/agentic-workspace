@@ -400,6 +400,11 @@
      "description": "The job this session replaces. Its last turns are appended to the prompt, it is stopped (and removed when pinned) if cx started it, and the new job's lineage records it."
     },
     {
+     "name": "continues_from",
+     "type": "string",
+     "description": "The session this one follows on from, by id or whole name, when that is not you: Houston's session tree branches there. It may have ended, and may run on any node. A retired session is found by its id only. Name the session before it when you start the next in a chain, such as the next coordinator. An unknown session refuses the start. Trust and reports stay with you. The verb `continues_from` changes it later."
+    },
+    {
      "name": "tags",
      "type": "array",
      "description": "Tags to set on the scope (scope tag), such as ['lab', '<person>'] for work a lab member asked for. A tagging failure is returned as a warning and does not stop the start."
@@ -427,6 +432,29 @@
    "tool": "reflection_models",
    "description": "The models that each harness on this node offers, with their effort levels, whether each can run now and why not, and what is left of each paid allowance. start_other takes a model from here.",
    "params": []
+  },
+  {
+   "name": "continues_from",
+   "tool": "reflection_continues_from",
+   "description": "Set, change or clear the session that a session continues from. Houston's session tree branches there. Without this link a session hangs under the one that started it. The link only draws the tree: trust, mode and who a session reports to stay with its starter. The session may have ended. You may set the link of your own session and of any session you may rename.",
+   "timeout": 60,
+   "params": [
+    {
+     "name": "from",
+     "type": "string",
+     "description": "The earlier session: its canonical id, or its whole name, any case. It may run on any node. A retired session is found by its id only, and a name two sessions answer to is refused with their ids."
+    },
+    {
+     "name": "clear",
+     "type": "boolean",
+     "description": "Take the link away, so the session hangs under its starter again."
+    },
+    {
+     "name": "to",
+     "type": "object",
+     "description": "The session: {id: <canonical session id>} or {name: <whole session name, any case>}. A name two sessions answer to is refused with their ids. For a session on another node, pass node beside verb, not inside to. Omit to act on your own session."
+    }
+   ]
   },
   {
    "name": "list_other",

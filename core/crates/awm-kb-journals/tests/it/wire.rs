@@ -225,6 +225,15 @@ async fn a_handover_stands_beside_the_start_and_only_this_node_reads_its_text() 
             r.call_as(verb, ask.clone(), &who).await.expect_err("a session's history stays on its node");
         }
     }
+    let follows = |v: Value| -> Vec<String> { edges(v).into_iter().filter(|e| e.1 == "follows").map(|e| e.0).collect() };
+    for (parent, new, now) in [(&ids[0], true, vec![ids[0].clone()]), (&ids[1], true, vec![ids[1].clone()]), (&ids[1], false, vec![ids[1].clone()]), (&String::new(), true, vec![])] {
+        let args = json!({"session_id": ids[2], "parent": parent, "how": "follows"});
+        assert_eq!(r.call("session_parent", args).await.unwrap()["recorded"], json!(new), "{parent}");
+        let got = r.call("lineage", ask.clone()).await.unwrap();
+        assert_eq!(follows(got.clone()), now, "the last one named stands");
+        assert_eq!(edges(got).into_iter().filter(|e| e.1 != "follows").collect::<Vec<_>>(), want(json!("the work")), "beside the others");
+    }
+
     r.call_as("session_parent", link(0, "seeded", "x"), &houston).await.expect_err("a link is written on its own node");
 }
 

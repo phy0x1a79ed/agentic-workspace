@@ -51,6 +51,11 @@ impl Ref {
         }
     }
 
+    /// A session that one string names: a canonical id, or else a whole name.
+    pub fn parse(named: &str) -> Result<Self, String> {
+        ids::SessionId::parse(named).map(Ref::Id).or_else(|_| ids::Name::new(named).map(Ref::Name)).map_err(|e| e.to_string())
+    }
+
     /// The id or the name, as an error shows it.
     pub fn shown(&self) -> String {
         match self {

@@ -100,7 +100,7 @@ export interface TreeNode {
   private: boolean;
 }
 /** `from` is the older session. A session has at most one `main` edge to it, which places it in the tree. */
-export type EdgeKind = 'continued' | 'seeded' | 'cleared' | 'started' | 'scope' | 'cites' | 'opened' | 'alike';
+export type EdgeKind = 'follows' | 'continued' | 'seeded' | 'cleared' | 'started' | 'scope' | 'cites' | 'opened' | 'alike';
 export interface TreeEdge { from: string; to: string; kind: EdgeKind; main: boolean; at: number; title: string | null; score?: number }
 export interface Tree { nodes: TreeNode[]; edges: TreeEdge[]; order: { projects: string[]; families: string[]; hues?: Record<string, number> }; at: number }
 export interface Join { title: string | null; text: string; at: number | null }

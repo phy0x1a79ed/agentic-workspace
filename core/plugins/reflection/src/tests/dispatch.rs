@@ -632,3 +632,47 @@ async fn a_key_nobody_claims_reads_as_a_harness_that_may_be_restarting() {
     assert_eq!(fx.run("session_of", json!({"key": "cx1.00"})).await["mode"], "unknown");
     assert_eq!(fx.run("session_of", json!({"pid": 99, "key": "cx1.00"})).await["mode"], Value::Null);
 }
+
+#[tokio::test]
+async fn test_a_start_continues_from_the_session_it_names_and_still_belongs_to_its_starter() {
+    let ask = |from: &str| json!({"project": "awm", "scope": "x", "continues_from": from});
+    let started = (new_id(), my_id(), "start".to_string());
+    for named in [other(), "other".to_string()] {
+        let fx = Fx::new();
+        fx.cc().set("j2", peer_row());
+        let out = fx.run_me("start_other", ask(&named)).await;
+        assert!(ok(&out) && out["continues_from"] == json!(other()), "{out}");
+        assert_eq!(fx.links(), [started.clone(), (new_id(), other(), "follows".into())]);
+        assert!(fx.cc().calls_of("start")[0].get("continues_from").is_none(), "no harness takes it");
+    }
+
+    let fx = Fx::new();
+    fx.cc().answer("read", json!({"ok": false}));
+    for named in [other(), "nobody".to_string()] {
+        let out = fx.run_me("start_other", ask(&named)).await;
+        assert!(refused(&out) && reason(&out).contains(&named), "{out}");
+    }
+    assert!(fx.cc().calls_of("start").is_empty() && fx.links().is_empty(), "nothing starts on a wrong name");
+    fx.run_me("start_other", json!({"project": "awm", "scope": "x"})).await;
+    assert_eq!(fx.links(), [started]);
+}
+
+#[tokio::test]
+async fn test_the_link_is_set_changed_and_cleared_on_a_session_that_ended() {
+    let fx = Fx::new();
+    let follows = |child: String, parent: &str| (child, parent.to_string(), "follows".to_string());
+    // Neither runs: the harness holds their transcripts alone.
+    let set = json!({"from": third(), "to": {"id": other()}});
+    let out = fx.run_me("continues_from", set.clone()).await;
+    assert!(ok(&out) && out["session_id"] == json!(other()) && out["continues_from"] == json!(third()), "{out}");
+    assert!(ok(&fx.run_me("continues_from", json!({"clear": true})).await));
+    let done = [follows(other(), &third()), follows(my_id(), "")];
+    assert_eq!(fx.links(), done);
+
+    for wrong in [json!({}), json!({"from": third(), "clear": true}), json!({"from": my_id()})] {
+        assert!(refused(&fx.run_me("continues_from", wrong.clone()).await), "{wrong}");
+    }
+    fx.deny_steers("above you");
+    assert!(error(&fx.run_me("continues_from", set).await).contains("above you"));
+    assert_eq!(fx.links(), done, "a refusal records nothing");
+}

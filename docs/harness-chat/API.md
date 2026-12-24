@@ -302,11 +302,12 @@ A `TreeEdge` is `{from, to, kind, main, at, title}`. `from` is the older session
 
 | `kind` | Means | Can be `main` |
 |---|---|---|
-| `continued` | an agent called `basic continue` | 1st |
-| `seeded` | Tony started it with "Seed new session" | 1st |
-| `cleared` | the chat was cleared | 2nd |
-| `started` | another session started it | 3rd |
-| `scope` | the session before it in the same scope, not recorded | 4th |
+| `follows` | someone named the session before it, with `continues_from` | 1st |
+| `continued` | an agent called `basic continue` | 2nd |
+| `seeded` | Tony started it with "Seed new session" | 2nd |
+| `cleared` | the chat was cleared | 3rd |
+| `started` | another session started it | 4th |
+| `scope` | the session before it in the same scope, not recorded | 5th |
 | `cites` | a journal of `to` cites one of `from` | no |
 | `opened` | `to` opened a journal of `from` | no |
 | `alike` | the two are about the same things. It also has `score`, from 0 to 1 | no |
@@ -319,7 +320,9 @@ An edge holds the handover, the cited or opened journal, or the last journal tha
 
 A node's `project` is null for a session that stands apart from the projects. The rules are in `DECISIONS.md` § tree/parents.
 
-The records come from the journals of every node that answers. `reads`, `lineage` and `vectors` answer another node only when the plugin `houston` asks at the trusted level. Houston records a handover in the journal of its own node, beside the session's start or clear, and only that node gives its text. `journal vectors {sessions}` gives the average vector of each session's journals, `{dim, vectors: {<id>: <base64 of little-endian f32>}}`, for a plugin only. A session with no journal gets the vector of its transcript's first message when the index holds it. `journal fetch {session}` gives the posts that cover one session. `journal session_parent` takes the `how` `continued` and `seeded` beside `start` and `clear`, and `text`, what was handed over.
+The records come from the journals of every node that answers. `reads`, `lineage` and `vectors` answer another node only when the plugin `houston` asks at the trusted level. Houston records a handover in the journal of its own node, beside the session's start or clear, and only that node gives its text. `journal vectors {sessions}` gives the average vector of each session's journals, `{dim, vectors: {<id>: <base64 of little-endian f32>}}`, for a plugin only. A session with no journal gets the vector of its transcript's first message when the index holds it. `journal fetch {session}` gives the posts that cover one session. `journal session_parent` takes the `how` `continued` and `seeded` beside `start` and `clear`, and `text`, what was handed over. With the `how` `follows` the last call wins, and an empty `parent` takes the link away.
+
+Only `follows` can change. `reflection start_other` takes it as `continues_from`, and `reflection continues_from` sets it on a session that exists, ended ones included. The tree draws it, and trust and reports never read it.
 
 Houston notes the projects that it sees each session work in, in `places.json` in its state folder. No other record says where a session worked before it moved. Without the file, an open in a former project places nothing.
 
