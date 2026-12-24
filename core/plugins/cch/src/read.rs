@@ -49,7 +49,7 @@ const LARGE_WINDOW: u64 = 1_000_000;
 const AUTO_COMPACT: u64 = 400_000;
 
 static CROSS_SESSION: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?s)\A<cross-session-message([^>]*)>(.*?)</cross-session-message>").expect("valid regex"));
+    LazyLock::new(|| Regex::new(r"(?s)\A<(?:cross-session|agent)-message([^>]*)>(.*?)</(?:cross-session|agent)-message>").expect("valid regex"));
 static FROM_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"from-name="([^"]*)""#).expect("valid regex"));
 static FROM_ADDR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\bfrom="([^"]*)""#).expect("valid regex"));
 /// Who a line is from. A peer's line comes through channel, which names the peer after itself.
@@ -168,12 +168,14 @@ fn agent(sender: &str, text: &str) -> Said {
     Said::User { text: text.into(), from: "agent", sender: Some(sender.into()) }
 }
 
-/// A message from another session, as the CLI wraps one.
+/// A message from another session or from this session's own subagent, as the CLI wraps one.
 fn cross_session(text: &str) -> Option<Said> {
     let rest = text.strip_prefix("Another Claude session sent a message:").unwrap_or(text).trim_start();
     let found = CROSS_SESSION.captures(rest)?;
     let attr = |re: &Regex| re.captures(&found[1]).map(|c| c[1].to_string());
-    let sender = attr(&FROM_NAME).or_else(|| attr(&FROM_ADDR)).unwrap_or_default();
+    // A subagent gives only an id, which means nothing to a reader.
+    let own = rest.starts_with("<agent-message");
+    let sender = attr(&FROM_NAME).or_else(|| if own { Some("a subagent".into()) } else { attr(&FROM_ADDR) }).unwrap_or_default();
     let body = found[2].trim();
     let body = body.strip_prefix(&format!("From {sender}: ")).unwrap_or(body);
     Some(agent(&sender, body))
@@ -541,19 +543,76 @@ struct Waiting {
     at: i64,
 }
 
-fn apply_queue(waiting: &mut Vec<Waiting>, entry: &Map<String, Value>) {
-    let content = text(entry.get("content")).filter(|c| !c.is_empty()).map(|c| unwrapped(&c));
-    match str_of(entry.get("operation")) {
-        "enqueue" => waiting.push(Waiting { text: content, at: stamp_ms(entry) }),
-        "dequeue" if !waiting.is_empty() => drop(waiting.remove(0)),
-        "popAll" => waiting.clear(),
-        "remove" => {
-            let hit = waiting.iter().position(|w| w.text.is_some() && w.text == content).or_else(|| waiting.iter().position(|w| w.text.is_none()));
-            if let Some(i) = hit {
-                waiting.remove(i);
+/// The queue as the transcript's entries tell it. A `dequeue` does not say which message left, and it
+/// is not always the oldest, so the message is told by the prompt that follows.
+#[derive(Default)]
+struct Queue {
+    waiting: Vec<Waiting>,
+    /// Messages that left and are not told yet.
+    left: usize,
+}
+
+/// How much of a message's start tells it: the CLI may change what it delivers further in.
+const TOLD_BY: usize = 160;
+
+impl Waiting {
+    fn is_in(&self, prompt: &str) -> bool {
+        let Some(text) = self.text.as_deref().map(str::trim).filter(|t| !t.is_empty()) else { return false };
+        let start: String = text.chars().take(TOLD_BY).collect();
+        let command = text.split_whitespace().next().filter(|c| c.starts_with('/'));
+        prompt.contains(start.trim_end()) || command.is_some_and(|c| prompt.contains(&format!("<command-name>{c}</command-name>")))
+    }
+}
+
+impl Queue {
+    fn read(&mut self, line: &str) {
+        let entry = || serde_json::from_str::<Map<String, Value>>(line).ok();
+        if line.contains(r#""type":"queue-operation""#) {
+            entry().iter().for_each(|e| self.operation(e));
+        } else if self.left > 0 && line.contains(r#""type":"user""#) {
+            entry().iter().filter(|e| !truthy(e.get("isSidechain"))).for_each(|e| self.prompt(e));
+        } else if self.left > 0 && line.contains(r#""type":"assistant""#) && !line.contains(r#""isSidechain":true"#) {
+            self.settle();
+        }
+    }
+
+    fn operation(&mut self, entry: &Map<String, Value>) {
+        let waiting = &mut self.waiting;
+        let content = text(entry.get("content")).filter(|c| !c.is_empty()).map(|c| unwrapped(&c));
+        match str_of(entry.get("operation")) {
+            "enqueue" => waiting.push(Waiting { text: content, at: stamp_ms(entry) }),
+            "dequeue" => self.left += 1,
+            "popAll" => *self = Self::default(),
+            "remove" => {
+                let hit = waiting.iter().position(|w| w.text.is_some() && w.text == content).or_else(|| waiting.iter().position(|w| w.text.is_none()));
+                if let Some(i) = hit {
+                    waiting.remove(i);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn prompt(&mut self, entry: &Map<String, Value>) {
+        let content = entry.get("message").and_then(|m| m.get("content"));
+        let said = match content {
+            Some(Value::String(s)) => s.clone(),
+            _ => content.and_then(Value::as_array).into_iter().flatten().map(|b| str_of(b.get("text"))).collect::<Vec<_>>().join("\n"),
+        };
+        while let Some(i) = self.waiting.iter().position(|w| self.left > 0 && w.is_in(&said)) {
+            self.waiting.remove(i);
+            self.left -= 1;
+        }
+    }
+
+    /// No prompt told what left. A slash command can leave no trace, so it goes first, then the oldest.
+    fn settle(&mut self) {
+        for _ in 0..std::mem::take(&mut self.left) {
+            let command = self.waiting.iter().position(|w| w.text.as_deref().is_some_and(|t| t.starts_with('/')));
+            if !self.waiting.is_empty() {
+                self.waiting.remove(command.unwrap_or(0));
             }
         }
-        _ => {}
     }
 }
 
@@ -614,13 +673,10 @@ fn tail_facts(path: &Path) -> io::Result<Facts> {
             (str_of(entry.get("type")) == "assistant" && !truthy(entry.get("isSidechain"))).then(|| assistant_facts(&entry)).flatten()
         });
         if last.is_some() || from == 0 || window >= TAIL_REACH {
-            let mut waiting = Vec::new();
-            for line in lines.iter().filter(|l| l.contains(r#""type":"queue-operation""#)) {
-                if let Ok(Value::Object(entry)) = serde_json::from_str::<Value>(line) {
-                    apply_queue(&mut waiting, &entry);
-                }
-            }
-            let queued = waiting.iter().filter_map(|w| queued_item(w.text.as_deref().unwrap_or(""), w.at)).collect();
+            let mut queue = Queue::default();
+            lines.iter().for_each(|l| queue.read(l));
+            queue.settle();
+            let queued = queue.waiting.iter().filter_map(|w| queued_item(w.text.as_deref().unwrap_or(""), w.at)).collect();
             let (model, effort, used) = last.map_or((None, None, None), |(m, e, u)| (Some(m), e, Some(u)));
             let used = match lines.iter().rev().take_while(|l| !l.contains(r#""type":"assistant""#)).find_map(|l| kept_tokens(l)) {
                 Some(kept) => used.map(|u| u.min(kept + first_used(&mut file, size).unwrap_or(0))),
@@ -1162,6 +1218,23 @@ mod tests {
         let queued = fx.read_as(Some(pid), json!({})).await["queued"].clone();
         let said = queued.as_array().unwrap().iter().map(|q| json!([q["from"], q["sender"], q["text"]])).collect::<Vec<_>>();
         assert_eq!(json!(said), json!([["agent", "lead/x", "ping"], ["agent", "lead/y", "pong"], ["person", null, "mine"]]));
+    }
+
+    /// Claude Code takes the end of a subagent before a notice that waited longer.
+    #[tokio::test]
+    async fn test_a_message_that_left_out_of_turn_does_not_stay_waiting() {
+        let fx = fx();
+        let pid = std::process::id();
+        std::fs::write(fx.home.session_record(pid), json!({"status": "busy"}).to_string()).unwrap();
+        let peer = "<agent-message from=\"a64a\">\nDo not merge yet.\n</agent-message>";
+        fx.append(&[queue("enqueue", Some("older")), queue("enqueue", Some(peer))]);
+        let queued = fx.read_as(Some(pid), json!({})).await["queued"].clone();
+        assert_eq!(json!([queued[1]["from"], queued[1]["sender"], queued[1]["text"]]), json!(["agent", "a subagent", "Do not merge yet."]));
+        fx.append(&[queue("dequeue", None), user("u1", json!(format!("Another Claude session sent a message:\n{peer}")))]);
+        let left = |page: Value| page["queued"].as_array().unwrap().iter().map(|q| q["text"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(left(fx.read_as(Some(pid), json!({})).await), ["older"]);
+        fx.append(&[queue("enqueue", Some("/cd /w")), queue("dequeue", None), assistant("a1", json!([{"type": "text", "text": "x"}]))]);
+        assert_eq!(left(fx.read_as(Some(pid), json!({})).await), ["older"], "a command that left no prompt");
     }
 
     #[tokio::test]

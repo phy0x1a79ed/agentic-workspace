@@ -522,3 +522,13 @@ cases/send-and-read had already decided that Houston does not hold a message to 
 - A step that runs one long command still holds the message until the command ends. Force now does not wait.
 
 **Where it landed.** `steer_waiting` and `drop_copy` in `cxh/src/control.rs`, and `prompt` in `dsh/src/sessions.rs`.
+
+## chat/ghost-waiting, 2026-12-23
+
+Why did an agent's message stay "Waiting" after the session had taken it, and why did Tony's later message seem to pass it?
+
+Claude Code records that a message left its queue, but not which one, and it does not always take the oldest. The reader assumed the oldest, so a delivered message could stay on the page for good. The reader now tells the message by the prompt that follows. Only when no prompt tells it does the reader guess: a slash command first, then the oldest. Over 95 recent transcripts, the ones left with waiting messages went from 35 to 24. Most of those 24 hold messages from other sessions and ended soon after.
+
+A message from a session's own subagent now shows as "From a subagent". It showed as Tony's.
+
+**Where it landed.** `Queue` and `cross_session` in `cch/src/read.rs`.
