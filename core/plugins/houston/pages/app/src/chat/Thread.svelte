@@ -3,6 +3,7 @@
   import { problem } from '../lib/api';
   import { app } from '../lib/state.svelte';
   import { store } from '../lib/format';
+  import { holdOf } from '../home/seats';
   import Icon from '../ui/Icon.svelte';
   import { scrollbar } from '../ui/scrollbar';
   import type { Conversation } from './conversation.svelte';
@@ -36,9 +37,17 @@
     : folded);
   const shown = $derived(rows.slice(from));
   const waiting = $derived(compactsItself(conv.items) ? conv.queued.filter((q) => !isCompact(q.text)) : conv.queued);
+  const hold = $derived(holdOf(app.seatRow));
+  /** The seat's undelivered lines that this page did not send itself, as after a reload. */
+  const owed = $derived((app.seatRow?.waiting ?? []).filter((w) => !conv.pending.some((p) => p.text.trim() === w.text.trim())));
+  $effect(() => {
+    if (!app.seatRow?.waiting?.length) return;
+    const again = setTimeout(() => void app.loadSeats(), 3000);
+    return () => clearTimeout(again);
+  });
   const busy = $derived(conv.state === 'busy');
   const lastFold = $derived(rows.at(-1)?.kind === 'fold' ? rows.at(-1)!.key : '');
-  const tail = $derived(`${rows.length}:${conv.live.map((l) => l.text.length)}:${waiting.length}:${conv.pending.length}:${busy}:${rows.at(-1)?.key}:${(rows.at(-1) as { steps?: unknown[] } | undefined)?.steps?.length}`);
+  const tail = $derived(`${rows.length}:${conv.live.map((l) => l.text.length)}:${waiting.length}:${conv.pending.length}:${owed.length}:${hold}:${busy}:${rows.at(-1)?.key}:${(rows.at(-1) as { steps?: unknown[] } | undefined)?.steps?.length}`);
 
   const isEnd = () => !!box && box.scrollHeight - box.scrollTop - box.clientHeight < NEAR_END;
   // What the page moves by itself neither hides the top bar nor brings up the way down.
@@ -186,13 +195,17 @@
       <button onclick={force}>Send now</button>
     </div>
   {/if}
+  {#each owed as w, i (i)}
+    <div class="mine wait"><Said message={w.text} dictated={w.dictated} {node} /><small>{hold}</small></div>
+  {/each}
   {#each conv.pending as p (p.key)}
     <div class="mine wait">
       <Said message={p.text} dictated={p.dictated} {node} />
       {#if p.status === 'failed'}
         <small class="bad">Not sent: {p.error}</small>
         <div class="turn"><button onclick={() => conv.dismiss(p.key)}>Remove</button><button onclick={() => conv.retry(p.key)}>Try again</button></div>
-      {:else if p.status === 'feedback'}<small>Sent as feedback on the plan</small>{/if}
+      {:else if p.status === 'feedback'}<small>Sent as feedback on the plan</small>
+      {:else if p.status === 'sent' && hold}<small>{hold}</small>{/if}
     </div>
   {/each}
   {#if busy}<WorkLine {conv} {rows} />{/if}

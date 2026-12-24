@@ -162,6 +162,7 @@ impl SeatKind {
             let public = host.seats.public(&seat).await;
             let mut row = self.row(host, &seat, public);
             row["last_line"] = host.seats.last_line(&seat).await;
+            row["waiting"] = host.seats.waiting(&seat).await;
             if !seat.is_room() {
                 row["social_link"] = host.link.status().await;
             }

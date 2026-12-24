@@ -377,7 +377,7 @@ class App {
       this.conv = s ? new Conversation(this.api, s.node, s.id, said) : null;
       if (!this.isMachine) this.tty = false;
       if (s) {
-        if (this.desk) void this.loadWork();
+        if (this.desk || this.view) void this.loadWork();
         void this.loadPlan();
       }
     }

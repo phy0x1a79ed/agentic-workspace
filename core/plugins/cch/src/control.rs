@@ -562,7 +562,8 @@ async fn modal_refusal<E: Effects>(
             "{} is waiting on an answer to a prompt, and a keystroke would answer it; nothing was sent",
             t.label()
         );
-        return Ok(Some(with(refused(t, &why), json!({"kind": "modal"}))));
+        let seen = guards::dialog_text(&screen.read().await?);
+        return Ok(Some(with(refused(t, &why), json!({"kind": "modal", "seen": seen}))));
     }
     if let Some(line) = screen.dialog().await? {
         let why = format!(
@@ -570,14 +571,54 @@ async fn modal_refusal<E: Effects>(
             t.label(),
             py_repr(&line)
         );
-        return Ok(Some(with(refused(t, &why), json!({"kind": "modal"}))));
+        return Ok(Some(with(refused(t, &why), json!({"kind": "modal", "seen": line}))));
     }
     Ok(None)
 }
 
+/// How long a woken session gets to show its status, and to leave the resume question once answered.
+const WAKE_WAIT: Duration = Duration::from_secs(20);
+const WAKE_POLL: Duration = Duration::from_millis(250);
+
+/// Pick "Resume from summary" when Claude Code asks how to resume an old, large conversation. The
+/// question holds every message back, and nobody sees it in a background session.
+async fn answer_resume<E: Effects>(fx: &E, t: &Target, screen: &mut Screen<E::Lane>) -> Result<(), ControlError> {
+    if fx.status(t).await.as_deref() != Some("waiting") {
+        return Ok(());
+    }
+    let _held = screen.hold().await?;
+    if !guards::asks_how_to_resume(&screen.read().await?) {
+        return Ok(());
+    }
+    tracing::info!("cch: {} asked how to resume; picking the summary", t.label());
+    screen.press(Key::Enter).await?;
+    let deadline = Instant::now() + WAKE_WAIT;
+    while Instant::now() < deadline && fx.status(t).await.as_deref() == Some("waiting") {
+        sleep(WAKE_POLL).await;
+    }
+    Ok(())
+}
+
+/// Give a session that was just resumed its first message, once it is up. `claude respawn` takes no prompt.
+pub async fn wake_message<E: Effects>(fx: &E, job: Option<&str>, text: &str, caller: Option<&str>) -> Result<Value, ControlError> {
+    let deadline = Instant::now() + WAKE_WAIT;
+    while Instant::now() < deadline {
+        if let Ok(t) = resolve(fx, job, caller).await {
+            if fx.status(&t).await.is_some() {
+                break;
+            }
+        }
+        sleep(WAKE_POLL).await;
+    }
+    message(fx, job, text, caller, false).await
+}
+
 async fn check_clear<E: Effects>(fx: &E, t: &Target) -> Result<Option<Value>, ControlError> {
     let mut screen = fx.open_screen(t).await?;
-    let out = modal_refusal(fx, t, &mut screen).await;
+    let out = match answer_resume(fx, t, &mut screen).await {
+        Ok(()) => modal_refusal(fx, t, &mut screen).await,
+        Err(e) => Err(e),
+    };
     screen.close().await;
     out
 }
@@ -2454,6 +2495,37 @@ mod tests {
             let out = message(&w, Some(&sid(OTHER_JOB)), "hello", me_(), false).await.unwrap();
             assert_eq!(out["refused"] == json!(true), blocked, "{out}");
             assert!(!text(&out, "reason").contains("from the side"), "{out}");
+        }
+    }
+
+    /// Claude Code 2.1.358's question on an old, large conversation, as its screen showed it.
+    fn resume_question(cursor: usize) -> String {
+        let options = ["1. Resume from summary (instant, recommended)", "2. Resume full session as-is", "3. Don't ask again"];
+        let options: Vec<String> = options.iter().enumerate().map(|(i, o)| format!("  {} {o}", if i == cursor { "❯" } else { " " })).collect();
+        format!(
+            "● Done.\n{RULE}\n  This session is 7h 50m old and 408.7k tokens.\n\n  Resuming the full session uses a lot of your usage limits. \
+             Resuming from a summary uses less.\n\n{}\n\n  enter to confirm · esc to cancel",
+            options.join("\n")
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_message_answers_the_resume_question_with_the_summary_and_no_other_question() {
+        for (shown, answered) in [(resume_question(0), true), (resume_question(1), false), (PROMPT.to_string(), false)] {
+            let w = World::new();
+            w.s().status = "waiting".into();
+            let screen = FakeScreen::new(&[&shown]);
+            let (w2, s2) = (w.clone(), screen.clone());
+            screen.on_press(move |_| {
+                w2.s().status = "busy".into();
+                s2.0.lock().unwrap().frames = VecDeque::from([boxed("")]);
+            });
+            w.set_screen(screen.clone());
+            let out = wake_message(&w, Some(&sid(OTHER_JOB)), "hello", me_()).await.unwrap();
+            assert_eq!(ok(&out), answered, "{out}");
+            assert_eq!(screen.presses(), if answered { vec![Key::Enter] } else { vec![] });
+            assert_eq!(w.typed().len(), usize::from(answered));
+            assert_eq!(text(&out, "seen").contains("Yes"), shown == PROMPT, "a refusal shows the question: {out}");
         }
     }
 

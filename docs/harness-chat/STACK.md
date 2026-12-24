@@ -212,6 +212,9 @@ Session journal-sync/plan reported on 2026-12-17: done, live in release 78566fd4
 - chat/subagent-lines: a subagent's start and end show outside the fold.
 - chat/compact-and-task: `/compact` shows before its compaction, and the working line names the task.
 - events/organization, with artifacts and files: handed to the redesign.
+- page/plan-and-question: the plan mark has its own row on a phone, and a question's whole title is in the text.
+- status/todos: a phone reads the to-do list again when the conversation changes under Status.
+- seats/wake: a session wakes from its summary, and a seat holds its lines and says why.
 - chat/false-dialog: an agent's own words no longer block a message as an open dialog.
 - phone/bars: the manifest and icons need no sign-in, so that Chrome can install Houston.
 - secretary/untagged: secretary/design made Tony's lines to the Secretary arrive as his own words.

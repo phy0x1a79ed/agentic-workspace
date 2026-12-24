@@ -237,7 +237,7 @@
     const message = withFiles(t, files.paths), spoken = dictated;
     if (conv && draft) {
       app.follow?.();
-      void conv.send(message, spoken, draft.delivery(message, spoken));
+      void conv.send(message, spoken, draft.delivery(message, spoken)).then(() => { if (app.seatName) void app.loadSeats(); });
     } else if (seat) void wake(seat, message, spoken);
     else void start(message, spoken);
     dictated = false;

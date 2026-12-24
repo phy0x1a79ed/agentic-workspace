@@ -49,6 +49,10 @@ export interface SeatRow {
   breaker: { hold_until: number } | null;
   /** The last line into the seat. Its agent's replies are only in its transcript. */
   last_line: { who: string; text: string; at: number } | null;
+  /** The person's lines that the agent has not taken yet, oldest first. */
+  waiting?: { text: string; dictated: boolean }[];
+  /** The question open in the agent's terminal, which holds the lines back. */
+  asking?: string | null;
 }
 export interface ImageRef { ref: string; mime: string }
 
