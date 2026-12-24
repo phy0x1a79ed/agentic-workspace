@@ -55,16 +55,27 @@
     if (!app.desk || e.pointerType !== 'mouse') return;
     near = (Math.abs(e.clientX - (app.slim ? 0 : left)) < 70 && Math.abs(e.clientY - FOLD) < 60) || (app.slim && e.clientX < 16);
   }
+  /** Beside an exhibit the message box is away until the round button calls it. */
+  let saying = $state(false);
+  $effect(() => { if (!app.stage) saying = false; });
+  function say() { saying = !saying; if (saying) setTimeout(() => document.getElementById('text')?.focus()); }
+  /** A link to an exhibit, wherever a text holds one. */
+  const linkOf = (e: Event) => (e.target instanceof Element ? e.target.closest<HTMLElement>('[data-x]') : null);
+  async function named(a: HTMLElement | null) {
+    if (!a || a.title) return;
+    const ref = a.dataset.x!, x = app.exhibit(ref) ?? (await app.readExhibit(ref));
+    if (x !== undefined) a.title = x ? x.place : 'This exhibit is gone';
+  }
   const chatShown = $derived(app.desk || (!app.home && !app.view && !app.subs.length));
 </script>
 
-<svelte:window onpointermove={nearing} onkeydown={(e) => {
+<svelte:window onpointermove={nearing} onclick={(e) => { const a = linkOf(e); if (a) void app.openExhibit(a.dataset.x!); }} onpointerover={(e) => { if (e.pointerType === 'mouse') void named(linkOf(e)); }} onkeydown={(e) => {
   if (e.key !== 'Escape' || e.defaultPrevented) return;
   if (app.subs.length) app.pop();
   else if (!app.desk && app.view) app.show('');
 }} />
 
-<div id="frame" class:desk={app.desk} class:slim={app.desk && app.slim} class:fresh={app.fresh} class:shell={app.tty && !app.isMachine} class:shell2={app.tty} class:under={!chatShown}
+<div id="frame" class:desk={app.desk} class:slim={app.desk && app.slim} class:fresh={app.fresh} class:shell={app.tty && !app.isMachine} class:shell2={app.tty} class:under={!chatShown} class:stage={app.stage} class:saying
   style:--wl="{app.slim ? 0 : left}px" style:--wr="{right}px" style:--foot="{app.sizes.foot}px" style:--h="{app.sizes.top}px">
   <TopBar />
   {#if app.fresh}
@@ -96,5 +107,6 @@
     {#if !app.slim}<div class="hd" style:left="{left - 6}px" use:edge={'left'}></div>{/if}
     <div class="hd" style:right="{right - 6}px" use:edge={'right'}></div>
   {/if}
+  {#if app.stage && (app.selected || app.seatName) && !app.ended}<button id="say" aria-expanded={saying} aria-label={saying ? 'Close the message box' : 'Write a message'} onclick={say}><Icon name={saying ? 'x' : 'events'} /></button>{/if}
   <div id="toast" class:on={!!app.note} role="status">{app.note?.text ?? ''}{#if app.note?.undo}<button onclick={() => { app.note?.undo?.(); app.note = null; }}>Undo</button>{/if}</div>
 </div>

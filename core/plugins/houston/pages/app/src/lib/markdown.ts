@@ -8,7 +8,7 @@ const SAFE_HREF = /^(https?:|mailto:)/i;
 const INLINE = new RegExp(
   [
     '(`+)([\\s\\S]*?[^`])\\1(?!`)', // 1,2 code
-    '\\[([^\\]]+)\\]\\(([^)\\s]+)(?:\\s+"[^"]*")?\\)', // 3,4 link
+    '\\[([^\\]]+)\\]\\((x:[^)\\n]+|[^)\\s]+)(?:\\s+"[^"]*")?\\)', // 3,4 link
     '\\*\\*([\\s\\S]+?)\\*\\*', // 5 bold
     '__([\\s\\S]+?)__', // 6 bold
     '~~([\\s\\S]+?)~~', // 7 strike
@@ -31,6 +31,15 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, parent?: Node, text?:
 }
 
 function link(parent: Node, href: string, label: string | null): void {
+  if (href.startsWith('x:')) {
+    // The page opens it, and says its current name under the pointer.
+    const b = el('button', parent);
+    b.type = 'button';
+    b.className = 'xl';
+    b.dataset.x = href.slice(2).trim();
+    inline(label ?? href, b);
+    return;
+  }
   if (!SAFE_HREF.test(href)) {
     parent.appendChild(document.createTextNode(label ?? href));
     return;

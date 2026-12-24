@@ -56,9 +56,8 @@
 
 <div id="drop" class:on={!!shown} bind:this={drop} role="dialog" aria-label="Session overview" inert={!shown}>
   {#if app.selected && !app.fresh}
-    <div class="in v" id={page} bind:this={box}>
-      {#if page === 'status'}<Status />{:else}<Exhibits page={box} />{/if}
-    </div>
+    {#if page === 'status'}<div class="in v" id="status" bind:this={box}><Status /></div>
+    {:else}<Exhibits shown={!!shown} bind:box />{/if}
     <div class="sb" use:scrollbar={() => (shown ? box : null)}></div>
   {/if}
   {#if asking}
