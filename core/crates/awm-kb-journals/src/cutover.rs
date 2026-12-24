@@ -249,7 +249,7 @@ pub async fn dry_run(snapshot: &Path, scratch: &Path, embedder: Option<std::sync
         std::fs::create_dir_all(dir)?;
     }
     std::fs::copy(snapshot, &db)?;
-    let j = Journals::open(scratch, embedder, Opts { node: String::new(), other_dbs: vec![] }).await?;
+    let j = Journals::open(scratch, embedder, Opts { node: String::new(), other_dbs: vec![], standing_reveal: vec![] }).await?;
     let posts = j.index.count(None).await?;
     let waiting = j.index.count(Some("_chunked IS NULL")).await?;
     Ok(json!({"scope_posts": j.cutover.posts, "lance_posts": posts, "waiting": waiting, "gate": "passed"}))

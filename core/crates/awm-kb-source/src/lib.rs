@@ -23,6 +23,8 @@ pub struct Reader {
     pub node: Option<String>,
     /// The calling session, for read records. `None` for a peer or a plain shell.
     pub session: Option<String>,
+    /// The calling session's name, as the gateway stamps it, for a local caller only.
+    pub name: Option<String>,
     pub sight: Sight,
 }
 

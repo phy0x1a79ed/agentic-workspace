@@ -10,6 +10,9 @@
 //! channel it can name, reads its own scope's inbox whole, and reads the replies on a thread its
 //! scope started, so a private project can answer the session that started it.
 
+use std::time::{Duration, Instant};
+
+use awm_plugin_sdk::config::label;
 use awm_plugin_sdk::{Call, Lane};
 use awm_sight::Sight;
 use awm_trust::JournalBound;
@@ -29,6 +32,11 @@ pub struct Who {
     pub scope: Option<String>,
     /// The calling session's R9 id, for a local caller only.
     pub session: Option<String>,
+    /// The calling session's name, for a local caller only. The session may rename itself, so
+    /// only [`Journals::unveil`] reads it, and only beside the seat engine's record.
+    pub name: Option<String>,
+    /// Whether the caller occupies a seat with a standing grant, and so sees every private journal.
+    pub unveiled: bool,
     pub lane: Lane,
     /// The calling plugin, proved by its key. None for an agent's call.
     pub plugin: Option<String>,
@@ -42,15 +50,15 @@ impl Who {
 
     pub fn from_call(call: &Call) -> Who {
         let arg = |k: &str| call.args.get(k).and_then(Value::as_str).map(str::to_string);
-        let session = match call.caller.lane {
-            Lane::Local => call.caller.session.as_deref().and_then(awm_plugin_sdk::ids::SessionId::checked),
-            _ => None,
-        };
+        let local = call.caller.lane == Lane::Local;
+        let session = call.caller.session.as_deref().filter(|_| local).and_then(awm_plugin_sdk::ids::SessionId::checked);
         Who {
             remote: call.remote().then(|| call.caller_node().to_string()),
             trust: call.caller.trust.clone().or_else(|| arg(awm_plugin_sdk::service::TRUST_KEY)),
             scope: call.caller.scope.clone().or_else(|| arg(awm_plugin_sdk::service::SCOPE_KEY)),
             session,
+            name: call.caller.name.clone().filter(|_| local),
+            unveiled: false,
             lane: call.caller.lane,
             plugin: call.caller_plugin().map(str::to_string),
         }
@@ -73,6 +81,9 @@ impl Who {
 
     /// What the caller may read.
     pub fn sight(&self) -> Sight {
+        if self.unveiled {
+            return Sight::service();
+        }
         Sight::for_caller(self.peer(), self.lane, self.scope.as_deref())
     }
 
@@ -102,11 +113,50 @@ pub fn hides_post(sight: &Sight, p: &Post, names: &Names) -> bool {
     sight.hides(&p.project, Some(&p.scope)) || p.tag_ids.iter().filter_map(|t| names.get(t)).any(|n| sight.hides_tag(n))
 }
 
+/// How long the seat engine's word that a session occupies a standing seat holds.
+const UNVEILED_FOR: Duration = Duration::from_secs(300);
+
 fn unbounded() -> JournalBound {
     JournalBound { read_nodes: None, read_scope: None, write_scope: None }
 }
 
 impl Journals {
+    /// The caller, unveiled when it occupies a seat that `[kb] standing_reveal` names. Its name
+    /// only picks the seat: the seat engine's record of the occupant decides, so a session that
+    /// renames itself gains nothing, and a resumed agent holds the grant once the engine records
+    /// its new id.
+    pub async fn unveil(&self, who: &Who) -> Who {
+        let mut who = who.clone();
+        who.unveiled = who.unveiled || self.standing(who.name.as_deref(), who.session.as_deref()).await;
+        who
+    }
+
+    pub(crate) async fn standing(&self, name: Option<&str>, session: Option<&str>) -> bool {
+        let (Some(name), Some(session)) = (name, session) else { return false };
+        if !self.standing_reveal.iter().any(|n| n == name) {
+            return false;
+        }
+        if self.unveiled.lock().unwrap_or_else(|p| p.into_inner()).get(session).is_some_and(|at| at.elapsed() < UNVEILED_FOR) {
+            return true;
+        }
+        let here = label(&self.node);
+        let held = match self.outside().seats().await {
+            Ok(out) => out["channels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|r| r["session_name"] == name && r["occupant"] == session && r["node"].as_str().map(label).as_deref() == Some(here.as_str())),
+            Err(e) => {
+                tracing::info!("the standing grant of {name} went unchecked: {e}");
+                false
+            }
+        };
+        if held {
+            self.unveiled.lock().unwrap_or_else(|p| p.into_inner()).insert(session.to_string(), Instant::now());
+        }
+        held
+    }
+
     /// `bounds.of`: the caller's bound.
     pub fn bound(&self, who: &Who) -> Result<JournalBound> {
         let level = who.trust.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| "untrusted".into());

@@ -109,7 +109,7 @@ async fn a_query_reads_the_vault_at_most_once_a_minute_and_a_peer_gets_nothing()
     assert_eq!(found(&r, "kitchen", json!({}), Reader::default()).await, ["n1", "n2", "n3"], "the next pass is not due");
     assert_eq!(*r.vault.lists.lock().unwrap(), 1);
 
-    let peer = Reader { node: Some("altair".into()), session: None, sight: awm_sight::Sight::peer() };
+    let peer = Reader { node: Some("altair".into()), session: None, name: None, sight: awm_sight::Sight::peer() };
     assert!(found(&r, "kitchen", json!({}), peer.clone()).await.is_empty());
     assert_eq!(r.source.get("n1", &peer).await.unwrap(), None);
     assert_eq!(*r.vault.lists.lock().unwrap(), 1, "a peer's query starts no pass");

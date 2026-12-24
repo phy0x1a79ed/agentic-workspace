@@ -13,7 +13,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 fn peer() -> Reader {
-    Reader { node: Some("altair".into()), session: None, sight: awm_sight::Sight::peer() }
+    Reader { node: Some("altair".into()), session: None, name: None, sight: awm_sight::Sight::peer() }
 }
 
 #[derive(Default)]
@@ -221,7 +221,7 @@ async fn a_private_plugins_docs_answer_only_inside_its_project() {
     let restarted = Guide::open(&r.dir.path().join("awm"), &r.ws(), Some(emb), r.hub.clone()).await.unwrap();
     let id = "doc:quiet/plugins/quiet/README.md#quiet";
     for (scope, seen) in [(Some("hush/side"), true), (Some("awm/dev"), false), (None, false)] {
-        let reader = || Reader { node: None, session: None, sight: awm_sight::Sight::local(scope) };
+        let reader = || Reader { node: None, session: None, name: None, sight: awm_sight::Sight::local(scope) };
         let found = r.ask(json!({"$contains": "pangolins"}), json!({}), reader()).await;
         assert_eq!(!found["exact"].as_array().unwrap().is_empty(), seen, "a search from {scope:?}");
         assert_eq!(r.guide.get(id, &reader()).await.unwrap().is_some(), seen, "a read from {scope:?}");

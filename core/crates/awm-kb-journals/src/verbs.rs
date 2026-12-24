@@ -487,6 +487,7 @@ impl Journals {
 
     /// Dispatch one verb by name, for tests and the CLI.
     pub async fn call_verb(&self, verb: &str, a: &Value, who: &Who) -> Result<Value> {
+        let who = &self.unveil(who).await;
         match verb {
             "post" => self.h_post(a, who).await,
             "fetch" => self.h_fetch(a, who).await,

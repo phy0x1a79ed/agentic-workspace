@@ -61,7 +61,7 @@ async fn a_peer_never_sees_what_a_mark_covers() {
     assert_eq!(found(&r, PEER).await, visible);
     // A session on this node sees the private work it runs inside, and no other.
     for (scope, want) in [(None, visible.clone()), (Some("awm/dev"), visible.clone()), (Some("avatar/dev"), &all - &s(&["j6", "j7"]))] {
-        let reader = Reader { node: None, session: None, sight: Sight::local(scope) };
+        let reader = Reader { node: None, session: None, name: None, sight: Sight::local(scope) };
         let got = r.search.query(&json!({"query": {"text": "kitchen sink", "journals": {}}, "max": 50}), &reader).await.unwrap();
         assert_eq!(every_ids(&got), want, "{scope:?}");
     }
