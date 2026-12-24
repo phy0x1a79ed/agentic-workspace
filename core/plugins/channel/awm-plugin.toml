@@ -32,7 +32,7 @@ major = 1
 service = "channel"
 level = "public"
 node = true
-verbs = ["attach", "close", "deliver", "get", "list", "open", "patch", "post"]
+verbs = ["attach", "close", "deliver", "get", "holds_seat", "list", "open", "patch", "post"]
 
 [tool.verb.open]
 identity = true
@@ -60,6 +60,9 @@ level = "local"
 user = false
 
 [tool.verb.deliver]
+user = false
+
+[tool.verb.holds_seat]
 user = false
 
 # channel's room backend on the public host: it has no user verbs. Callers name the singleton
