@@ -19,7 +19,7 @@ release() { AWM_DIR="$node/.awm" bash "$node/scripts/release-plugins.sh" "$@"; }
 mkdir -p "$node/scripts" "$node/core/crates/awm-proto" "$node/core/crates/awm-base" "$node/core/crates/awm-gateway" \
     "$node/core/crates/awm-cli" "$node/core/crates/awm-sdk" \
     "$node/awm/services/svc/pages/ui" "$node/.awm/artifacts"
-cp "$repo"/scripts/{pins.sh,awm-deploy.sh,release-plugins.sh} "$node/scripts/"
+cp "$repo"/scripts/{pins.sh,awm-deploy.sh,release-plugins.sh,marks-dir.sh} "$node/scripts/"
 cat > "$node/scripts/rust-build.sh" <<'EOF'
 #!/usr/bin/env bash
 # Fake cargo: each -p awm-plugin-<name> leaves a binary that prints its name and source.
@@ -36,7 +36,8 @@ echo "$*" >> "$here/.awm/builds"
 EOF
 chmod +x "$node/scripts/rust-build.sh"
 printf '[workspace]\nmembers = ["crates/*", "plugins/*"]\n\n[workspace.dependencies]\nserde = "1"\nawm-proto = { path = "crates/awm-proto" }\nawm-gateway = { path = "crates/awm-gateway" }\nawm-sdk = { path = "crates/awm-sdk" }\n' > "$node/core/Cargo.toml"
-printf 'lock one\n' > "$node/core/Cargo.lock"
+lock() { printf 'version = 4\n\n[[package]]\nname = "awm-plugin-hello"\nversion = "0.1.0"\ndependencies = [\n "serde",\n]\n\n[[package]]\nname = "serde"\nversion = "%s"\n' "$1" > "$node/core/Cargo.lock"; }
+lock 1.0.0
 printf 'FROM rust\n' > "$node/core/Dockerfile"
 printf '[package]\nname = "awm-proto"\n\n[dependencies]\nawm-base = { path = "../awm-base" }\nserde.workspace = true\n\n[dev-dependencies]\nawm-gateway.workspace = true\n' > "$node/core/crates/awm-proto/Cargo.toml"
 printf '[package]\nname = "awm-base"\n' > "$node/core/crates/awm-base/Cargo.toml"
@@ -47,6 +48,7 @@ for c in awm-proto awm-base awm-gateway awm-cli awm-sdk; do mkdir -p "$node/core
 printf 'pins = ["scripts/core.pin", "scripts/pages.pin"]\n' > "$node/deploy.toml"
 printf '/.awm/\n' > "$node/.gitignore"
 echo src > "$node/awm/services/svc/pages/ui/index.html"
+mkdir -p "$node/core/crates/awm-embed/src"; echo models > "$node/core/crates/awm-embed/src/model.rs"
 git init -q "$node"
 commit zero
 
@@ -85,8 +87,8 @@ check "a core crate edit moves the core version" '[ "$(v core_version)" != "$cor
 echo two > "$node/core/crates/awm-base/src/lib.rs"; commit "base two"
 check "a transitive crate edit moves the plugin version" '[ "$(pv hello)" != "$hello1" ]'
 hello2="$(pv hello)"
-printf 'lock two\n' > "$node/core/Cargo.lock"; commit "lock two"
-check "a Cargo.lock change moves the plugin version" '[ "$(pv hello)" != "$hello2" ]'
+lock 2.0.0; commit "lock two"
+check "a locked dependency's change moves the plugin version" '[ "$(pv hello)" != "$hello2" ]'
 core1="$(v core_version)"
 printf 'FROM rust:2\n' > "$node/core/Dockerfile"; commit "toolchain two"
 check "a Dockerfile change moves the core version" '[ "$(v core_version)" != "$core1" ]'
@@ -124,12 +126,14 @@ git -C "$node" checkout -q HEAD -- core/crates/awm-proto/src/lib.rs
 # The deploy: core and pages pins, then the plugin binary.
 release >/dev/null; commit "deploy: refresh pins"
 printf '#!/bin/sh\n[ -z "$FAKE_FAIL" ] || exit 1\necho "fake awm $*"\n' > "$tmp/awm"
-cv="$(v core_version)" pgv="$(v pages_version)"
+cv="$(v core_version)" pgv="$(v pages_version)" mv="$(v models_version)"
+tar -C "$tmp" -cf "$node/.awm/artifacts/awm-$mv.tar" awm
 cp "$tmp/awm" "$node/.awm/artifacts/awm-$cv"
 tar -C "$node" -czf "$node/.awm/artifacts/awm-$pgv.tar.gz" awm/services/svc/pages/ui
 (cd "$node" && . scripts/pins.sh \
     && write_pin scripts/core.pin core "$cv" "awm-$cv" .awm/artifacts \
-    && write_pin scripts/pages.pin pages "$pgv" "awm-$pgv.tar.gz" .awm/artifacts)
+    && write_pin scripts/pages.pin pages "$pgv" "awm-$pgv.tar.gz" .awm/artifacts \
+    && write_pin scripts/models.pin models "$mv" "awm-$mv.tar" .awm/artifacts)
 commit "core pins"
 check "a dry run places nothing and names the restart" \
     'deploy --dry-run | grep -q -- "--reload-restart hello --dry-run" && [ ! -e "$node/.awm/bin/hello" ]'
