@@ -146,7 +146,7 @@ pub trait Outside: Send + Sync {
     /// `journal cache_push` on `node`.
     fn cache_push<'a>(&'a self, node: &'a str, args: Value) -> BoxFuture<'a, Result<Value, String>>;
     /// `channel list {kind: seat}`: the seats, each with the session that occupies it.
-    fn seats(&self) -> BoxFuture<'_, Result<Value, String>>;
+    fn seats<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Value, String>>;
 }
 
 fn edge_peers(awm_dir: &Path, here: &str) -> Vec<String> {
@@ -188,7 +188,7 @@ impl Outside for Detached {
     fn cache_push<'a>(&'a self, _: &'a str, _: Value) -> BoxFuture<'a, Result<Value, String>> {
         Box::pin(async { Err("no gateway connection".to_string()) })
     }
-    fn seats(&self) -> BoxFuture<'_, Result<Value, String>> {
+    fn seats<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Result<Value, String>> {
         Box::pin(async { Err("no gateway connection".to_string()) })
     }
 }
@@ -254,8 +254,8 @@ impl Outside for HubOutside {
     fn cache_push<'a>(&'a self, node: &'a str, args: Value) -> BoxFuture<'a, Result<Value, String>> {
         Box::pin(self.call("journal", "cache_push", args, Some(node), verbs::PUSH_TIMEOUT_S))
     }
-    fn seats(&self) -> BoxFuture<'_, Result<Value, String>> {
-        Box::pin(self.call("channel", "list", json!({"kind": "seat"}), None, 30))
+    fn seats<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(self.call("channel", "list", json!({"kind": "seat", "name": name}), None, 30))
     }
 }
 

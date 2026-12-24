@@ -72,7 +72,7 @@ impl Outside for Fake {
             Ok(json!({"held": held}))
         })
     }
-    fn seats(&self) -> BoxFuture<'_, Result<Value, String>> {
+    fn seats<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Result<Value, String>> {
         Box::pin(async move { Ok(self.seats.lock().unwrap().clone()) })
     }
 }

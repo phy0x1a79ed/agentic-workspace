@@ -140,7 +140,8 @@ impl Journals {
             return true;
         }
         let here = label(&self.node);
-        let held = match self.outside().seats().await {
+        let Some(seat) = name.strip_prefix("seat:room/") else { return false };
+        let held = match self.outside().seats(seat).await {
             Ok(out) => out["channels"]
                 .as_array()
                 .into_iter()
