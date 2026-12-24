@@ -1553,7 +1553,7 @@ async fn resume_inner<E: Effects>(fx: &E, args: &Value, who: &Who) -> Result<Val
     let mut out = json!({
         "ok": true, "session_id": id, "name": session.name, "node": fx.node_name(),
         "project": rec.get("project"), "scope": rec.get("scope"),
-        "attach": format!("claude attach {job}"), "pinned": pinned,
+        "attach": format!("claude attach {job}"), "pinned": pinned, "prompt_taken": false,
     });
     extend(&mut out, started_link(fx, &job, truthy(rec.get("remote_control"))).await);
     Ok(out)

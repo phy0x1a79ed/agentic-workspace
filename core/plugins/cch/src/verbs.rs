@@ -1183,7 +1183,16 @@ impl<B: Backend> App<B> {
                 return Ok(json!({"ok": false, "reason": error}));
             }
         }
-        Ok(self.backend.lifecycle(Life::Resume, Value::Object(fwd), who.clone()).await)
+        let mut out = self.backend.lifecycle(Life::Resume, Value::Object(fwd), who.clone()).await;
+        let taken = out.as_object_mut().and_then(|o| o.remove("prompt_taken"));
+        let (text, job) = (text_or_empty(args.get("prompt")), opt_text(out.get("session_id")));
+        if taken == Some(json!(false)) && !text.trim().is_empty() {
+            let said = self.backend.control(Op::WakeMessage { text }, job, who.session.clone()).await?;
+            if !truthy(said.get("ok")) {
+                return Ok(said);
+            }
+        }
+        Ok(out)
     }
 
     async fn adopt(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
@@ -1805,6 +1814,23 @@ mod tests {
             serde_json::from_slice(&std::fs::read(b.app.backend.paths.lineage_path(JOB_SID)).unwrap()).unwrap();
         assert_eq!((&written["origin"], &written["mode"]), (&json!("wait"), &json!("worker")));
         assert_eq!(b.app.backend.lifes(), [(Life::Resume, json!({"session_id": JOB_SID}), Who::default())]);
+    }
+
+    #[tokio::test]
+    async fn a_resume_types_the_prompt_that_the_respawn_could_not_take() {
+        for (taken, ops) in [(json!({"prompt_taken": false}), vec![(Op::WakeMessage { text: "carry on".into() }, Some(JOB_SID.to_string()), None)]), (json!({}), vec![])] {
+            let b = rig(|f| Fake {
+                life: Box::new(move |_, _| {
+                    let mut out = json!({"ok": true, "session_id": JOB_SID});
+                    out.as_object_mut().unwrap().extend(taken.as_object().unwrap().clone());
+                    out
+                }),
+                ..f
+            });
+            let out = run(&b.app, "resume", json!({"session_id": JOB_SID, "prompt": "carry on"})).await;
+            assert!(out["ok"] == true && out.get("prompt_taken").is_none(), "{out}");
+            assert_eq!(b.app.backend.ops(), ops);
+        }
     }
 
     #[tokio::test]

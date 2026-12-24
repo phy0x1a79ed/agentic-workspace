@@ -136,6 +136,8 @@ const MODAL_MARKERS: [&str; 8] = [
 ];
 const SCREEN_TAIL_CHARS: usize = 2500;
 const SEEN_CHARS: usize = 120;
+const DIALOG_LINES: usize = 12;
+const DIALOG_CHARS: usize = 400;
 const PROMPT_BOX_MAX_LINES: usize = 12;
 
 /// The text a terminal would show after `screen`, a pty stream or a capture. A stream holds
@@ -212,6 +214,28 @@ pub fn modal_on_screen(screen: &str) -> Option<String> {
         MODAL_MARKERS.iter().any(|m| line.contains(m))
     };
     tail.lines().rev().find(marks).map(|line| line.trim().chars().take(SEEN_CHARS).collect())
+}
+
+/// Whether `screen` asks how to resume an old conversation, with the cursor on the summary.
+pub fn asks_how_to_resume(screen: &str) -> bool {
+    let shown = current_screen(screen);
+    let dialog = below_last_rule(&shown).to_lowercase();
+    dialog.contains("resuming the full session") && dialog.lines().any(|l| l.trim_start().starts_with("❯ 1. resume from summary"))
+}
+
+/// The dialog on `screen` in one line, for a person to read.
+pub fn dialog_text(screen: &str) -> String {
+    let shown = current_screen(screen);
+    let dialog = below_last_rule(&shown);
+    let lines: Vec<&str> = dialog.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    lines[lines.len().saturating_sub(DIALOG_LINES)..].join(" / ").chars().take(DIALOG_CHARS).collect()
+}
+
+/// Claude Code paints a dialog under a rule.
+fn below_last_rule(screen: &str) -> String {
+    let lines: Vec<&str> = screen.split('\n').collect();
+    let from = lines.iter().rposition(|l| is_rule(l)).map_or(0, |at| at + 1);
+    lines[from..].join("\n")
 }
 
 /// Python's `repr` of a short string, as the refusal texts quote the command.

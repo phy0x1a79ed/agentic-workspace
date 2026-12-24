@@ -15,6 +15,8 @@
   const want = $derived(entry.cut ? `${entry.id}/${entry.version}` : '');
   const shown = $derived(entry.cut && whole ? whole : entry);
   const complete = $derived(!entry.cut || (!!whole && whole.version === entry.version));
+  /** A plan's text can open with its own title. */
+  const titled = $derived((shown.text ?? '').trimStart().replace(/^#+\s*/, '').startsWith(entry.title));
   $effect(() => {
     if (!want) return;
     let live = true;
@@ -25,6 +27,7 @@
 </script>
 
 <div id="smsgs" bind:this={box}>
+  {#if !titled}<h2>{entry.title}</h2>{/if}
   {#if shown.text}<div class="it"><Markdown text={shown.text} /></div>{/if}
   {#if failed}<p class="note">The whole text did not load.</p>{/if}
   {#if entry.path}<button class="ex" onclick={() => app.push({ kind: 'file', node: entry.node, path: entry.path! })}><i><Icon name="file" /></i><span><b>{basename(entry.path)}</b><small>{entry.path}</small></span></button>{/if}
