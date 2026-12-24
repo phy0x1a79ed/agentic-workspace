@@ -211,9 +211,9 @@ fn write_half(mut bridge: awm_plugin_sdk::Bridge, mut from: mpsc::Receiver<WsMsg
     });
 }
 
-/// What `node` answers to a verb with no arguments within `timeout`, or why there is no answer.
-pub async fn ask(fleet: &dyn Fleet, tool: &str, verb: &str, node: &str, timeout: Duration) -> Result<Value, String> {
-    let call = fleet.call(tool, verb, json!({}), node, timeout);
+/// What `node` answers to a verb within `timeout`, or why there is no answer.
+pub async fn ask(fleet: &dyn Fleet, tool: &str, verb: &str, args: Value, node: &str, timeout: Duration) -> Result<Value, String> {
+    let call = fleet.call(tool, verb, args, node, timeout);
     let answer = tokio::time::timeout(timeout, call).await.map_err(|_| "no answer in time".to_string())?.map_err(|e| e.to_string())?;
     if answer.get("ok") == Some(&Value::Bool(false)) || !answer.is_object() {
         return Err(refusal(&answer, "it refused"));

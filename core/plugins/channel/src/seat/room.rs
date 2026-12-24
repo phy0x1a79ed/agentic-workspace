@@ -32,11 +32,6 @@ pub fn line(scope: &str, level: &str, event: &Value) -> String {
     format!("[room/{scope}/{}, {level}, msg {}] {}{file}", field("who"), event["seq"].as_i64().unwrap_or(0), field("text"))
 }
 
-/// The seat line of a message Tony sends a Houston seat from Houston.
-pub fn houston_line(who: &str, level: &str, text: &str) -> String {
-    format!("[houston/{who}, {level}] {text}")
-}
-
 pub struct Rooms {
     pub ch: Arc<Channels>,
     seats: Arc<Seats>,
@@ -77,7 +72,7 @@ impl Rooms {
 
     /// Queue each message the seat's open room brings as a seat line, for as long as it is open.
     pub fn follow(self: &Arc<Self>, seat: &Seat) {
-        let Some(row) = self.row(seat).filter(|_| seat.has_room()) else { return };
+        let Some(row) = self.row(seat) else { return };
         let mut following = self.following.lock().unwrap_or_else(|p| p.into_inner());
         if following.get(&seat.key()).is_some_and(|t| !t.is_finished()) {
             return;
@@ -92,7 +87,7 @@ impl Rooms {
         loop {
             let Some(row) = self.ch.store.get(&name) else { return };
             for (event, cursor) in self.ch.transcripts.read_inbox(&name, row.log_cursor.max(0) as u64) {
-                if !self.seats.take_line(&key, &line(&scope, &level, &event)).await {
+                if !self.seats.take_line(&key, &line(&scope, &level, &event), false).await {
                     return;
                 }
                 self.ch.store.set_log(&name, cursor as i64, None);

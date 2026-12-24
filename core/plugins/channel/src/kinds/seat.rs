@@ -12,11 +12,12 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use awm_plugin_sdk::{Call, Level, VerbError};
+use futures_util::future::join_all;
 use serde_json::{json, Value};
 
 use super::backend;
 use crate::frame::{param, refuse, Action, Ask, Kind, Param};
-use crate::seat::store::{Decl, Left, Seat, State, HOUSTON, ROOM};
+use crate::seat::store::{Decl, Seat, State, HOUSTON, ROOM};
 use crate::seat::Host;
 
 const SESSION: Param = param("session", "string", "Seat: the session that moves in or out, by its `cc…` id or its harness id. Defaults to you.");
@@ -51,7 +52,7 @@ const ACTIONS: &[Action] = &[
     Action {
         verb: "post",
         name: "message",
-        about: "answer in the seat's chat as its host: `text` and `files`, in your latest line's thread or `thread`; in a Houston seat, anyone but its agent writes `text` to the agent as a room line",
+        about: "answer in the seat's chat as its host: `text` and `files`, in your latest line's thread or `thread`; in a Houston seat, only Houston writes `text`, which reaches the agent as Tony's own words",
         params: &[param("text", "string", "The message."), param("files", "array", "Files on your node, by absolute path."), param("thread", "string", "Chat: the thread to answer in.")],
         default: true,
         level: Level::Untrusted,
@@ -142,26 +143,29 @@ impl SeatKind {
         row["name"] = json!(seat.name());
         row["occupant"] = row["session_id"].clone();
         row["session_name"] = json!(seat.decl.name);
-        row["link"] = json!(if seat.has_room() { host.rooms.row(seat).map(|r| r.link).unwrap_or_else(|| seat.room_link.clone()) } else { String::new() });
-        row["room_open"] = json!(seat.has_room() && host.rooms.row(seat).is_some());
+        row["link"] = json!(if seat.is_room() { host.rooms.row(seat).map(|r| r.link).unwrap_or_else(|| seat.room_link.clone()) } else { String::new() });
+        row["room_open"] = json!(host.rooms.row(seat).is_some());
         row["chat"] = json!(if seat.is_room() { "room".to_string() } else { seat.id() });
         row
     }
 
-    async fn rows(&self, call: &Call) -> Vec<Value> {
+    /// The rows of the seats here the caller sees: all of them, or only `named`.
+    async fn rows(&self, call: &Call, named: Option<&str>) -> Vec<Value> {
         let Some(host) = &self.host else { return vec![] };
         let me = call.caller_session().map(str::to_string);
         let sees_all = call.trusted() || me.is_none();
         let mut rows = vec![];
         for seat in host.seats.store.all().await {
-            if sees_all || me.as_deref() == Some(seat.session_id.as_str()) {
-                let public = host.seats.public(&seat).await;
-                let mut row = self.row(host, &seat, public);
-                if !seat.is_room() {
-                    row["social_link"] = host.link.status().await;
-                }
-                rows.push(row);
+            if named.is_some_and(|n| n != seat.name()) || !(sees_all || me.as_deref() == Some(seat.session_id.as_str())) {
+                continue;
             }
+            let public = host.seats.public(&seat).await;
+            let mut row = self.row(host, &seat, public);
+            row["last_line"] = host.seats.last_line(&seat).await;
+            if !seat.is_room() {
+                row["social_link"] = host.link.status().await;
+            }
+            rows.push(row);
         }
         rows
     }
@@ -182,6 +186,11 @@ impl SeatKind {
         }
         Ok(())
     }
+}
+
+/// Whether the call is Tony's through Houston: the plugin's own key says so, and no session stands behind it.
+fn from_houston(call: &Call) -> bool {
+    call.caller_plugin() == Some("houston") && call.caller_session().is_none()
 }
 
 /// Whether a caller at `level` may move another session, `target` (its `list_other` row), into
@@ -248,12 +257,12 @@ impl Kind for SeatKind {
     /// this node hosts asks no other node.
     async fn list(&self, call: &Call) -> Vec<Value> {
         let named = Some(crate::channel::text(&call.args, "name")).filter(|n| !n.is_empty());
-        let mut rows = self.rows(call).await;
-        rows.retain(|r| named.as_ref().is_none_or(|n| r["name"] == n.as_str()));
+        let mut rows = self.rows(call, named.as_deref()).await;
         if (call.trusted() || call.caller_session().is_none()) && !call.remote() && (named.is_none() || rows.is_empty()) {
             let here = call.ctx.env().node.clone();
-            for node in call.hub().nodes_with("channel").into_iter().filter(|n| *n != here) {
-                let Ok(out) = backend(call, "channel", "list", json!({"kind": "seat", "name": named}), Some(&node), 20).await else { continue };
+            let (others, named) = (call.hub().nodes_with("channel").into_iter().filter(|n| *n != here), named.as_deref());
+            let answers = join_all(others.map(|node| async move { backend(call, "channel", "list", json!({"kind": "seat", "name": named}), Some(&node), 20).await })).await;
+            for out in answers.into_iter().flatten() {
                 rows.extend(out["channels"].as_array().cloned().unwrap_or_default().into_iter().map(|mut r| {
                     if let Some(o) = r.as_object_mut() {
                         o.remove("kind");
@@ -329,12 +338,12 @@ impl SeatKind {
             server_label: project.into(),
             chat_label: scope.into(),
             name: format!("seat:room/{project}/{scope}"),
+            front,
             ..Default::default()
         };
         let h = host.clone();
         let (seat, link) = detached(async move {
             let seat = h.seats.upsert(&decl).await;
-            let seat = h.seats.update(&seat.key(), |s| s.front = front).await.unwrap_or(seat);
             let link = h.rooms.mint(&seat).await;
             (seat, link)
         })
@@ -360,7 +369,7 @@ impl SeatKind {
         let who = awm_plugin_sdk::holders::caller(&ask.call, "a seat start").map(|h| format!("{}@{}, {}, session {}", h.name, h.node, ask.call.level().as_str(), h.session)).unwrap_or_else(|_| format!("{}@{}", ask.call.caller_plugin().unwrap_or("agent"), ask.call.caller_node()));
         let text = ask.opt("text").unwrap_or_else(|| "The seat was started. Read your scope's journals, then wait for the chat.".into());
         let (h, key, line) = (host.clone(), seat.key(), format!("[agent/{who}] {text}"));
-        detached(async move { h.seats.take_line(&key, &line).await }).await;
+        detached(async move { h.seats.take_line(&key, &line, false).await }).await;
         let seat = host.seats.store.get(seat.account(), seat.channel()).await.unwrap_or(seat);
         let public = host.seats.public(&seat).await;
         Ok(json!({"seat": self.row(host, &seat, public), "started": true}))
@@ -418,9 +427,9 @@ impl SeatKind {
                 Ok(json!({"seat": name, "released": Some(old).filter(|o| !o.is_empty()), "link": seat.room_link}))
             }
             "stop" | "sleep" => {
-                let left = if action == "sleep" { Left::Asleep } else { Left::Other };
-                let old = detached(async move { h.seats.stop_agent(&key, left).await }).await.map_err(|e| VerbError::runtime(format!("the occupant did not stop: {e}")))?;
-                Ok(json!({"seat": name, "stopped": old, "asleep": left == Left::Asleep && old.is_some(), "link": seat.room_link}))
+                let asleep = action == "sleep";
+                let old = detached(async move { h.seats.stop_agent(&key, asleep).await }).await.map_err(|e| VerbError::runtime(format!("the occupant did not stop: {e}")))?;
+                Ok(json!({"seat": name, "stopped": old, "asleep": asleep && old.is_some(), "link": seat.room_link}))
             }
             _ => {
                 if !seat.is_room() {
@@ -471,15 +480,16 @@ impl SeatKind {
         Ok(json!({"seat": self.row(host, &seat, public)}))
     }
 
-    /// A Houston seat's chat: a trusted caller's `text` goes to its agent, which answers in its own chat.
+    /// A Houston seat's chat: Tony's `text` from Houston goes to its agent as his own words, and the agent answers in its own chat.
     async fn houston_chat(&self, ask: &Ask, host: &Arc<Host>, seat: &Seat, verb: &str, action: &str) -> Result<Value, VerbError> {
-        let from_agent = ask.call.caller_session() == Some(seat.session_id.as_str());
-        if (verb, action) != ("post", "message") || from_agent || !super::room::paths(ask).is_empty() {
-            return Err(refuse(format!("seat {} is a Houston seat: it has no room, takes only `post` of `text` from Houston, and its agent answers in its own chat", seat.name())));
+        if (verb, action) != ("post", "message") || !from_houston(&ask.call) || !super::room::paths(ask).is_empty() {
+            return Err(refuse(format!(
+                "seat {0} is a Houston seat: it has no room, takes only `post` of `text` from Houston, and its agent answers in its own chat; `channel patch kind=seat name={0} action=wake text=<text>` hands its agent a line",
+                seat.name()
+            )));
         }
-        let who = awm_plugin_sdk::holders::caller(&ask.call, "a seat line").map(|h| h.name).unwrap_or_else(|_| ask.call.caller_plugin().unwrap_or("agent").to_string());
-        let (h, key, line) = (host.clone(), seat.key(), crate::seat::room::houston_line(&who, ask.call.level().as_str(), &ask.text("text")));
-        if !detached(async move { h.seats.take_line(&key, &line).await }).await {
+        let (h, key, text) = (host.clone(), seat.key(), ask.text("text"));
+        if !detached(async move { h.seats.take_line(&key, &text, true).await }).await {
             return Err(refuse(format!("seat {} is gone", seat.name())));
         }
         Ok(json!({"seat": seat.name(), "queued": true}))
@@ -556,7 +566,7 @@ async fn upkeep(host: &Arc<Host>, seat: Seat, ask: &Ask) -> Result<Value, VerbEr
             let who = awm_plugin_sdk::holders::caller(&ask.call, "a seat line").map(|c| format!("{}@{}, {}, session {}", c.name, c.node, ask.call.level().as_str(), c.session)).unwrap_or_else(|_| format!("{}@{}", ask.call.caller_plugin().unwrap_or("agent"), ask.call.caller_node()));
             let line = format!("[agent/{who}] {text}");
             detached(async move {
-                h.seats.take_line(&(account.clone(), channel.clone()), &line).await;
+                h.seats.take_line(&(account.clone(), channel.clone()), &line, false).await;
                 h.seats.store.get(&account, &channel).await
             })
             .await

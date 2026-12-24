@@ -13,7 +13,7 @@
   const { model, context, percent, week: quota } = $derived(app);
   const agents = $derived(conv?.agents ?? 0);
   const title = $derived(app.fresh ? 'New session' : app.seatName ? app.seatLabel : app.session?.name ?? conv?.id ?? '');
-  const place = $derived(app.seatRow ? PLACES[placeOf(app.seatRow)].name : '');
+  const place = $derived(app.seatRow ? PLACES[placeOf(app.seatRow)].one : '');
 
   const flip = () => { if (!app.desk && !app.fresh) app.show(app.view ? '' : app.last); };
   // The bars are measured where they leave, so that they can travel to Status.
@@ -29,7 +29,7 @@
     <button class="who" id="who" aria-label="Session overview" onclick={flip}>
       <b>{title}</b>
       {#if app.seatName}
-        <small id="model">seat{place ? ` · ${place === 'Rooms' ? 'Room' : place}` : ''}</small>
+        <small id="model">seat{place ? ` · ${place}` : ''}</small>
       {:else if !app.fresh && (model || platform)}
         <small id="model">{#if platform}<Logo of={platform} />{/if}{model ?? ''}{effort ? `, ${effort}` : ''}<em class="plus" aria-label={agents ? `${agents} agents running` : undefined}>{agents ? `+${agents}` : ''}</em></small>
       {/if}

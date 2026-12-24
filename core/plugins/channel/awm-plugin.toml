@@ -127,6 +127,12 @@ tool = "scope"
 verbs = ["resolve"]
 soft = true
 
+# Tony's words from Houston reach a Houston seat's agent through its harness's own `send`, with no sender before them.
+[[calls]]
+contract = "harness@1"
+verbs = ["send"]
+soft = true
+
 # A bot chat and Tony's buckets are social's: it holds the accounts, enforces each chat's level
 # and admits each caller to Tony's own.
 [[calls]]
