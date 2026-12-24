@@ -267,7 +267,7 @@ pub struct Opts {
     /// Other places a journal.db may sit on this node. A fresh database is refused while one
     /// of them holds a journal, so a node never grows a second, empty journal.
     pub other_dbs: Vec<PathBuf>,
-    /// The seat session names whose occupants see every private journal (`[kb] standing_reveal`).
+    /// The seat session names whose occupants see every private journal (`AWM_KB_STANDING_REVEAL`).
     pub standing_reveal: Vec<String>,
 }
 
@@ -280,15 +280,15 @@ impl Opts {
                 PathBuf::from("/var/lib/awm/journal/services/journal/journal.db"),
                 awm_dir.join("services").join("journal.moved").join("journal.db"),
             ],
-            standing_reveal: standing_reveal(&awm_plugin_sdk::config::InstallConfig::load().unwrap_or_default()),
+            standing_reveal: standing_reveal(&std::env::var("AWM_KB_STANDING_REVEAL").unwrap_or_default()),
         }
     }
 }
 
-/// `[kb] standing_reveal` of the install config.
-pub fn standing_reveal(cfg: &awm_plugin_sdk::config::InstallConfig) -> Vec<String> {
-    let names = cfg.get("kb").and_then(|kb| kb.get("standing_reveal")).and_then(toml::Value::as_array);
-    names.into_iter().flatten().filter_map(toml::Value::as_str).map(str::to_string).collect()
+/// The seat names of `AWM_KB_STANDING_REVEAL`, comma-separated. The install config's `[env]` sets it:
+/// the gateway refuses a `[kb]` table.
+pub fn standing_reveal(names: &str) -> Vec<String> {
+    names.split(',').map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).collect()
 }
 
 /// The journal: its relational store, its LanceDB source and the hooks into the running service.
