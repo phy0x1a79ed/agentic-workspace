@@ -16,6 +16,35 @@ Record each topic Tony closes, the question it answers, his words, the design an
 2. No plan mode: the debrief journal alone.
 3. Neither: only the transcript exists.
 
-The layout question (one document or objects on a canvas) moves to the **layout** topic. The mock shows the document form: the Exhibit row of the Houston mock, card Bug fix.
+The layout question (one document or objects on a canvas) moves to the **layout** topic. The mock showed the document form in an Exhibit row. Tony dropped that row when the gallery closed (**gallery**, 2026-12-24): “We can drop the bug fix and bug fix gallery views.”
 
 **Landed.** Design only. Mock in https://claude.ai/artifact/NeHAfwzAVUzaByfCXRpGEp, version 1798063637-b924.
+
+## feedback — 2026-12-24
+
+**Question.** What does Houston capture when Tony taps a spot in an exhibit and comments?
+
+**Tony's words.** “yes. for visual assets, the agent should also be able to request an image patch of that area”
+
+**Design.** A tap captures the exhibit and the spot: in text, the sentence with a little before and after; in a figure, the mark and its data row; in HTML, the element and its text. The comment posts to the chat as a quote with a link back to the spot, and the agent gets the same spot as data. For a visual exhibit the agent can also ask for an image of the area around the spot.
+
+**Landed.** Design only.
+
+## gallery — 2026-12-24
+
+**Question.** How is the Exhibits page laid out? This replaces the circular tree from **overview**.
+
+**Tony's words.** “the tree view is maybe an exhibit of itself that we add later … something more like a gallery view would be better … at least 2 levels here, one for general groupings, and then a gallery view within each group that the agent can push new items onto or update existing ones. So the order within a group matters.” On switching groups: “groups are like a hidden panel … tied to the zoom … two levels of zoom … If we zoom in, the cells of the gallery kind of grow a little, and then the group view on the left disappear.” The bar “is linear up and down, but looping … only when there's enough groups … the selected group is like the one in the middle … when I touch the slide, the names of the groups expand.” Accepted: “This looks good. Let's implement it this way.”
+
+**Design.**
+
+- Two levels: groups, and in each group a gallery in the agent's order. The agent pushes a new item or updates one in place. Questions and approvals are the first group.
+- Two zoom levels. Zoomed out, a narrow bar of group icons stands on the left and the gallery has three columns. Zoomed in, the bar goes and the cells grow to two columns. A pinch moves between them.
+- The bar shows icons only. A touch widens it over the gallery to show the full names.
+- The bar scrolls up and down and loops when the groups more than fill it. The group in the middle is the selected one: its icon grows, and a mark sits at the middle.
+- Each group has an icon and a name, both chosen by the agent. Icons come from Boxicons, the set Trilium uses for its notes.
+- The circular tree becomes an exhibit of its own, later (**tree-exhibit**).
+
+This changes the virtual exhibit tree under **present**: a project's exhibits are groups of ordered items, not a tree of any depth.
+
+**Landed.** Design only. Mock: the Exhibits card of the Pull-down row in https://claude.ai/artifact/NeHAfwzAVUzaByfCXRpGEp, version 1798099096-c939.

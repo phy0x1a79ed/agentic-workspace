@@ -10,7 +10,7 @@ Track open questions about the information that manuscripts, figures and other p
 
 ## Waiting on the user
 
-- Feedback: a tap captures the exhibit, the spot (a sentence with a little before and after, a figure mark and its data row, an HTML element and its text) and posts the comment to the chat as a quote with a link back, while the agent gets the same spot as structured data? Asked, not yet answered.
+- Cross-scope: next question not yet asked.
 
 ## Preferences
 
@@ -23,9 +23,7 @@ Track open questions about the information that manuscripts, figures and other p
 ## Stack
 
 - **present** — current.
-  - **feedback** — current.
-  - **overview** — a circular tree of the exhibits; a tap opens one full screen.
-  - **cross-scope** — pull from another scope or project through a link.
+  - **cross-scope** — current. Pull from another scope or project through a link. Recheck the tree verbs (ls, find, mv) against groups of ordered items (**gallery**).
   - **desk-layout** — exhibit as the main page, Twitch-style chat, floating message button.
 - **stories** — “work out what the ideal end state should look like”
   - **data-analysis** — “how does this adapt to other use cases like data analysis questions?” Deferred with the piping: “We can worry about how they're created and how they connect later.” Proposed: an analysis answer is a small manuscript tree.
@@ -33,6 +31,7 @@ Track open questions about the information that manuscripts, figures and other p
   - **design-doc** — an itemized list of the exhibits to design, as a design doc that is itself an exhibit.
   - **dex** — “the dex visualizer”. Revisit navigator journal c3a8e5b3-5433-433d-a430-0a9f433a88af for shared selections and dd9fc5fb-c3be-4209-bb1b-7445276ed7d9 for the move to scopeview.
   - **reading** — “pull relavent items near as it is scrolled”
+- **tree-exhibit** — the circular tree of all exhibits, as an exhibit of its own. Later.
 - **artifacts** — Exhibits replaces or unifies the artifact feature in one interface: visual pages and documents such as a plan doc.
 - **publish-tree** — “a publish tree. which essentially is just like a workspace folder.” Lay the exhibits out in the sessions ring, a circular phylogenetic tree. Tapping an item opens it for inspection.
 - **representation** — “an abstract information representation”. The prose compiler chose ideas smaller than a sentence and Cyc-style triples. Its bottom-up trial grew too fast. Scopeview traces prose and figure marks to exact rows but leaves open what could generate both products.
@@ -51,3 +50,5 @@ None active.
 ## Closed
 
 - **bug-fix** — built from plan, debrief or transcript, by what exists. Layout moved to **layout**.
+- **feedback** — a tap captures the spot; the agent can ask for an image patch.
+- **gallery** — groups of ordered galleries, two zoom levels, a looping group bar. Replaces **overview**.
