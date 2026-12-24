@@ -225,7 +225,9 @@ Each row of `nodes` in `fleet` gains:
 
 - `links: [{to, key: user|service, network, state, detail, checked_at}]`, the connections that the node itself has. `state` is `up`, `down`, `signed_out` or `off`. `off` is a machine that is silent or being retired, or one that awm keeps no connection to. A check opens no login and prompts nobody: the gateway knows its own links, and `ssh status` the logins that ask a person. When the check itself fails, the last rows stay, with their time. `edges` stays as alcor's own list for the services that use it.
 - `backups: [{name, enabled, last_run, ok, error, next_run}]`, times in epoch ms.
-- Each row of `providers` gains `load: {mine, jobs, others, unit: cores|nodes, total, at} | null`, for a cluster account. `mine` is what the person's own running jobs hold, `jobs` is the outsourced part of it, `others` is what everybody else on the cluster holds, and `total` is the whole cluster. The provider reads it at most once an hour, and only over a login that is already open, so `at` can be older while the login is closed. It is null until the first read.
+- Each row of `providers` gains `load: {share_used, at} | null`, for a cluster account. `share_used` is the group's recent use in percent of its fair share, from Slurm's LevelFS, so it can pass 100. The provider reads it at most once an hour, and only over a login that is already open, so `at` can be older while the login is closed. It is null until the first read.
+
+`fleet` also gains `tailscale: {<machine>: <address>}`, for each machine that `edges.yml` gives a Tailscale address.
 
 ### Outsourced jobs
 

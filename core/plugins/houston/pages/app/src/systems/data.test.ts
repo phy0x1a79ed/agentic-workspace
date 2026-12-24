@@ -55,6 +55,6 @@ test('a job says its time against the estimate', () => {
 });
 
 test('a load splits into jobs, agents and the rest, and never past what was measured', () => {
-  assert.deepEqual(tiers(60, 25, 15, null), { jobs: 25, agents: 15, rest: 20, at: null });
-  assert.deepEqual(tiers(30, 25, 15, 1), { jobs: 25, agents: 5, rest: 0, at: 1 });
+  assert.deepEqual(tiers(60, 25, 15, null), { jobs: 25, agents: 15, rest: 20, total: 60, at: null });
+  assert.deepEqual(tiers(30, 25, 15, 1), { jobs: 25, agents: 5, rest: 0, total: 30, at: 1 });
 });

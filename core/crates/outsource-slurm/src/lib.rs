@@ -30,7 +30,7 @@ const OOM: &str = "OUT_OF_MEMORY";
 const OOM_POLL_S: u64 = 5;
 /// The name of each job this backend sends.
 const JOB_NAME: &str = "outsource";
-/// How long a reading of the cluster's load serves.
+/// How long a reading of the group's fair-share use serves.
 const LOAD_EVERY: Duration = Duration::from_secs(3600);
 /// Queue wait at fair-share factor 0; the wait scales with `(1 - factor)^2`.
 const MAX_QUEUE_WAIT: f64 = 3600.0;
@@ -229,7 +229,7 @@ struct Reply {
     /// Final state of each task that is unlisted and has no `exit`, where `sacct` knows it.
     ended: HashMap<String, String>,
     share: Option<f64>,
-    /// `sinfo`'s `allocated/idle/other/total`, then the size of each of the account's running jobs.
+    /// `sshare`'s rows for the account and its users.
     load: Vec<String>,
 }
 
@@ -278,17 +278,14 @@ fn parse_reply(text: &str) -> Reply {
     r
 }
 
-/// `{mine, jobs, others, unit, total, at}` from the `#load` section: the person's running jobs, how
-/// much of that is outsourced, and everybody else's on the whole cluster. A default account has no share of its own to fill.
-fn parse_load(lines: &[String], unit: &str) -> Option<Value> {
-    let (states, mine) = lines.split_first()?;
-    let states: Vec<u64> = states.split('/').map(|n| n.parse().ok()).collect::<Option<_>>()?;
-    let [allocated, _, _, total] = states[..] else { return None };
-    let mine: Vec<(u64, &str)> = mine.iter().filter_map(|l| l.split_once(' ')).filter_map(|(n, name)| Some((n.parse().ok()?, name))).collect();
-    let jobs: u64 = mine.iter().filter(|(_, name)| *name == JOB_NAME).map(|(n, _)| n).sum();
-    let mine: u64 = mine.iter().map(|(n, _)| n).sum();
+/// `{share_used, at}` from the `#load` section, one `user|LevelFS` row for the account and each of its
+/// users. `share_used` is the group's recent use in percent of its fair share, so it can pass 100.
+/// LevelFS is the share over the use, and `inf` before any use. The account's own row names no user.
+fn parse_load(lines: &[String]) -> Option<Value> {
+    let level: f64 = lines.iter().find_map(|l| l.strip_prefix('|'))?.trim_matches('|').parse().ok()?;
+    let used = 100.0 / level;
     let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64;
-    Some(json!({"mine": mine, "jobs": jobs, "others": allocated.saturating_sub(mine), "unit": unit, "total": total, "at": at}))
+    used.is_finite().then(|| json!({"share_used": used, "at": at}))
 }
 
 /// The task script's job part: `cmd` run beside a watcher that ends the task once the kernel
@@ -356,11 +353,6 @@ impl Inner {
         if hours * 3600 < cap { format!("{hours}:00:00") } else { self.cfg.walltime.clone() }
     }
 
-    /// What the cluster hands out, and the `sinfo` and `squeue` formats that count it.
-    fn unit(&self) -> (&'static str, &'static str, &'static str) {
-        if self.cfg.node_cpus.is_some() { ("nodes", "%F", "%D %j") } else { ("cores", "%C", "%C %j") }
-    }
-
     /// The job's `sbatch` options: `flags`, then each consumable option the job counts.
     fn profile(&self, job: &JobSpec) -> Result<Profile, String> {
         let mut vars = template_vars(&job.res);
@@ -406,7 +398,7 @@ impl Inner {
     /// One slot: everything due, as one script in one ssh. Sections run in order and none stops
     /// the others: pending `scancel`, one `sbatch` per due group, the `squeue` and exit-file
     /// listing, `sacct` for the tasks in neither, `sshare` when stale, the
-    /// cluster's load when wanted. Slurm gives a login node no completion event and
+    /// group's fair-share use when wanted. Slurm gives a login node no completion event and
     /// compute-node writes on a parallel filesystem raise no inotify event, so the listing is
     /// also the completion check.
     async fn slot(&self) {
@@ -457,10 +449,8 @@ impl Inner {
             body += &format!("s=$({} -u \"$USER\") && {{ echo '#share'; echo \"$s\"; }}\n", self.cmd("sshare", &args));
         }
         if load {
-            let (_, all, mine) = self.unit();
-            let sinfo = self.cmd("sinfo", &["-h", "-o", all].map(String::from));
-            let squeue = self.cmd("squeue", &["-h", "--me", "-t", "R", "-o", mine].map(String::from));
-            body += &format!("t=$({sinfo}) && u=$({squeue}) && {{ echo '#load'; echo \"$t\"; echo \"$u\"; }}\n");
+            let args = ["-h", "-P", "-A", &self.cfg.account, "-o", "User,LevelFS"].map(String::from);
+            body += &format!("t=$({}) && {{ echo '#load'; echo \"$t\"; }}\n", self.cmd("sshare", &args));
         }
         let label = format!("slot {} sbatch, {} scancel, {} tracked", keyed.len(), kills.len(), sent.len());
         let Some(text) = self.call(label, &body).await else {
@@ -535,7 +525,7 @@ impl Inner {
             let f = reply.share.unwrap_or(DEFAULT_SHARE).clamp(0.0, 1.0);
             st.share = Some((now, f));
         }
-        if let Some(load) = parse_load(&reply.load, self.unit().0) {
+        if let Some(load) = parse_load(&reply.load) {
             st.load = Some(load);
         }
         let mut ended: Vec<(PromiseId, End)> = vec![];

@@ -172,7 +172,8 @@ export interface Link { to: string; key: 'user' | 'service'; network?: string; s
 export interface Backup { name: string; enabled: boolean; last_run: number | null; ok: boolean | null; error: string | null; next_run: number | null }
 export interface Provider {
   id: string; ssh?: string; slots: number; running: number; cpus?: number; mem_mb?: number;
-  load?: { mine: number; jobs?: number; others: number; unit: string; total: number; at: number } | null;
+  /** `share_used` is the group's recent use of a cluster, in percent of its fair share. */
+  load?: { share_used: number; at: number } | null;
 }
 export interface FleetNode {
   node: string;
@@ -192,7 +193,7 @@ export interface QuotaRow {
   service: string; label: string; at_ms: number; resets_at_ms: number; used_percent: number;
   projected_percent: number | null; ratio: number | null; basis: 'weeks' | 'pace'; advice: 'faster' | 'slower' | 'steady'; typical_percent: number | null;
 }
-export interface Fleet { nodes: FleetNode[]; services: Singleton[]; quotas?: QuotaRow[] }
+export interface Fleet { nodes: FleetNode[]; services: Singleton[]; quotas?: QuotaRow[]; tailscale?: Record<string, string> }
 
 export interface Engine { node: string; model: string; state: 'stopped' | 'starting' | 'ready' | 'active' | 'busy' | 'unknown'; reason: string | null }
 export interface Account {

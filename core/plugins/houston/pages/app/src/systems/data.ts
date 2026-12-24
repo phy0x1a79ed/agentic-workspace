@@ -32,11 +32,11 @@ export function mergeHistory(held: History | null, fresh: History): History {
   return { at: fresh.at, step_s: fresh.step_s, nodes };
 }
 
-export interface Tiers { jobs: number; agents: number; rest: number; at: number | null }
-/** A load in three parts, in percent of the machine or the cluster: outsourced jobs, agents and awm, and what is left of all that was measured. */
+export interface Tiers { jobs: number; agents: number; rest: number; total: number; at: number | null }
+/** A load in three parts, in percent of the machine: outsourced jobs, agents and awm, and what is left of all that was measured. */
 export function tiers(total: number, jobs: number, agents: number, at: number | null): Tiers {
   const all = Math.min(100, Math.max(0, total)), first = Math.min(all, jobs), second = Math.min(all - first, agents);
-  return { jobs: first, agents: second, rest: all - first - second, at };
+  return { jobs: first, agents: second, rest: all - first - second, total, at };
 }
 
 /** The hour as one place per 30 s, oldest first, with a hole where no sample came. */

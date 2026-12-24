@@ -2,10 +2,9 @@
   import { app } from '../lib/state.svelte';
   import { timeOf } from '../lib/format';
   import { xy } from '../lib/geometry';
-  import { marks } from '../lib/icons';
   import type { Coarse } from '../lib/types';
   import Icon from '../ui/Icon.svelte';
-  import { GROUPS, hour, isKey, jobRow, lately, openJobs, pairs, places, problems, serviceName, silentSince, tiers, ways, type Place, type Tiers, type Way } from './data';
+  import { GROUPS, hour, jobRow, lately, openJobs, pairs, places, problems, silentSince, tiers, ways, type Place, type Tiers } from './data';
   import { facts, sessionName } from './facts.svelte';
   import { arcs, bend, middle, pol, ring, wire } from './ring';
 
@@ -29,8 +28,7 @@
 
   function load(p: Place): Tiers | null {
     const l = p.provider?.load;
-    const of = (n: number) => (100 * n) / l!.total, sent = l?.jobs ?? 0;
-    if (l && l.total) return tiers(of(l.mine + l.others), of(sent), of(l.mine - sent), l.at);
+    if (l) return typeof l.share_used === 'number' ? tiers(l.share_used, 0, 0, l.at) : null;
     const held = p.node && !p.state ? facts.history?.nodes[p.name]?.samples : undefined;
     const past = held?.length ? hour(held, facts.history!.at) : [];
     const now = (f: (s: Coarse) => number | null | undefined) => lately(past.map((s) => (s && f(s)) ?? null), 119);
@@ -45,15 +43,10 @@
   }
   const tint = (k: string) => (k === 'service' ? '#8a8880' : '#fff');
 
-  const NOT: Record<Way['state'], string> = { up: '', down: ' (no answer)', signed_out: ' (logged out)', off: ' (not connected)' };
-  const ends = (f: (w: Way) => boolean, end: 'from' | 'to') => all.filter(f).map((w) => w[end] + NOT[w.state]).join(', ');
-  function canRun(p: Place): string {
-    if (!p.node) return p.provider ? `Batch jobs, ${p.provider.slots} at once` : '';
-    const h = [...new Set(app.accounts.filter((a) => a.node === p.name && a.ok).map((a) => marks[a.platform].name))];
-    const own = p.node.providers.find((x) => !x.ssh);
-    return [...h, ...(own?.cpus ? [`${own.cpus} cores`] : []), ...(own?.mem_mb ? [`${Math.round(own.mem_mb / 1024)} GB memory`] : [])].join(', ');
+  function hardware(p: Place): string {
+    const own = p.node?.providers.find((x) => !x.ssh);
+    return [...(own?.cpus ? [`${own.cpus} cores`] : []), ...(own?.mem_mb ? [`${Math.round(own.mem_mb / 1024)} GB memory`] : [])].join(', ');
   }
-  const keys = (p: Place) => (p.node?.services ?? []).filter((s) => isKey(s.service) && s.enabled).map((s) => serviceName(s.service)).join(', ');
   const trouble = $derived(troubles.filter((t) => t.name === machine));
   /** A machine that holds the login of a cluster, to open a terminal there. */
   const holder = $derived(here?.state === 'login' ? all.find((w) => w.to === machine && w.state === 'signed_out')?.from : undefined);
@@ -84,7 +77,6 @@
     {/each}
   {/each}
 {/snippet}
-{#snippet fact(t: string, v: string)}{#if v}<h4>{t}</h4><p>{v}</p>{/if}{/snippet}
 
 {#if app.fleet}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
@@ -130,16 +122,12 @@
       <h3>{here.name}</h3>
       {#each trouble as t (t.text)}<p class:bad={t.bad} class:warn={!t.bad}>{t.text}</p>{/each}
       {#if l}
-        <div class="lab2"><span>{here.provider && !here.node ? 'Cluster' : 'Load'}</span><span>{share(l.jobs + l.agents + l.rest)}</span></div>
+        <div class="lab2"><span>{l.at === null ? 'Load' : "Group's fair share used"}</span><span>{share(l.total)}</span></div>
         <div class="g g2">{#each parts(l) as t (t.name)}<i style:width="{t.to - t.from}%" style:background={t.color}></i>{/each}</div>
-        <p class="note">{parts(l).map((t) => `${t.name} ${share(t.to - t.from)}`).join(', ')}{l.at === null ? '' : `. Checked at ${timeOf(l.at)}`}</p>
+        {#if l.at !== null}<p class="note">Checked at {timeOf(l.at)}</p>{/if}
       {/if}
-      {@render fact('Logs in to', ends((w) => w.from === machine && w.key === 'user', 'to'))}
-      {@render fact('Uses services on', ends((w) => w.from === machine && w.key === 'service', 'to'))}
-      {@render fact('Reached from', [...new Set(ends((w) => w.to === machine, 'from').split(', '))].join(', '))}
       {#if own}<h4>Outsourced work</h4><p>{busy([own])}</p>{@render work(jobs.filter((j) => j.to === machine))}{/if}
-      {@render fact('Can run', canRun(here))}
-      {@render fact('Key systems on it', keys(here))}
+      {#if hardware(here)}<h4>Hardware</h4><p>{hardware(here)}</p>{/if}
       <h4>Group</h4>
       <div class="chips">{#each GROUPS as [g, name] (g)}<button class:on={here.group === g} aria-pressed={here.group === g} onclick={() => facts.move(here.name, g)}>{name}</button>{/each}</div>
       {#if holder}<button class="term" onclick={() => app.openShell({ node: holder, name: holder })}><Icon name="term" />Log in from {holder}</button>
@@ -147,6 +135,7 @@
         <button class="term" onclick={() => app.openFresh({ on: here.name })}><Icon name="plus" />New session here</button>
         <button class="term" onclick={() => app.openShell({ node: here.name, name: here.name })}><Icon name="term" />Open terminal</button>
       {/if}
+      {#if app.fleet.tailscale?.[machine]}<a class="term" href="https://login.tailscale.com/admin/machines/{app.fleet.tailscale[machine]}" target="_blank" rel="noreferrer"><Icon name="out" />Tailscale page</a>{/if}
     </div>
   {:else}
     <div class="what">

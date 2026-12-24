@@ -40,10 +40,9 @@ fn rig() -> Rig {
         ("sbatch", SBATCH),
         (
             "squeue",
-            "echo \"squeue $*\" >> $D/calls.log\ncase \"$*\" in *%j) printf '16 outsource\\n4 my outsource\\n'; exit;; esac\nfor f in $D/q/*; do [ -e \"$f\" ] || continue; p=$(cat $f); grep -q \"^State:.[RSD]\" /proc/$p/status 2>/dev/null && echo \"$(basename $f) RUNNING\"; done; true",
+            "echo \"squeue $*\" >> $D/calls.log\nfor f in $D/q/*; do [ -e \"$f\" ] || continue; p=$(cat $f); grep -q \"^State:.[RSD]\" /proc/$p/status 2>/dev/null && echo \"$(basename $f) RUNNING\"; done; true",
         ),
-        ("sinfo", "echo \"sinfo $*\" >> $D/calls.log\necho 90/8/2/100"),
-        ("sshare", "echo \"sshare $*\" >> $D/calls.log\ncat $D/share.txt"),
+        ("sshare", "echo \"sshare $*\" >> $D/calls.log\ncase \"$*\" in *LevelFS*) printf '|12.5\\nme|0.03\\n'; exit;; esac\ncat $D/share.txt"),
         ("sacct", "echo \"sacct $*\" >> $D/calls.log\n[ -e $D/sacct.txt ] && echo \"101_0 $(cat $D/sacct.txt)\""),
         ("scancel", "echo \"scancel $*\" >> $D/calls.log"),
     ] {
@@ -127,14 +126,15 @@ async fn burst_makes_one_call_per_slot() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_cluster_load_is_read_once_an_hour() {
+async fn the_groups_use_of_its_fair_share_is_read_once_an_hour() {
     let r = rig();
     until(|| r.be.load().is_some()).await;
-    let load = r.be.load().unwrap();
-    assert_eq!((&load["mine"], &load["jobs"], &load["others"], &load["unit"], &load["total"]), (&json!(20), &json!(16), &json!(70), &json!("cores"), &json!(100)));
-    until(|| r.be.load().is_some() && r.count("sinfo") == 2).await;
+    assert_eq!(r.be.load().unwrap()["share_used"], 8.0);
+    until(|| r.be.load().is_some() && r.count("sshare") == 2).await;
     let calls = r.be.calls();
     assert!(calls[1].0 - calls[0].0 >= LOAD_EVERY);
+    let used = |rows: &[&str]| parse_load(&rows.iter().map(|r| r.to_string()).collect::<Vec<_>>()).map(|v| v["share_used"].as_f64().unwrap());
+    assert_eq!((used(&["|inf"]), used(&["|0.4"]), used(&["|0"]), used(&["|"]), used(&["me|2"])), (Some(0.0), Some(250.0), None, None, None));
 }
 
 #[tokio::test(start_paused = true)]
