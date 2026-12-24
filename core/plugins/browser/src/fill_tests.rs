@@ -64,23 +64,33 @@ async fn serve(conn: Arc<Connection>, mut events: tokio::sync::mpsc::UnboundedRe
         if e["method"] != "Fetch.requestPaused" {
             continue;
         }
-        let (p, session) = (&e["params"], e["sessionId"].as_str().unwrap().to_string());
+        let p = &e["params"];
         let url = p["request"]["url"].as_str().unwrap();
         let path = format!("/{}", url.splitn(4, '/').nth(3).unwrap_or(""));
-        let body = format!("<!doctype html><title>t</title><body>{}", site(&path, p["request"]["postData"].as_str().unwrap_or("")));
-        let answer = json!({"requestId": p["requestId"], "responseCode": 200, "responseHeaders": [{"name": "content-type", "value": "text/html"}],
-            "body": base64::engine::general_purpose::STANDARD.encode(body)});
-        let conn = conn.clone();
-        tokio::spawn(async move { conn.send("Fetch.fulfillRequest", answer, Some(&session)).await });
+        fulfil(&conn, &e, site(&path, p["request"]["postData"].as_str().unwrap_or("")));
     }
 }
 
-async fn tab(conn: &Arc<Connection>, path: &str) -> FlatPage {
+/// Answer a paused request with a page.
+pub fn fulfil(conn: &Arc<Connection>, e: &Value, page: String) {
+    let body = base64::engine::general_purpose::STANDARD.encode(format!("<!doctype html><title>t</title><body>{page}"));
+    let answer = json!({"requestId": e["params"]["requestId"], "responseCode": 200, "responseHeaders": [{"name": "content-type", "value": "text/html"}], "body": body});
+    let (conn, session) = (conn.clone(), e["sessionId"].as_str().unwrap().to_string());
+    tokio::spawn(async move { conn.send("Fetch.fulfillRequest", answer, Some(&session)).await });
+}
+
+/// A prepared tab whose requests all pause for the test.
+pub async fn blank(conn: &Arc<Connection>) -> FlatPage {
     let t = conn.send("Target.createTarget", json!({"url": "about:blank", "background": true}), None).await.unwrap();
     let s = conn.send("Target.attachToTarget", json!({"targetId": t["targetId"], "flatten": true}), None).await.unwrap();
     let pg = FlatPage { cdp: Arc::new(Conn(conn.clone())), session: s["sessionId"].as_str().unwrap().into() };
     pg.send("Fetch.enable", json!({"patterns": [{"urlPattern": "https://*"}]})).await.unwrap();
     prepare(&pg).await.unwrap();
+    pg
+}
+
+async fn tab(conn: &Arc<Connection>, path: &str) -> FlatPage {
+    let pg = blank(conn).await;
     pg.send("Page.navigate", json!({"url": format!("https://www.bank.example{path}")})).await.unwrap();
     pg
 }

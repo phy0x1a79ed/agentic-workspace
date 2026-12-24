@@ -5,10 +5,9 @@ use std::sync::{Arc, Mutex};
 
 use awm_cdp::page::FlatPage;
 use awm_cdp::Connection;
-use base64::Engine as _;
 
 use super::*;
-use crate::fill::tests::{chrome, Conn};
+use crate::fill::tests::{blank, chrome, fulfil, Conn};
 
 const SHOP: &str = "www.shop.example";
 
@@ -77,13 +76,7 @@ async fn serve(conn: Arc<Connection>, mut events: tokio::sync::mpsc::UnboundedRe
         match e["method"].as_str().unwrap_or_default() {
             "Target.attachedToTarget" if p["targetInfo"]["type"] == "iframe" => kids.lock().unwrap().push((session, p["sessionId"].as_str().unwrap().into())),
             "Target.detachedFromTarget" => kids.lock().unwrap().retain(|(_, s)| p["sessionId"] != json!(s)),
-            "Fetch.requestPaused" => {
-                let body = format!("<!doctype html><title>t</title><body>{}", site(p["request"]["url"].as_str().unwrap(), p["request"]["postData"].as_str().unwrap_or("")));
-                let answer = json!({"requestId": p["requestId"], "responseCode": 200, "responseHeaders": [{"name": "content-type", "value": "text/html"}],
-                    "body": base64::engine::general_purpose::STANDARD.encode(body)});
-                let conn = conn.clone();
-                tokio::spawn(async move { conn.send("Fetch.fulfillRequest", answer, Some(&session)).await });
-            }
+            "Fetch.requestPaused" => fulfil(&conn, &e, site(p["request"]["url"].as_str().unwrap(), p["request"]["postData"].as_str().unwrap_or(""))),
             _ => {}
         }
     }
@@ -97,11 +90,7 @@ async fn a_real_chrome_orders_only_what_tony_approved() {
     let go = |path: &'static str, order: Order| {
         let (conn, kids) = (conn.clone(), kids.clone());
         async move {
-            let t = conn.send("Target.createTarget", json!({"url": "about:blank", "background": true}), None).await.unwrap();
-            let s = conn.send("Target.attachToTarget", json!({"targetId": t["targetId"], "flatten": true}), None).await.unwrap();
-            let page = FlatPage { cdp: Arc::new(Conn(conn.clone())), session: s["sessionId"].as_str().unwrap().into() };
-            page.send("Fetch.enable", json!({"patterns": [{"urlPattern": "https://*"}]})).await.unwrap();
-            crate::fill::prepare(&page).await.unwrap();
+            let page = blank(&conn).await;
             prepare(&page).await.unwrap();
             page.send("Page.navigate", json!({"url": format!("https://{SHOP}{path}")})).await.unwrap();
             let (tab, at) = (TestTab { page, conn, kids }, Instant::now());

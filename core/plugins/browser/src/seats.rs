@@ -80,6 +80,8 @@ pub struct SeatBook {
     /// The open that drew a session's second-attach notice, by session and browser.
     notices: Mutex<HashMap<(String, String), String>>,
     service: Mutex<ServiceTabs>,
+    /// The sealed tabs in use. Any other is one a restart left behind.
+    sealed: std::sync::Mutex<HashSet<i64>>,
 }
 
 /// The New Tab page, which no extension may attach to: a seat starts it as a blank page.
@@ -154,7 +156,7 @@ pub struct Sealed {
 
 impl SeatBook {
     pub fn new(node: &str, links: Arc<Links>, alcor: Option<Arc<Chrome>>, settings: Arc<Settings>) -> Self {
-        SeatBook { node: node.into(), links, alcor, settings, seats: Mutex::default(), boxes: Mutex::default(), notices: Mutex::default(), service: Mutex::default() }
+        SeatBook { node: node.into(), links, alcor, settings, seats: Mutex::default(), boxes: Mutex::default(), notices: Mutex::default(), service: Mutex::default(), sealed: Default::default() }
     }
 
     /// Whether this host is a desktop: one Chrome, Tony's own, where publish works.
@@ -479,12 +481,22 @@ impl SeatBook {
     /// is a new tab, so nothing an agent planted in the old one reaches it.
     pub async fn seal(&self, name: &str, session: &str, tab: Option<&str>) -> Result<(Sealed, String), BookError> {
         let (seat, from, row) = self.in_group(name, session, tab).await?;
+        self.sweep_sealed(&seat.browser).await?;
         let call = |op: &'static str, args: Value| self.links.call(&seat.browser, op, args);
         let id = call("create", json!({"url": "about:blank", "windowId": row["windowId"]})).await?["id"].as_i64().ok_or_else(|| seat_err("Chrome opened no tab"))?;
-        call("group", json!({"tabIds": [id], "title": SEALED, "color": "grey"})).await?;
-        call("attach", json!({"tabId": id})).await?;
+        // Before the tab has its title, so another sign-in's sweep never takes it for a leftover.
+        self.live_sealed().insert(id);
         let page = TabPage { links: self.links.clone(), browser: seat.browser.clone(), tab: id, frame: None };
-        Ok((Sealed { page, name: name.into(), session: session.into(), group: seat.group, generation: seat.generation, from }, row["url"].as_str().unwrap_or_default().into()))
+        let sealed = Sealed { page, name: name.into(), session: session.into(), group: seat.group, generation: seat.generation, from };
+        let ready = async {
+            call("group", json!({"tabIds": [id], "title": SEALED, "color": "grey"})).await?;
+            call("attach", json!({"tabId": id})).await
+        };
+        if let Err(e) = ready.await {
+            self.discard(&sealed).await;
+            return Err(e.into());
+        }
+        Ok((sealed, row["url"].as_str().unwrap_or_default().into()))
     }
 
     /// Give a sealed tab, clean by now, to its seat in place of the tab it came from. The
@@ -495,6 +507,7 @@ impl SeatBook {
         self.links.call(b, "detach", json!({"tabId": id})).await?;
         self.links.call(b, "join", json!({"tabIds": [id], "groupId": s.group})).await?;
         self.links.call(b, "activate", json!({"tabId": id})).await?;
+        self.live_sealed().remove(&id);
         // The agent may have closed or moved the old tab meanwhile.
         let _ = self.tab_close(&s.name, &s.session, Some(&s.from.to_string())).await;
         Ok(id.to_string())
@@ -513,12 +526,18 @@ impl SeatBook {
                 tracing::warn!(tab = s.page.tab, "could not close a sealed tab: {e}");
             }
         }
+        self.live_sealed().remove(&s.page.tab);
     }
 
-    /// Close every sealed tab of `browser` that is not in `live`, as a restart leaves behind.
-    pub async fn sweep_sealed(&self, browser: &str, live: &[i64]) -> Result<(), BookError> {
+    fn live_sealed(&self) -> std::sync::MutexGuard<'_, HashSet<i64>> {
+        self.sealed.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Close every sealed tab of `browser` that a restart left behind.
+    async fn sweep_sealed(&self, browser: &str) -> Result<(), BookError> {
         for (id, _) in self.groups(browser).await?.into_iter().filter(|(_, t)| t == SEALED) {
-            let old: Vec<i64> = self.tabs(browser, Some(id)).await?.iter().filter_map(|t| t["id"].as_i64()).filter(|t| !live.contains(t)).collect();
+            let mut old: Vec<i64> = self.tabs(browser, Some(id)).await?.iter().filter_map(|t| t["id"].as_i64()).collect();
+            old.retain(|t| !self.live_sealed().contains(t));
             if !old.is_empty() {
                 self.links.call(browser, "close", json!({"tabIds": old})).await?;
             }

@@ -13,7 +13,7 @@ use awm_plugin_sdk::{Call, Level, VerbError};
 use serde_json::{json, Map, Value};
 
 use super::backend;
-use crate::frame::{param, refuse, yes, Action, Ask, Kind, Param};
+use crate::frame::{param, refuse, Action, Ask, Kind, Param};
 
 /// How long social's list of buckets is kept before it is read again.
 const NAMES_FOR: Duration = Duration::from_secs(300);
@@ -112,7 +112,10 @@ impl Names {
 }
 
 /// social's rows of one listing, each probed now, with `live` and the `error` of one that does not answer.
-async fn probed(call: &Call, verb: &str, key: &str) -> Vec<Value> {
+async fn probed(call: &Call, least: Level, verb: &str, key: &str) -> Vec<Value> {
+    if call.level() < least {
+        return vec![];
+    }
     match backend(call, "social", verb, json!({"probe": true}), None, 120).await {
         Ok(out) => out[key].as_array().cloned().unwrap_or_default(),
         Err(e) => vec![json!({"name": "social", "live": false, "error": e.message})],
@@ -172,10 +175,11 @@ impl Kind for Inbox {
         if call.level() < Level::Trusted {
             return vec![];
         }
-        if yes(&call.args, "check") {
-            return probed(call, "tony_accounts", "accounts").await;
-        }
         self.names.get(call, "tony_accounts", "accounts").await.into_iter().map(|r| json!({"name": r["name"], "platform": r["platform"], "via": r["via"]})).collect()
+    }
+
+    async fn check(&self, call: &Call) -> Vec<Value> {
+        probed(call, Level::Trusted, "tony_accounts", "accounts").await
     }
 
     async fn act(&self, ask: Ask) -> Result<Value, VerbError> {
@@ -249,11 +253,12 @@ impl Kind for Drive {
         if call.level() < Level::Cooperative {
             return vec![];
         }
-        if yes(&call.args, "check") {
-            return probed(call, "buckets", "buckets").await;
-        }
         let Ok(out) = backend(call, "social", "buckets", json!({"probe": false}), None, 30).await else { return vec![] };
         out["buckets"].as_array().into_iter().flatten().map(|r| json!({"name": r["name"], "drive": r["kind"], "root": r["root"]})).collect()
+    }
+
+    async fn check(&self, call: &Call) -> Vec<Value> {
+        probed(call, Level::Cooperative, "buckets", "buckets").await
     }
 
     async fn act(&self, ask: Ask) -> Result<Value, VerbError> {

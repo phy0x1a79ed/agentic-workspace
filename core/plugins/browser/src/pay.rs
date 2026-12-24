@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use awm_cdp::page::Page;
 use awm_cdp::seat::BookError;
-use futures_util::future::BoxFuture;
+use futures_util::future::{join_all, BoxFuture};
 use serde_json::{json, Value};
 use tokio::time::Instant;
 
@@ -110,7 +110,7 @@ const TILL_JS: &str = r#"
   const labels = [...new Set(buttons.map(label))].filter((t) => t && t.length < 80 && !wallet.test(t));
   const did_read = (e) => ({length: digits(e.value).length, max: e.maxLength > 0 ? e.maxLength : 0, hint: hint(e), empty: !e.value,
     options: e.tagName === 'SELECT' ? [...e.options].map((o) => [o.text.trim(), o.value]) : null});
-  return {url: location.href, ready: document.readyState === 'complete', did,
+  return {url: location.href, host: location.hostname, https: location.protocol === 'https:', ready: document.readyState === 'complete', did,
     fields: Object.fromEntries(Object.entries(fields).filter(([, e]) => e).map(([k, e]) => [k, did_read(e)])), sums,
     all_labels: labels, order: labels.filter((t) => order.test(t)), next: labels.filter((t) => /^(continue|next|review)\b/i.test(t) && !/^continue with/i.test(t)),
     bad: refusal(/declin|insufficient|expired|incorrect|invalid|wrong|try again|failed|unable|could not|couldn.t|cannot|denied|required|must|not accepted/i),
@@ -145,29 +145,30 @@ impl Parts<'_> {
             out.push(tree["frame"]["id"].clone());
             tree["childFrames"].as_array().into_iter().flatten().for_each(|t| ids(t, out));
         }
-        let mut out = vec![];
-        for part in 0..=self.others.len() {
-            let Ok(got) = self.get(part).send("Page.getFrameTree", json!({})).await else { continue };
+        let of = |part: usize| async move {
+            let pg = self.get(part);
+            let Ok(got) = pg.send("Page.getFrameTree", json!({})).await else { return vec![] };
             let mut frames = vec![];
             ids(&got["frameTree"], &mut frames);
-            for (n, id) in frames.iter().enumerate() {
-                if let Ok(w) = self.get(part).send("Page.createIsolatedWorld", json!({"frameId": id, "worldName": "awm"})).await {
-                    out.extend(w["executionContextId"].as_i64().map(|w| (part, w, part == 0 && n == 0)));
-                }
-            }
-        }
-        out
+            let made = join_all(frames.iter().map(|id| pg.send("Page.createIsolatedWorld", json!({"frameId": id, "worldName": "awm"})))).await;
+            made.into_iter().enumerate().filter_map(|(n, w)| Some((part, w.ok()?["executionContextId"].as_i64()?, part == 0 && n == 0))).collect()
+        };
+        join_all((0..=self.others.len()).map(of)).await.concat()
     }
 
     async fn look(&self) -> Result<Vec<Frame>, BookError> {
+        let seen = join_all(self.worlds().await.into_iter().map(|(part, world, top)| async move { (part, world, top, self.run(part, world, "", "", 0).await) })).await;
         let mut out = vec![];
-        for (part, world, top) in self.worlds().await {
-            let Some(v) = self.run(part, world, "", "", 0).await? else { continue };
-            let url = v["url"].as_str().unwrap_or_default();
-            let host = url.split_once("://").map(|(_, r)| r.split(['/', '?', '#', ':']).next().unwrap_or_default().to_lowercase()).unwrap_or_default();
-            out.push(Frame { part, world, top, https: url.starts_with("https://"), host, v });
+        for (part, world, top, v) in seen {
+            let Some(v) = v? else { continue };
+            out.push(Frame { part, world, top, https: v["https"] == json!(true), host: v["host"].as_str().unwrap_or_default().to_string(), v });
         }
         Ok(out)
+    }
+
+    /// Whether the frame did `act`.
+    async fn did(&self, f: &Frame, act: &str, arg: &str, index: usize) -> Result<bool, BookError> {
+        Ok(self.run(f.part, f.world, act, arg, index).await?.is_some_and(|v| v["did"] == json!(true)))
     }
 
     async fn run(&self, part: usize, world: i64, act: &str, arg: &str, index: usize) -> Result<Option<Value>, BookError> {
@@ -289,14 +290,15 @@ async fn fill(p: &Parts<'_>, frames: &[Frame], order: &Order, card: &Card) -> Re
     for name in FIELDS {
         let Some(f) = holder_of(frames, name) else { continue };
         let field = &f.v["fields"][name];
+        let refused = || Ok(Some(format!("the page did not take the card's {name}")));
         if !f.https || !may_take(&f.host, &order.host) {
             return Ok(Some(format!("the card form comes from {}, which awm does not know as a payment company", f.host)));
         }
         if !field["options"].is_null() {
             let n = if name == "month" { card.month } else { card.year };
             let Some(i) = option_of(&field["options"], n) else { return Ok(Some(format!("the card's {name} is not in the page's list"))) };
-            if p.run(f.part, f.world, "pick", name, i).await?.is_none_or(|v| v["did"] != json!(true)) {
-                return Ok(Some(format!("the page did not take the card's {name}")));
+            if !p.did(f, "pick", name, i).await? {
+                return refused();
             }
             continue;
         }
@@ -307,9 +309,8 @@ async fn fill(p: &Parts<'_>, frames: &[Frame], order: &Order, card: &Card) -> Re
                 _ => continue,
             }
         };
-        let took = |v: Option<Value>| v.is_some_and(|v| v["did"] == json!(true));
-        if !took(p.run(f.part, f.world, "focus", name, 0).await?) {
-            return Ok(Some(format!("the page did not take the card's {name}")));
+        if !p.did(f, "focus", name, 0).await? {
+            return refused();
         }
         // Chrome sends typed input to the focused frame, whichever process runs it.
         p.own.send("Input.insertText", json!({"text": text})).await?;
@@ -322,7 +323,7 @@ async fn fill(p: &Parts<'_>, frames: &[Frame], order: &Order, card: &Card) -> Re
             _ => got.is_null() || got["length"].as_u64() == Some(digits),
         };
         if !kept {
-            return Ok(Some(format!("the page did not take the card's {name}")));
+            return refused();
         }
     }
     Ok(None)

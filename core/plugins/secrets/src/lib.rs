@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use awm_plugin_sdk::hub::{CallOpts, Hub};
+use awm_plugin_sdk::hub::Hub;
 use awm_plugin_sdk::{Call, Level as Trust, Service, VerbError};
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
@@ -38,16 +38,9 @@ impl Config {
     }
 }
 
-/// The rest of awm, over the mesh.
-pub struct Mesh {
-    pub hub: Hub,
-    pub seat_node: String,
-}
-
-impl Outside for Mesh {
-    fn call<'a>(&'a self, tool: &'a str, verb: &'a str, args: Value) -> BoxFuture<'a, Result<Value, String>> {
-        let node = (tool == "channel").then(|| self.seat_node.clone());
-        Box::pin(async move { self.hub.call_with(tool, verb, args, &CallOpts { node, timeout: Duration::from_secs(30) }).await.map_err(|e| e.to_string()) })
+impl Outside for Hub {
+    fn call<'a>(&'a self, node: Option<&'a str>, tool: &'a str, verb: &'a str, args: Value) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move { Hub::call(self, tool, verb, args, node).await.map_err(|e| e.to_string()) })
     }
 }
 

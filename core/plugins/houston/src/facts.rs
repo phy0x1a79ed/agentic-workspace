@@ -137,11 +137,12 @@ async fn renew(app: &App, fact: Fact) {
     }
     match got {
         Ok(value) => {
+            let value = Arc::new(value);
+            *lock(&slot.value) = Some(value.clone());
+            *lock(&slot.failed) = None;
             if fact == Fact::Accounts {
                 app.expiry.watch(app.fleet.as_ref(), &value, crate::util::now_ms()).await;
             }
-            *lock(&slot.value) = Some(Arc::new(value));
-            *lock(&slot.failed) = None;
         }
         Err(e) => *lock(&slot.failed) = Some(e),
     }

@@ -29,9 +29,9 @@ const TEXT_MAX: usize = 20_000;
 const OPTIONS_MAX: usize = 12;
 const OPTION_MAX: usize = 200;
 /// The node that runs `operations`, which keeps the approvals.
-const APPROVER_NODE: &str = "alcor";
+pub(crate) const APPROVER_NODE: &str = "alcor";
 const APPROVALS_EVERY: Duration = Duration::from_secs(15);
-const CALL_TIMEOUT: Duration = Duration::from_secs(20);
+pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

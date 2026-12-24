@@ -27,7 +27,7 @@ struct Fake {
 
 /// What the payment scripts read from a shop with a saved card, whose button was pressed `enters` times.
 fn fake_shop(enters: usize) -> Value {
-    json!({"url": "https://shop.example/pay", "ready": true, "did": true, "fields": {}, "sums": [[false, "$45.20"]], "all_labels": ["Place order"],
+    json!({"url": "https://shop.example/pay", "host": "shop.example", "https": true, "ready": true, "did": true, "fields": {}, "sums": [[false, "$45.20"]], "all_labels": ["Place order"],
            "order": ["Place order"], "next": [], "bad": "", "thanks": enters > 0})
 }
 

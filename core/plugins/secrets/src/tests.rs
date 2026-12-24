@@ -27,7 +27,7 @@ struct Fake {
 }
 
 impl Outside for Fake {
-    fn call<'a>(&'a self, tool: &'a str, verb: &'a str, args: Value) -> BoxFuture<'a, Result<Value, String>> {
+    fn call<'a>(&'a self, _node: Option<&'a str>, tool: &'a str, verb: &'a str, args: Value) -> BoxFuture<'a, Result<Value, String>> {
         Box::pin(async move {
             Ok(match (tool, verb) {
                 ("channel", "holds_seat") => json!({"holds": args["session"] == "ccsecretary" && args["seat"] == "secretary/main"}),
@@ -120,7 +120,7 @@ async fn an_approval_opens_one_use_of_exactly_what_tony_saw() {
     assert_eq!(said(&b.desk.take(&buy("45.20")).await), "wait", "still pending");
     assert_eq!(b.awm.filed.lock().unwrap().len(), 1, "the same use files one request");
     *b.awm.decided.lock().unwrap() = Some("approved");
-    let Answer::Secret(_, s) = b.desk.take(&buy("45.20")).await else { panic!("approved") };
+    let Answer::Secret(s) = b.desk.take(&buy("45.20")).await else { panic!("approved") };
     assert_eq!(s.0["number"], "4111111111111111");
     assert_eq!(said(&b.desk.take(&buy("45.20")).await), "wait", "the approval is spent");
 
@@ -134,7 +134,7 @@ async fn an_approval_opens_one_use_of_exactly_what_tony_saw() {
     saved.item = String::new();
     assert_eq!(said(&b.desk.take(&saved).await), "wait");
     *b.awm.decided.lock().unwrap() = Some("approved");
-    let Answer::Secret(_, s) = b.desk.take(&saved).await else { panic!("approved") };
+    let Answer::Secret(s) = b.desk.take(&saved).await else { panic!("approved") };
     assert_eq!(s.0, json!({}));
     assert_eq!(said(&b.desk.take(&saved).await), "wait", "the approval is spent");
 }

@@ -139,7 +139,6 @@ impl Own {
             }
             row
         });
-        let mut rows = futures_util::future::join_all(probes).await;
         let sites = crate::own::config::SITES.iter().map(|site| async move {
             let mut row = json!({"name": site, "platform": site, "via": "browser"});
             if probe {
@@ -147,7 +146,8 @@ impl Own {
             }
             row
         });
-        rows.extend(futures_util::future::join_all(sites).await);
+        let (accounts, sites) = tokio::join!(futures_util::future::join_all(probes), futures_util::future::join_all(sites));
+        let rows = [accounts, sites].concat();
         Ok(json!({"accounts": rows}))
     }
 

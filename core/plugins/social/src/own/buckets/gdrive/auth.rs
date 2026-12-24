@@ -40,6 +40,18 @@ pub fn begin(urls: &Urls, client_id: &str) -> (String, Consent) {
     (format!("{}?{}", urls.auth, query.join("&")), c)
 }
 
+/// Google's answer to one token request.
+pub async fn grant(http: &reqwest::Client, urls: &Urls, form: &[(&str, &str)]) -> Result<Value> {
+    let resp = http.post(&urls.token).form(form).send().await?;
+    let ok = resp.status().is_success();
+    let body: Value = resp.json().await.unwrap_or(Value::Null);
+    if ok {
+        return Ok(body);
+    }
+    let err = body["error"].as_str().unwrap_or("Google gave no token");
+    Err(VerbError::new("RefreshError", body["error_description"].as_str().map_or(err.to_string(), |d| format!("{err}: {d}"))))
+}
+
 /// The refresh token behind the address Google returned to.
 pub async fn finish(http: &reqwest::Client, urls: &Urls, client_id: &str, client_secret: &str, c: &Consent, answer: &str) -> Result<String> {
     let answer = reqwest::Url::parse(answer.trim()).ok().filter(|u| u.as_str().starts_with(RETURN)).ok_or_else(|| awm_chat::value(format!("the answer is the whole address the page returned to, which starts with {RETURN}")))?;
@@ -52,12 +64,7 @@ pub async fn finish(http: &reqwest::Client, urls: &Urls, client_id: &str, client
     }
     let code = get("code").ok_or_else(|| awm_chat::value("that address holds no code"))?;
     let form = [("grant_type", "authorization_code"), ("code", &code), ("client_id", client_id), ("client_secret", client_secret), ("redirect_uri", RETURN), ("code_verifier", &c.verifier)];
-    let resp = http.post(&urls.token).form(&form).send().await?;
-    let ok = resp.status().is_success();
-    let body: Value = resp.json().await.unwrap_or(Value::Null);
-    if !ok {
-        return Err(VerbError::new("RefreshError", format!("{}: {}", body["error"].as_str().unwrap_or("Google gave no token"), body["error_description"].as_str().unwrap_or("no reason given"))));
-    }
+    let body = grant(http, urls, &form).await?;
     if !body["scope"].as_str().unwrap_or_default().split(' ').any(|s| s == SCOPE) {
         return Err(VerbError::runtime("the sign-in left out access to the drive: start again, and tick it on Google's page"));
     }

@@ -4,7 +4,6 @@
 //! The scripts return what the page shows and take no secret, because a script's source stays
 //! readable through DevTools. The secret travels as typed input alone.
 
-use std::collections::HashSet;
 use std::time::Duration;
 
 use awm_cdp::page::{key, Page};
@@ -185,7 +184,7 @@ enum Step {
 /// Fill the login, or the `code` a page that already took the login waits for, and send it.
 pub async fn sign_in(pg: &dyn Page, site: &dyn Site, login: &Login, code: Option<&str>) -> Result<End, BookError> {
     let stuck = |why: &str| Ok(End::Stuck(why.to_string()));
-    let (start, mut allowed) = (Instant::now(), HashSet::<String>::new());
+    let start = Instant::now();
     let (mut step, mut code) = (if code.is_some() { Step::Sent } else { Step::Start }, code);
     // The page as it was when the last field went in, and since when.
     let (mut sent, mut since, mut pressed) = (Value::Null, start, false);
@@ -205,14 +204,13 @@ pub async fn sign_in(pg: &dyn Page, site: &dyn Site, login: &Login, code: Option
         }
         let host = v["host"].as_str().unwrap_or_default().to_string();
         let wants = on("code") && step != Step::Start || on("pass") && step != Step::Sent || on("user") && step == Step::Start;
-        if wants && !allowed.contains(&host) {
+        if wants {
             if !on("https") {
                 return stuck("the page is not https");
             }
             if let Err(why) = site.check(&host).await {
                 return Ok(End::Stuck(why));
             }
-            allowed.insert(host.clone());
         }
         let bad = v["bad"].as_str().unwrap_or_default();
         let moved = v["page"] != sent["page"];
@@ -258,22 +256,15 @@ pub async fn sign_in(pg: &dyn Page, site: &dyn Site, login: &Login, code: Option
             }
             continue;
         }
-        if step != Step::Sent && on("pass") {
-            if on("user") && step == Step::Start && !login.username.is_empty() && !put(pg, &host, "user", &login.username).await? {
+        if step != Step::Sent && on("pass") || step == Step::Start && on("user") {
+            let user = step == Step::Start && on("user") && !(on("pass") && login.username.is_empty());
+            if user && !put(pg, &host, "user", &login.username).await? {
                 return stuck("the page did not take the user name");
             }
-            if !put(pg, &host, "pass", &login.password).await? {
+            if on("pass") && !put(pg, &host, "pass", &login.password).await? {
                 return stuck("the page did not take the password");
             }
-            (step, sent, since, pressed) = (Step::Sent, v.clone(), Instant::now(), false);
-            enter(pg).await?;
-            continue;
-        }
-        if step == Step::Start && on("user") {
-            if !put(pg, &host, "user", &login.username).await? {
-                return stuck("the page did not take the user name");
-            }
-            (step, sent, since, pressed) = (Step::User, v.clone(), Instant::now(), false);
+            (step, sent, since, pressed) = (if on("pass") { Step::Sent } else { Step::User }, v.clone(), Instant::now(), false);
             enter(pg).await?;
             continue;
         }

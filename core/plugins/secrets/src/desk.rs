@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use awm_trust::grant::{payload_digest, verify_grant, Expect};
+use awm_trust::mesh::now;
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -22,7 +23,7 @@ const MINUTES: i64 = 15;
 
 /// The verbs of awm the desk calls.
 pub trait Outside: Send + Sync {
-    fn call<'a>(&'a self, tool: &'a str, verb: &'a str, args: Value) -> BoxFuture<'a, Result<Value, String>>;
+    fn call<'a>(&'a self, node: Option<&'a str>, tool: &'a str, verb: &'a str, args: Value) -> BoxFuture<'a, Result<Value, String>>;
 }
 
 /// The session behind a use, as the browser read it from the call's token.
@@ -60,7 +61,7 @@ pub struct Use {
 }
 
 pub enum Answer {
-    Secret(Item, Secret),
+    Secret(Secret),
     /// Tony's tap is due: the request and its page.
     Wait { request: String, url: Option<String> },
     Refused(String),
@@ -83,6 +84,9 @@ pub struct Desk {
     seat_node: String,
     dir: PathBuf,
     book: Mutex<Book>,
+    /// Held through a whole tap, so two equal calls cannot both spend one approval or file two.
+    /// The book stays free meanwhile, for a use that needs no tap.
+    taps: Mutex<()>,
 }
 
 /// Whether a page on `host` is the item's site: a saved host itself, or a host under it. A saved
@@ -114,10 +118,6 @@ fn use_key(u: &Use, payload: &Value) -> String {
     format!("{}/{} {}", u.asker.node, u.asker.session, payload_digest(payload))
 }
 
-fn now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
-}
-
 impl Desk {
     pub fn new(places: Vec<Arc<dyn Vault>>, outside: Arc<dyn Outside>, grant_key: [u8; 32], seat: String, seat_node: String, dir: &Path) -> anyhow::Result<Desk> {
         let book = match std::fs::read(dir.join("book.json")) {
@@ -125,7 +125,7 @@ impl Desk {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Book::default(),
             Err(e) => return Err(e.into()),
         };
-        Ok(Desk { places, outside, grant_key, seat, seat_node, dir: dir.into(), book: Mutex::new(book) })
+        Ok(Desk { places, outside, grant_key, seat, seat_node, dir: dir.into(), book: Mutex::new(book), taps: Mutex::default() })
     }
 
     /// Every item of every place that answers, and the reason of each that does not.
@@ -150,7 +150,7 @@ impl Desk {
             .iter()
             .filter(|(_, i)| site.is_none_or(|s| on_site(s, &i.hosts)))
             .map(|(_, i)| {
-                let mut row = json!({"name": i.name, "kind": i.kind, "sites": i.hosts, "level": if i.kind == Kind::Card { Level::Ask } else { i.level }});
+                let mut row = json!({"name": i.name, "kind": i.kind, "sites": i.hosts, "level": i.level});
                 if book.refused.get(&i.id) == Some(&i.revision) {
                     row["refused"] = json!("The site refused this login. Tony must update it in the vault.");
                 }
@@ -166,7 +166,7 @@ impl Desk {
         if a.node != self.seat_node {
             return false;
         }
-        match self.outside.call("channel", "holds_seat", json!({"seat": self.seat, "session": a.session})).await {
+        match self.outside.call(Some(&self.seat_node), "channel", "holds_seat", json!({"seat": self.seat, "session": a.session})).await {
             Ok(out) => out["holds"] == json!(true),
             Err(e) => {
                 tracing::warn!("the secretary's seat went unchecked, so a tap is due: {e}");
@@ -175,67 +175,65 @@ impl Desk {
         }
     }
 
+    /// The one item of this name, with its place.
+    async fn named(&self, name: &str) -> Result<(usize, Item), String> {
+        let (items, errors) = self.items().await;
+        let mut hits = items.into_iter().filter(|(_, i)| i.name.eq_ignore_ascii_case(name));
+        match (hits.next(), hits.next()) {
+            (Some(hit), None) => Ok(hit),
+            (None, _) if !errors.is_empty() => Err(format!("the vault did not answer: {}", errors.join("; "))),
+            (None, _) => Err(format!("no item named {name:?}: secrets list names them")),
+            _ => Err(format!("several items are named {name:?}: Tony must rename one in the vault")),
+        }
+    }
+
     pub async fn take(&self, u: &Use) -> Answer {
-        let refuse = |why: String| Answer::Refused(why);
+        self.try_take(u).await.unwrap_or_else(Answer::Refused)
+    }
+
+    async fn try_take(&self, u: &Use) -> Result<Answer, String> {
         if u.item.is_empty() && u.purchase.is_some() {
             let item = Item { id: String::new(), revision: String::new(), name: format!("saved at {}", u.host), kind: Kind::Card, level: Level::Ask, hosts: vec![] };
-            return match self.tap(&item, u).await {
-                Ok(Some(wait)) => wait,
-                Ok(None) => {
-                    self.log(u, &item, "used");
-                    Answer::Secret(item, Secret(json!({})))
-                }
-                Err(e) => refuse(e),
-            };
+            if let Some(wait) = self.tap(&item, u).await? {
+                return Ok(wait);
+            }
+            self.log(u, &item, "used");
+            return Ok(Answer::Secret(Secret(json!({}))));
         }
-        let (items, errors) = self.items().await;
-        let hits: Vec<&(usize, Item)> = items.iter().filter(|(_, i)| i.name.eq_ignore_ascii_case(&u.item)).collect();
-        let (place, item) = match hits.as_slice() {
-            [(p, i)] => (*p, i),
-            [] if !errors.is_empty() => return refuse(format!("the vault did not answer: {}", errors.join("; "))),
-            [] => return refuse(format!("no item named {:?}: secrets list names them", u.item)),
-            _ => return refuse(format!("several items are named {:?}: Tony must rename one in the vault", u.item)),
-        };
+        let (place, item) = self.named(&u.item).await?;
         match (item.kind, &u.purchase) {
             (Kind::Login, None) if !on_site(&u.host, &item.hosts) => {
-                return refuse(format!("{:?} belongs to {}, and the page is on {}", item.name, item.hosts.join(", "), u.host));
+                return Err(format!("{:?} belongs to {}, and the page is on {}", item.name, item.hosts.join(", "), u.host));
             }
-            (Kind::Login, Some(_)) => return refuse(format!("{:?} is a login, not a card", item.name)),
-            (Kind::Card, None) => return refuse("a card is used only for a purchase, with its amount, currency and items".into()),
+            (Kind::Login, Some(_)) => return Err(format!("{:?} is a login, not a card", item.name)),
+            (Kind::Card, None) => return Err("a card is used only for a purchase, with its amount, currency and items".into()),
             _ => {}
         }
         if self.book.lock().await.refused.get(&item.id) == Some(&item.revision) {
-            return refuse(format!("the site refused {:?} before, and Tony has not updated it since. He was asked. Do not try again until he has", item.name));
+            return Err(format!("the site refused {:?} before, and Tony has not updated it since. He was asked. Do not try again until he has", item.name));
         }
-        if item.kind == Kind::Card || item.level == Level::Ask || !self.is_secretary(&u.asker).await {
-            match self.tap(item, u).await {
-                Ok(None) => {}
-                Ok(Some(wait)) => return wait,
-                Err(e) => return refuse(e),
+        if item.level == Level::Ask || !self.is_secretary(&u.asker).await {
+            if let Some(wait) = self.tap(&item, u).await? {
+                return Ok(wait);
             }
         }
-        match self.places[place].secret(&item.id).await {
-            Ok(s) => {
-                self.log(u, item, "used");
-                Answer::Secret(item.clone(), s)
-            }
-            Err(e) => refuse(format!("the vault did not hand over {:?}: {e}", item.name)),
-        }
+        let secret = self.places[place].secret(&item.id).await.map_err(|e| format!("the vault did not hand over {:?}: {e}", item.name))?;
+        self.log(u, &item, "used");
+        Ok(Answer::Secret(secret))
     }
 
     /// None once Tony approved this exact use and nobody spent the approval. Else what to answer.
     async fn tap(&self, item: &Item, u: &Use) -> Result<Option<Answer>, String> {
         let payload = payload(item, u);
         let key = use_key(u, &payload);
-        // Held to the end, so two equal calls cannot both spend one approval or file two.
-        let mut book = self.book.lock().await;
-        if let Some(id) = book.open.get(&key).cloned() {
-            let r = self.outside.call("operations", "approval_get", json!({"request_id": id})).await?;
+        let _one = self.taps.lock().await;
+        let open = self.book.lock().await.open.get(&key).cloned();
+        if let Some(id) = open {
+            let r = self.outside.call(None, "operations", "approval_get", json!({"request_id": id})).await?;
             match r["status"].as_str() {
                 Some("pending") => return Ok(Some(Answer::Wait { request: id, url: None })),
                 Some("approved") => {
-                    book.open.remove(&key);
-                    self.save(&book)?;
+                    self.settle(&key, None).await?;
                     let expect = Expect { kind: Some("window"), node: None, subject: None, payload: Some(&payload) };
                     match verify_grant(&r["grant"], &self.grant_key, &expect, now()) {
                         Ok(g) if g["request_id"] == json!(id) => return Ok(None),
@@ -244,39 +242,35 @@ impl Desk {
                     }
                 }
                 Some("denied") => {
-                    book.open.remove(&key);
-                    self.save(&book)?;
+                    self.settle(&key, None).await?;
                     self.log(u, item, "denied");
                     return Err("Tony said no. Do not ask for it again unless he tells you to".into());
                 }
                 _ => {}
             }
         }
-        let filed = self.outside.call("operations", "approval_request", json!({
+        let filed = self.outside.call(None, "operations", "approval_request", json!({
             "type": "window", "reason": reason(item, u), "minutes": MINUTES, "payload": payload,
             "session_id": u.asker.session, "session_node": u.asker.node,
         })).await?;
         let id = filed["request_id"].as_str().ok_or_else(|| format!("the approval was not filed: {}", filed["error"].as_str().unwrap_or("no reason given")))?.to_string();
-        book.open.insert(key, id.clone());
-        self.save(&book)?;
+        self.settle(&key, Some(&id)).await?;
         self.log(u, item, "asked");
         Ok(Some(Answer::Wait { request: id, url: filed["modal_url"].as_str().map(str::to_string) }))
     }
 
     /// Whether a page on this host may take the item: a sign-in can move to another of its hosts.
     pub async fn site(&self, u: &Use) -> Result<(), String> {
-        let (items, _) = self.items().await;
-        match items.iter().find(|(_, i)| i.name.eq_ignore_ascii_case(&u.item)) {
-            Some((_, i)) if on_site(&u.host, &i.hosts) => Ok(()),
-            Some((_, i)) => Err(format!("{:?} belongs to {}, and the sign-in moved to {}. Tony can add that address to the login in the vault", i.name, i.hosts.join(", "), u.host)),
-            None => Err("no such item".into()),
+        let (_, i) = self.named(&u.item).await?;
+        if on_site(&u.host, &i.hosts) {
+            return Ok(());
         }
+        Err(format!("{:?} belongs to {}, and the sign-in moved to {}. Tony can add that address to the login in the vault", i.name, i.hosts.join(", "), u.host))
     }
 
     /// A site refused the item's secret: hold the item until Tony changes it, and tell him once.
     pub async fn refused(&self, u: &Use) -> Result<(), String> {
-        let (items, _) = self.items().await;
-        let (_, item) = items.into_iter().find(|(_, i)| i.name.eq_ignore_ascii_case(&u.item)).ok_or("no such item")?;
+        let (_, item) = self.named(&u.item).await?;
         {
             let mut book = self.book.lock().await;
             if book.refused.insert(item.id.clone(), item.revision.clone()).as_ref() == Some(&item.revision) {
@@ -286,7 +280,17 @@ impl Desk {
         }
         self.log(u, &item, "refused by the site");
         let reason = format!("{} refused the login \"{}\". Check its password in the Bitwarden app. Agents leave it alone until you change it.", u.host, item.name);
-        self.outside.call("operations", "approval_request", json!({"type": "ask", "reason": reason, "session_id": u.asker.session, "session_node": u.asker.node})).await.map(|_| ())
+        self.outside.call(None, "operations", "approval_request", json!({"type": "ask", "reason": reason, "session_id": u.asker.session, "session_node": u.asker.node})).await.map(|_| ())
+    }
+
+    /// Record the open approval of a use, or that it has none.
+    async fn settle(&self, key: &str, open: Option<&str>) -> Result<(), String> {
+        let mut book = self.book.lock().await;
+        match open {
+            Some(id) => book.open.insert(key.into(), id.into()),
+            None => book.open.remove(key),
+        };
+        self.save(&book)
     }
 
     fn save(&self, book: &Book) -> Result<(), String> {

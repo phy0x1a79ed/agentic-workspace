@@ -28,9 +28,6 @@ const VERB_ABOUT: [(&str, &str); 6] = [
     ("patch", "Rewrite what is already there: edit or take back a message, replace a file, clear a history."),
 ];
 
-/// The kinds that hold Tony's connections, which `list` with `check` probes.
-const CHECKED: [&str; 2] = ["inbox", "drive"];
-
 /// What finds a channel and says what it needs, without the empty fields.
 fn brief_row(r: &Value) -> Value {
     let first = |keys: &[&str]| keys.iter().filter_map(|k| r[*k].as_str()).find(|v| !v.is_empty()).map(str::to_string);
@@ -138,6 +135,10 @@ pub trait Kind: Send + Sync + 'static {
     async fn list(&self, _call: &Call) -> Vec<Value> {
         vec![]
     }
+    /// The rows of the connections this kind holds, each probed now, for `list` with `check`.
+    async fn check(&self, _call: &Call) -> Vec<Value> {
+        vec![]
+    }
     /// Run one action. The frame has checked the action and the caller's level.
     async fn act(&self, ask: Ask) -> Result<Value, VerbError>;
 }
@@ -235,11 +236,10 @@ impl Registry {
         let brief = check || yes(&call.args, "brief");
         let wanted = |k: &str| match &only {
             Some(o) => o == k,
-            None if check => CHECKED.contains(&k),
             // Every session is a peer, and reflection lists those.
             None => !brief || k != "peer",
         };
-        let answers = futures_util::future::join_all(self.kinds.iter().filter(|k| wanted(k.name())).map(|k| async move { (k.name(), k.list(call).await) })).await;
+        let answers = futures_util::future::join_all(self.kinds.iter().filter(|k| wanted(k.name())).map(|k| async move { (k.name(), if check { k.check(call).await } else { k.list(call).await }) })).await;
         let mut rows = vec![];
         for (kind, mut row) in answers.into_iter().flat_map(|(k, all)| all.into_iter().map(move |r| (k, r))) {
             if let Some(o) = row.as_object_mut() {

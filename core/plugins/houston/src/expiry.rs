@@ -3,29 +3,19 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::events::{APPROVER_NODE, CALL_TIMEOUT};
 use crate::fleet::Fleet;
 
-const APPROVER_NODE: &str = "alcor";
-const TIMEOUT: Duration = Duration::from_secs(20);
 const AHEAD_MS: i64 = 14 * 24 * 3600 * 1000;
 
-/// What is known of one machine's sign-in. A machine nobody signed in on has none.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-struct Known {
-    /// The open ask about it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    asked: Option<String>,
-}
-
-/// The sign-ins seen, by `<node>/<platform>`, in a file that outlives a restart.
+/// The open ask about each sign-in seen, by `<node>/<platform>`, in a file that outlives a
+/// restart. A machine nobody signed in on has no entry.
 pub struct Expiry {
     file: PathBuf,
-    known: tokio::sync::Mutex<BTreeMap<String, Known>>,
+    known: tokio::sync::Mutex<BTreeMap<String, Option<String>>>,
 }
 
 /// Why this sign-in needs Tony, or None while it is good.
@@ -57,15 +47,15 @@ impl Expiry {
             if row["signed_in"] == json!(true) {
                 known.entry(key.clone()).or_default();
             }
-            let Some(k) = known.get_mut(&key) else { continue };
-            match (due(row, now_ms), k.asked.clone()) {
-                (Some(reason), None) => match fleet.call("operations", "approval_request", json!({"type": "ask", "reason": reason}), APPROVER_NODE, TIMEOUT).await {
-                    Ok(out) if out["request_id"].is_string() => k.asked = out["request_id"].as_str().map(str::to_string),
+            let Some(asked) = known.get_mut(&key) else { continue };
+            match (due(row, now_ms), asked.clone()) {
+                (Some(reason), None) => match fleet.call("operations", "approval_request", json!({"type": "ask", "reason": reason}), APPROVER_NODE, CALL_TIMEOUT).await {
+                    Ok(out) if out["request_id"].is_string() => *asked = out["request_id"].as_str().map(str::to_string),
                     other => tracing::warn!("houston: Tony was not told that a sign-in ends ({key}): {other:?}"),
                 },
                 (None, Some(id)) => {
-                    k.asked = None;
-                    if let Err(e) = fleet.call("operations", "approval_cancel", json!({"request_id": id}), APPROVER_NODE, TIMEOUT).await {
+                    *asked = None;
+                    if let Err(e) = fleet.call("operations", "approval_cancel", json!({"request_id": id}), APPROVER_NODE, CALL_TIMEOUT).await {
                         tracing::info!("houston: the ask about {key} stays open: {e}");
                     }
                 }

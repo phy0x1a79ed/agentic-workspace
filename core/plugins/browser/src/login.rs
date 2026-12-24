@@ -1,7 +1,7 @@
 //! The `login` and `pay` actions: a vault login or card goes from the secrets plugin's door into
 //! a sealed tab, and the agent gets the tab once the secret is gone from it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -64,12 +64,13 @@ async fn phone_code(door: &Path, name: &str) -> Option<String> {
 }
 
 /// The secrets plugin's door, for one session and one item.
-#[derive(Clone)]
 struct Door {
     path: PathBuf,
     asker: Value,
     item: String,
     purchase: Value,
+    /// The hosts the desk let the item into.
+    allowed: std::sync::Mutex<HashSet<String>>,
 }
 
 impl Door {
@@ -79,13 +80,26 @@ impl Door {
             line["purchase"] = self.purchase.clone();
         }
         let v = talk(&self.path, line, DOOR).await?;
-        v["refused"].as_str().map_or(Ok(v.clone()), |e| Err(e.to_string()))
+        if let Some(e) = v["refused"].as_str() {
+            return Err(e.to_string());
+        }
+        self.allowed().insert(host.to_string());
+        Ok(v)
+    }
+
+    fn allowed(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        self.allowed.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
 
 impl Site for Door {
     fn check<'a>(&'a self, host: &'a str) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async move { self.ask("site", host).await.map(|_| ()) })
+        Box::pin(async move {
+            if self.allowed().contains(host) {
+                return Ok(());
+            }
+            self.ask("site", host).await.map(|_| ())
+        })
     }
 }
 
@@ -99,15 +113,13 @@ struct Run {
 
 /// The sign-ins that wait for a code, by channel.
 #[derive(Default)]
-pub struct Logins {
-    waiting: Mutex<HashMap<String, Run>>,
-    /// Every sealed tab in use, a running one included.
-    live: std::sync::Mutex<Vec<i64>>,
-}
+pub struct Logins(Mutex<HashMap<String, Run>>);
 
 impl Logins {
-    fn live(&self) -> std::sync::MutexGuard<'_, Vec<i64>> {
-        self.live.lock().unwrap_or_else(|p| p.into_inner())
+    /// Take the sign-in that waits on `name` when it is the one meant.
+    async fn take(&self, name: &str, meant: impl FnOnce(&Run) -> bool) -> Option<Run> {
+        let mut w = self.0.lock().await;
+        if w.get(name).is_some_and(meant) { w.remove(name) } else { None }
     }
 }
 
@@ -132,19 +144,15 @@ impl Host {
     async fn door(&self, call: &Call, name: &str, s: &str, tab: Option<&str>, item: String, purchase: Value) -> Result<(Door, String), BookError> {
         let path = self.settings.secrets_door.clone().ok_or_else(|| seat("this works on alcor's browsers, where the vault is"))?;
         let url = self.book.tab_url(name, s, tab).await?;
-        let host = url.strip_prefix("https://").and_then(|r| r.split(['/', '?', '#']).next()).and_then(|h| h.rsplit('@').next()).map(|h| h.split(':').next().unwrap_or(h).to_lowercase());
+        let host = url::Url::parse(&url).ok().filter(|u| u.scheme() == "https").and_then(|u| u.host_str().map(str::to_string));
         let host = host.ok_or_else(|| seat("open the site's page first: a login or a card goes only into an https page"))?;
         let asker = json!({"session": call.caller_session(), "node": call.caller_node(), "name": call.identity.as_ref().and_then(|i| i.name.clone())});
-        Ok((Door { path, asker, item, purchase }, host))
+        Ok((Door { path, asker, item, purchase, allowed: Default::default() }, host))
     }
 
     /// Open the seat's page again in a sealed tab.
     async fn sealed(&self, name: &str, s: &str, tab: Option<&str>) -> Result<Sealed, BookError> {
-        let browser = self.book.browser_of(name, s).await?;
-        let live = self.logins.live().clone();
-        self.book.sweep_sealed(&browser, &live).await?;
         let (tab, url) = self.book.seal(name, s, tab).await?;
-        self.logins.live().push(tab.page.tab);
         let opened = async {
             fill::prepare(&tab.page).await?;
             pay::prepare(&tab.page).await?;
@@ -152,7 +160,7 @@ impl Host {
             Ok::<(), BookError>(())
         };
         if let Err(e) = opened.await {
-            self.close_sealed(&tab).await;
+            self.book.discard(&tab).await;
             return Err(e);
         }
         Ok(tab)
@@ -161,14 +169,7 @@ impl Host {
     /// Give a sealed tab with no secret left in it to its seat.
     async fn hand_over(&self, tab: &Sealed) -> Result<String, BookError> {
         tab.page.send("Page.resetNavigationHistory", json!({})).await?;
-        let id = self.book.unseal(tab).await?;
-        self.logins.live().retain(|t| *t != tab.page.tab);
-        Ok(id)
-    }
-
-    async fn close_sealed(&self, tab: &Sealed) {
-        self.book.discard(tab).await;
-        self.logins.live().retain(|t| *t != tab.page.tab);
+        self.book.unseal(tab).await
     }
 
     /// Place the order on the seat's page once Tony approved its words with his passkey.
@@ -196,17 +197,17 @@ impl Host {
     }
 
     async fn order(&self, tab: Sealed, order: Order, hub: Hub) -> Result<Value, BookError> {
+        let clean = |t: &str| order.card.as_ref().map_or(t.to_string(), |c| pay::redact(t, c));
         let pressed = match pay::place(&tab.page, &order).await {
             Ok(Ok(p)) => p,
             other => {
-                self.close_sealed(&tab).await;
+                self.book.discard(&tab).await;
                 let why = match other {
                     Ok(Err(pay::End::Stuck(why))) => why,
                     Err(BookError::Cdp(e)) => e.to_string(),
                     _ => "the browser failed".into(),
                 };
-                let why = order.card.as_ref().map_or(why.clone(), |c| pay::redact(&why, c));
-                return Err(seat(format!("nothing was ordered: {why}. Your tab is as you left it. Another try needs Tony's approval again")));
+                return Err(seat(format!("nothing was ordered: {}. Your tab is as you left it. Another try needs Tony's approval again", clean(&why))));
             }
         };
         let mut end = pay::outcome(&tab.page, &pressed, CONFIRMS).await;
@@ -219,9 +220,7 @@ impl Host {
             }
             end = pay::outcome(&tab.page, &pressed, BANK).await;
         }
-        let page = fill::text(&tab.page).await.unwrap_or_default();
-        let clean = |t: &str| order.card.as_ref().map_or(t.to_string(), |c| pay::redact(t, c));
-        let page = clean(&page);
+        let page = clean(&fill::text(&tab.page).await.unwrap_or_default());
         match end {
             Some(pay::End::Placed) => {
                 let dirty = match &order.card {
@@ -230,16 +229,16 @@ impl Host {
                 };
                 let handed = if dirty { None } else { self.hand_over(&tab).await.ok() };
                 if handed.is_none() {
-                    self.close_sealed(&tab).await;
+                    self.book.discard(&tab).await;
                 }
                 Ok(json!({"placed": true, "page": page, "tab": handed, "next": "The order is placed: do not send it again. Tell Tony, with the order number."}))
             }
             Some(pay::End::Refused(why)) | Some(pay::End::Stuck(why)) => {
-                self.close_sealed(&tab).await;
+                self.book.discard(&tab).await;
                 Err(seat(format!("the shop answered the order with: {}. Check the shop's order list before another try, which needs Tony's approval again", clean(&why))))
             }
             None => {
-                self.close_sealed(&tab).await;
+                self.book.discard(&tab).await;
                 Ok(json!({"placed": "unknown", "page": page, "next": "The shop never confirmed, and the order may still have gone through. Do not send it again. Check the shop's order list and Tony's mail, then tell him what you found."}))
             }
         }
@@ -250,14 +249,8 @@ impl Host {
         let code = call.str_arg("code").map(str::trim).filter(|c| !c.is_empty()).map(str::to_string);
         let run = match &code {
             Some(_) => {
-                let mut waiting = self.logins.waiting.lock().await;
-                match waiting.remove(name) {
-                    Some(r) if r.tab.session == s && r.door.item == item => r,
-                    other => {
-                        waiting.extend(other.map(|r| (name.to_string(), r)));
-                        return Err(seat("no sign-in with that login waits for a code here: call login without `code`"));
-                    }
-                }
+                let run = self.logins.take(name, |r| r.tab.session == s && r.door.item == item).await;
+                run.ok_or_else(|| seat("no sign-in with that login waits for a code here: call login without `code`"))?
             }
             None => {
                 self.drop_login(name, s).await;
@@ -318,19 +311,15 @@ impl Host {
             End::Code => {
                 let text = said(fill::text(page).await.unwrap_or_default());
                 let (name, id) = (run.tab.name.clone(), run.tab.page.tab);
-                let old = self.logins.waiting.lock().await.insert(name.clone(), run);
+                let old = self.logins.0.lock().await.insert(name.clone(), run);
                 if let Some(old) = old {
                     self.end(old).await;
                 }
                 let me = self.clone();
                 tokio::spawn(async move {
                     tokio::time::sleep(CODE_WAIT).await;
-                    let late = {
-                        let mut w = me.logins.waiting.lock().await;
-                        if w.get(&name).is_some_and(|r| r.tab.page.tab == id) { w.remove(&name) } else { None }
-                    };
-                    if let Some(r) = late {
-                        me.end(r).await;
+                    if let Some(late) = me.logins.take(&name, |r| r.tab.page.tab == id).await {
+                        me.end(late).await;
                     }
                 });
                 Ok(json!({"needs": "code", "page": text, "next": "Tony's phone gave no code. If the site sent one by email, read it there and send this same call with `code`. Otherwise use signin to ask Tony. The sign-in waits 10 minutes."}))
@@ -351,16 +340,12 @@ impl Host {
     }
 
     async fn end(&self, run: Run) {
-        self.close_sealed(&run.tab).await;
+        self.book.discard(&run.tab).await;
     }
 
     /// End the sign-in that waits on this channel, as when the channel closes or starts another.
     pub async fn drop_login(&self, name: &str, s: &str) {
-        let run = {
-            let mut w = self.logins.waiting.lock().await;
-            if w.get(name).is_some_and(|r| r.tab.session == s) { w.remove(name) } else { None }
-        };
-        if let Some(r) = run {
+        if let Some(r) = self.logins.take(name, |r| r.tab.session == s).await {
             self.end(r).await;
         }
     }

@@ -58,7 +58,7 @@ async fn handle(desk: &Desk, call: Value) -> Value {
     };
     match op.as_str() {
         "take" => match desk.take(&u).await {
-            Answer::Secret(item, s) => json!({"secret": s.0, "kind": item.kind}),
+            Answer::Secret(s) => json!({"secret": s.0}),
             Answer::Wait { request, url } => json!({"wait": request, "url": url}),
             Answer::Refused(why) => json!({"refused": why}),
         },

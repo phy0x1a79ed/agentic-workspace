@@ -46,6 +46,7 @@ pub struct Secret(pub Value);
 
 pub trait Vault: Send + Sync {
     fn items(&self) -> BoxFuture<'_, Result<Vec<Item>, String>>;
+    /// The secret as the last `items` found it.
     fn secret<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Secret, String>>;
 }
 
@@ -62,7 +63,8 @@ pub fn item_of(row: &Value, level: Level) -> Option<Item> {
         revision: row["revisionDate"].as_str().unwrap_or_default().into(),
         name: row["name"].as_str()?.into(),
         kind,
-        level,
+        // A card asks in every place.
+        level: if kind == Kind::Card { Level::Ask } else { level },
         hosts: row["login"]["uris"].as_array().into_iter().flatten().filter_map(host).collect(),
     })
 }
@@ -135,16 +137,17 @@ impl Bw {
         Ok(self.run(&["unlock", "--passwordenv", "BW_PASSWORD", "--raw"], &[("BW_PASSWORD", self.credential("PASSWORD")?)]).await?.trim().to_string())
     }
 
-    /// Sync, then run a reading command. A session that no longer opens the vault is unlocked again once.
-    async fn read(&self, args: &[&str]) -> Result<Value, String> {
+    /// Run a reading command, after a `sync` when asked. A session that no longer opens the vault is unlocked again once.
+    async fn read(&self, sync: bool, args: &[&str]) -> Result<Value, String> {
         let mut held = self.session.lock().await;
         for fresh in [false, true] {
             if held.is_none() || fresh {
                 *held = Some(self.unlock().await?);
             }
             let env = [("BW_SESSION", held.clone().unwrap_or_default())];
-            let got = match self.run(&["sync"], &env).await {
-                Ok(_) => self.run(args, &env).await,
+            let synced = if sync { self.run(&["sync"], &env).await.map(|_| ()) } else { Ok(()) };
+            let got = match synced {
+                Ok(()) => self.run(args, &env).await,
                 Err(e) => Err(e),
             };
             match got {
@@ -159,10 +162,10 @@ impl Bw {
 
 impl Vault for Bw {
     fn items(&self) -> BoxFuture<'_, Result<Vec<Item>, String>> {
-        Box::pin(async move { Ok(self.read(&["list", "items"]).await?.as_array().into_iter().flatten().filter_map(|r| item_of(r, self.level)).collect()) })
+        Box::pin(async move { Ok(self.read(true, &["list", "items"]).await?.as_array().into_iter().flatten().filter_map(|r| item_of(r, self.level)).collect()) })
     }
 
     fn secret<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Secret, String>> {
-        Box::pin(async move { secret_of(&self.read(&["get", "item", id]).await?) })
+        Box::pin(async move { secret_of(&self.read(false, &["get", "item", id]).await?) })
     }
 }
