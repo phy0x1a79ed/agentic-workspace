@@ -21,12 +21,7 @@ Tony, 2026-12-17: "I can't use the Claude app and Claude like remote control to 
 
 The build runs release by release. Tony, 2026-12-17: "just get something up and running. will need to iterate through use anyways".
 
-Topic now: **phone/bars**. Tony, 2026-12-23: "in the mobile scrolling, hides and unhides the top bars for the mobile window. And I'd like for that to not happen somehow", then "For the title and search bars, though, probably need to talk more before taking action." Change nothing before he decides.
-
-- Two bars hide on scroll: Chrome's own toolbar, and Houston's title bar, which hides by decision (`docs/houston-gui/DECISIONS.md`, `app.away` in `Thread.svelte`). He has not said whether the second one bothers him.
-- He uses Chrome on Android. It offered no install, and "Add to home screen" made a shortcut that opens in plain Chrome.
-- Likely cause, not proven on his phone: `index.html` links the manifest without `crossorigin="use-credentials"`, so Chrome asks for it without the sign-in cookie. Without the cookie, `/manifest.webmanifest` and the icons answer 401. The manifest itself asks for `standalone`.
-- Options: serve the manifest and the icons without sign-in, or link the manifest with the cookie, and then install again. An app of our own that wraps the page is the fallback.
+No interview topic is open.
 
 The other Events, artifacts and files questions belong to the redesign: "a redesign is underway dont worry about this".
 
@@ -44,6 +39,7 @@ Run Rust builds and tests on altair. The page's browser checks are in `~/.local/
 
 ## Waiting on the user
 
+- phone/bars: install Houston from Chrome's menu on the phone, and say whether the toolbar is gone.
 - Not confirmed by Tony: the scroll fix on his phone, and Take back on a live Codex or DeepSeek session.
 - Not checked live: a message that waits for a Codex session while cxh restarts, and a message to a busy DeepSeek session. A check needs a test session, which needs his OK.
 - weekly-quotas/display: where should Houston show the weekly figures?
@@ -190,8 +186,6 @@ Run Rust builds and tests on altair. The page's browser checks are in `~/.local/
 
 ## Workers
 
-- secretary/design (a session, not a subagent) was asked on 2026-12-23, with Tony's OK, to make his Houston lines to the Secretary arrive untagged. That also cures the dictated message that stays as a waiting box. It is to report to Tony or to this session when live.
-
 No implementation workers are running. Browser checks for drafts covered switching devices and retrying an old message after a newer draft arrived.
 
 The Events review found that a review approval covers the text. Changing a linked file leaves that approval valid. Discuss which version a review of an HTML report should cover.
@@ -219,6 +213,8 @@ Session journal-sync/plan reported on 2026-12-17: done, live in release 78566fd4
 - chat/subagent-lines: a subagent's start and end show outside the fold.
 - chat/compact-and-task: `/compact` shows before its compaction, and the working line names the task.
 - events/organization, with artifacts and files: handed to the redesign.
+- phone/bars: the manifest and icons need no sign-in, so that Chrome can install Houston.
+- secretary/untagged: secretary/design made Tony's lines to the Secretary arrive as his own words.
 - chat/ghost-waiting: a message Claude took out of turn no longer stays waiting.
 - chat/mid-turn-delivery: Codex and DeepSeek take a waiting message when a step ends.
 - chat/long-agent-messages: an agent's message shows four lines, with Show all.

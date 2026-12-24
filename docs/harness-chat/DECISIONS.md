@@ -532,3 +532,13 @@ Claude Code records that a message left its queue, but not which one, and it doe
 A message from a session's own subagent now shows as "From a subagent". It showed as Tony's.
 
 **Where it landed.** `Queue` and `cross_session` in `cch/src/read.rs`.
+
+## phone/bars, 2026-12-23
+
+How do the browser's bars stop hiding and showing while Tony scrolls on his phone?
+
+Tony: "Current behaviour is fine. Only the chrome bars are annoying." So Houston's own title bar keeps hiding on scroll. Houston opens as an installed app, which has no Chrome toolbar.
+
+Chrome offered him only a shortcut. It reads the web manifest without cookies, and Houston answered 401. The manifest and the three icons now need no sign-in. They hold the name, the colours and the icon. Every other file still needs the sign-in. Whether this was the whole cause shows only on his phone. An app of our own that wraps the page stays the fallback.
+
+**Where it landed.** `OPEN` in `houston/src/web.rs`.

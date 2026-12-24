@@ -724,6 +724,13 @@ pub mod tests {
         let (status, headers, _) = ask(&site, Method::GET, "/", &page, HOST, "").await;
         assert_eq!(status, StatusCode::SEE_OTHER);
         assert!(headers[header::LOCATION].to_str().unwrap().starts_with("https://auth.example.test/signin?next="));
+        let web = site._state.path().join("web");
+        std::fs::create_dir_all(web.join("v1")).unwrap();
+        std::fs::write(web.join("current"), "v1").unwrap();
+        for (name, wanted) in [("manifest.webmanifest", StatusCode::OK), ("icon-512.png", StatusCode::OK), ("app.js", StatusCode::UNAUTHORIZED)] {
+            std::fs::write(web.join("v1").join(name), "{}").unwrap();
+            assert_eq!(ask(&site, Method::GET, &format!("/{name}"), &HeaderMap::new(), HOST, "").await.0, wanted, "{name}");
+        }
         let (status, _, me) = ask(&site, Method::GET, "/api/me", &site.signed_in, HOST, "").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(me, json!({"subject": "tony", "signed_in_until": 1_086_400_000, "approver_origin": "https://auth.example.test"}));
