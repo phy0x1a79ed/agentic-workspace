@@ -120,6 +120,10 @@ impl Host {
         tokio::spawn(async move {
             me.seats.report_all().await;
             for seat in me.seats.store.all().await.into_iter().filter(store::Seat::is_room) {
+                if seat.houston() {
+                    me.rooms.close(&seat).await;
+                    me.seats.set_room_link(&seat.key(), "").await;
+                }
                 me.rooms.follow(&seat);
             }
         });

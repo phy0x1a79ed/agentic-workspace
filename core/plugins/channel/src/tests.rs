@@ -99,7 +99,7 @@ async fn the_relay_takes_the_node_from_the_door_and_refuses_a_session() {
 // -- member nodes -------------------------------------------------------------
 
 #[derive(Clone, Default)]
-struct Captured {
+pub(crate) struct Captured {
     lines: Arc<Mutex<Vec<(String, String, String)>>>,
     gone: Arc<Mutex<HashSet<String>>>,
 }
@@ -128,7 +128,7 @@ impl Captured {
 
 /// What `list_other` says runs on a node: None is "cannot tell".
 #[derive(Clone, Default)]
-struct Sessions(Arc<Mutex<Option<HashSet<String>>>>);
+pub(crate) struct Sessions(Arc<Mutex<Option<HashSet<String>>>>);
 
 impl Sessions {
     fn of(ids: &[&Holder]) -> Self {
@@ -140,13 +140,13 @@ fn no_daemon() -> ControlFn {
     Arc::new(|_, _, _| Box::pin(async { Err(Unavailable("no daemon in this test".into())) }))
 }
 
-struct MemberNode {
-    ch: Arc<Channels>,
+pub(crate) struct MemberNode {
+    pub(crate) ch: Arc<Channels>,
     stream: Arc<Stream>,
 }
 
 impl MemberNode {
-    fn new(dir: &Path, node: &str, relay: RelayCall, pushed: Captured, sessions: Sessions) -> Self {
+    pub(crate) fn new(dir: &Path, node: &str, relay: RelayCall, pushed: Captured, sessions: Sessions) -> Self {
         Self::with_control(dir, node, relay, pushed, sessions, no_daemon())
     }
 
