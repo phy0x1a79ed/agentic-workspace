@@ -51,7 +51,7 @@
         <small>
           {#if work}{#if work.kind === 'agent' && app.session}<Logo of={app.session.platform} />{/if}{work.kind === 'agent' ? 'Agent' : 'Command'} · {work.state === 'running' ? `running${took}` : work.state === 'done' ? `done${took ? ` in${took}` : ''}` : work.state}
           {:else if entry}{kindName[entry.kind]} · {when(entry.closed_at ?? entry.at)}
-          {:else if exhibit}{exhibit.place.split('/')[0]}{#if exhibit.version} · {when(exhibit.version)}{/if}
+          {:else if exhibit}{[exhibit.place.split('/')[0], when(exhibit.version)].filter(Boolean).join(' · ')}
           {:else if sub.kind === 'file'}<span class="cutl"><bdi>{sub.path}</bdi></span>{/if}
         </small>
       </div>

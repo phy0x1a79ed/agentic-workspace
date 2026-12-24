@@ -83,13 +83,17 @@
     if (said?.quote) return { spot: { kind: 'text', quote: said.quote, before: said.before, after: said.after }, quote: said.quote };
     const drawn = el.closest('svg,canvas,img');
     const data = el.dataset && Object.keys(el.dataset).length ? { ...el.dataset } : undefined;
-    const name = el.querySelector?.(':scope > title')?.textContent || el.getAttribute?.('aria-label') || el.getAttribute?.('alt') || cut(text(el), 120);
+    const name = el.querySelector?.(':scope > title')?.textContent || el.getAttribute?.('aria-label') || el.getAttribute?.('alt') || cut(text(el), 120) || el.id;
     return { spot: { kind: drawn ? 'drawing' : 'element', data, name: name || undefined }, quote: name || (drawn ? 'a spot in the drawing' : el.tagName.toLowerCase()) };
   }
 
+  // Plotly makes its own click of a touch, with no place in it.
+  let down = [0, 0];
+  addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; }, true);
+
   addEventListener('click', (e) => {
     if (!on || !(e.target instanceof Element)) return;
-    const el = e.target, x = e.clientX, y = e.clientY, plot = el.closest('.js-plotly-plot');
+    const el = e.target, [x, y] = e.isTrusted ? [e.clientX, e.clientY] : down, plot = el.closest('.js-plotly-plot');
     if (!plot) { e.preventDefault(); e.stopImmediatePropagation(); void pick(el, x, y, plain(el, x, y)); return; }
     // Plotly says which mark a click is on, a moment after the click.
     if (plot.on && !plot.houston) { plot.houston = true; plot.on('plotly_click', (d) => { if (waiting && d.points?.[0]) { const go = waiting; waiting = null; go(mark(d.points[0])); } }); }

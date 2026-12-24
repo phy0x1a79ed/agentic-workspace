@@ -48,7 +48,7 @@
 {#if isPicture(path)}
   <Picture src={app.api.rawUrl(node, path, false, version)} alt={exhibit?.title ?? basename(path)} {mark} onspot={(at, img) => open(pictureAt(at, img), at)} />
 {:else if isPage(path)}
-  <div class="page">
+  <div class="page" class:over={!!pick}>
     <Sealed src={app.api.sealedUrl(node, path, version)} title={exhibit?.title ?? basename(path)} {picking} onpick={open} />
     {#if mark}<i class="spot" style:left="{mark[0]}px" style:top="{mark[1]}px"></i>{/if}
   </div>
@@ -64,4 +64,6 @@
 
 <style>
   .page { flex: 1; min-height: 0; position: relative; overflow: hidden; }
+  /* A page may scale to its frame, so the comment lies over it and the spot stays where it is. */
+  .over + :global(.cm) { position: absolute; inset: auto 0 0; }
 </style>

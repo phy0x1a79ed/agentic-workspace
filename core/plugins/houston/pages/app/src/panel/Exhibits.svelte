@@ -114,7 +114,7 @@
   .gal { --bw: 68px; position: absolute; inset: 0; overflow: hidden; }
   .near { --bw: 0px; }
   .gb { position: absolute; z-index: 2; left: 0; top: var(--gt); bottom: var(--gb); width: 68px; overflow: hidden auto; scroll-snap-type: y mandatory; scrollbar-width: none; overscroll-behavior: contain; touch-action: pan-y; transition: width .25s, background .2s, opacity .25s; }
-  .gb.wide { width: 230px; background: color-mix(in srgb, var(--s2) 82%, transparent); backdrop-filter: blur(8px); box-shadow: 8px 0 30px #0008; }
+  .gb.wide { width: 262px; background: color-mix(in srgb, var(--s2) 82%, transparent); backdrop-filter: blur(8px); box-shadow: 8px 0 30px #0008; }
   .near .gb { opacity: 0; pointer-events: none; }
   .gi { display: flex; align-items: center; gap: 14px; width: 100%; height: 68px; padding-left: 16px; scroll-snap-align: center; white-space: nowrap; color: var(--tx3); text-align: left; }
   .gi i { position: relative; width: 36px; height: 36px; border-radius: 12px; display: grid; place-items: center; flex: none; font-style: normal; transition: transform .2s, background .2s, color .2s; }

@@ -23,7 +23,7 @@ export function sentenceAt(x: number, y: number, inside: HTMLElement): { pick: P
   const breaks = block.closest('pre') ? /\n/g : /[.!?](?=\s)/g;
   const ends = [0, ...[...all.matchAll(breaks)].map((m) => m.index + 1), all.length];
   const i = Math.max(1, ends.findIndex((e, n) => n > 0 && at <= e));
-  const [from, to] = [ends[i - 1], ends[i]];
+  const to = ends[i], from = ends[i - 1] + /^\s*/.exec(all.slice(ends[i - 1], to))![0].length;
   const quote = tidy(all.slice(from, to));
   if (!quote) return null;
   const range = new Range();
