@@ -45,7 +45,7 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 .q{display:flex;gap:10px;width:100%;min-height:40px;padding:8px 0;text-align:left}
 .q svg{flex:none;width:18px;height:18px;margin-top:3px;color:#9cc2ff}.q.done svg{color:var(--tx3)}
 .q span{min-width:0}.q.done span{color:var(--tx2)}.q b{display:block;font-weight:400;color:var(--tx)}
-.ev,.ex{border-radius:14px;box-shadow:0 0 0 8px transparent;transition:background .4s,box-shadow .4s}.here{background:var(--s3);box-shadow:0 0 0 8px var(--s3)}.here .opts button{background:var(--s4)}
+.ev,.ex{border-radius:14px}
 
 /* message box */
 #foot{flex:none;background:var(--s2);padding:4px 8px calc(20px + env(safe-area-inset-bottom,0px))}
@@ -83,6 +83,7 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 .chips{display:flex;flex-wrap:wrap;gap:8px}.chips button{background:var(--s3);border-radius:14px;min-height:44px;padding:0 15px}.chips .on{background:var(--ac);color:#fff}.chips :disabled{opacity:.45;cursor:default}.chips.even button{flex:1 0 auto}
 
 .logo{width:16px;height:16px;flex:none;overflow:visible}
+.pm{flex:none;display:flex;align-items:center;gap:6px;height:32px;padding:0 11px;border-radius:16px;background:var(--s2);font-size:13px;color:var(--tx2);white-space:nowrap}.pm svg{width:15px;height:15px}.pm.ready{background:var(--ac);color:#fff}.pm:disabled{cursor:default}.desk .pm{background:var(--s3)}.desk .pm.ready{background:var(--ac)}
 .plus{font-style:normal;font-weight:600;color:var(--tx)}.plus:empty{display:none}
 /* the top bar pulled down over the whole screen */
 #top{z-index:5}/* A page is as wide as the screen, in the shade of the chat, between two bars in the shade of the message box. */

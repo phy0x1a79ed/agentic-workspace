@@ -90,9 +90,6 @@ class App {
   /** The share panel stands where the keyboard was. */
   sharing = $state(false);
 
-  /** The exhibit that a line of the chat led to. */
-  focus = $state('');
-
   // What one part asks of another: the chat to go to its end, the message box to take text, the top bar where its bars are.
   follow?: () => void;
   putBack?: (text: string) => void;
