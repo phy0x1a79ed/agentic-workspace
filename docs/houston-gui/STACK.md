@@ -4,11 +4,12 @@ Goal: redesign Houston's GUI, walked through screen by screen with Tony. Decisio
 
 ## Current
 
-events-files
+None. The redesign is built, and Tony tries it on his phone.
 
 ## Waiting on the user
 
-- events-files: where questions, approvals and plans live once the tab becomes Exhibits.
+- Whether mizar's two backups are meant to be off. Both are off, and the last run, on 2026-11-05, failed. Services shows it.
+- Which other settings go in Models.
 
 ## Preferences
 
@@ -16,16 +17,15 @@ events-files
 - 2026-12-21: One question per message, in plain chat text, short enough for a phone.
 - 2026-12-21: "no outlines unless needed", as a general rule for every view.
 - 2026-12-21: Iterate each view as a mock artifact before any build. The source is `docs/houston-gui/mock/index.html`, shown at https://claude.ai/artifact/NeHAfwzAVUzaByfCXRpGEp
+- 2026-12-23: Keep replies short. Tony has the mock's link, so do not send it again.
+- 2026-12-23: Tony comments on the mock itself. A comment's anchor can be wrong, so read which control he means. Fix, update the artifact, reply, resolve, commit and push.
+- 2026-12-23: "can we have a live mock, tehn a place/card/main prop for each view?", "with some indicator or flow as to how navigation works between each". "the mock pages need to be larger and not images so that I can point to things and edit them". The mock is a board with one full-size live phone per view, by level, with arrows for the taps. `mount` makes a phone from the template, and its parts are named by an `i` attribute, so that no id occurs twice. Add each new view to `LEVELS` and `FLOW`. A phone in use keeps its state across an update, so extend `snap` and `restore` when a view gains state.
+- 2026-12-23: "rather than a card, make this a full width space with toip and bottom bars". Applied to every page: full width in the shade of the chat, between two bars in the shade of the message box. "the live button should look like a tab, connected to the content space itself": the open view's button hangs from the page in its shade. A confirm is a speech bubble that points at its button.
 
 ## Stack
 
-- walkthrough: "redesign the GUI? I will walk through it with them"
-  - events-files: "lets just drop file browser, diff, and terminal (move terminal to somewhere else that's global and have an "open terminal in workspace" button in status." The Events and Files tabs become one Exhibits screen. Not mocked yet. The support session's topic events/organization (`docs/harness-chat/STACK.md`) moves here and to awm/exhibits. Tony on this session's part: it "continues with the supporting infrastructure around".
-    - questions: where questions, approvals and plans go.
-    - terminal: the global place for the terminal, and the button in Status.
-  - quota-rule: "Can it be smarter and factor in weekly trends?" The rule is in `DECISIONS.md`. It needs a change in `core/plugins/telemetry/src/quotas.rs` when the build starts.
-  - bars-hide: "Top and bottom search and tabs bars should hide." Covers Chrome's address bar and the home tabs. The page scrolls inside itself, so Chrome never hides its bar.
-- desktop: "At the end of all this, we can make a pass at the desktop versions too."
+- exhibits: how each exhibit looks inside waits for exhibits/design and dataviz/standard. Until then a shown file or document opens in the plain viewer.
+- welcome-lines: fresh lines for the New page, written once a day by the local model. The page picks from a fixed set filled with live facts.
 
 ## Workers
 
@@ -40,3 +40,9 @@ These are sessions Tony drives himself, not workers of this one.
 - plus-share
 - chat-bars
 - status-view
+- mic
+- sessions-wheel, with its topics parents, meaning and order
+- systems, with usage-tab and quota-rule
+- new-session
+- exhibits-screen, with questions, plan-mode and terminal
+- desktop

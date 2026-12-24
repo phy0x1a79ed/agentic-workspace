@@ -66,6 +66,8 @@ pub struct Transform {
     pub omit: Vec<PropSet>,
     #[serde(default)]
     pub dest: Option<String>,
+    #[serde(default)]
+    pub bottleneck: Vec<outsource_proto::Axis>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -250,7 +252,7 @@ pub async fn compile(args: Value, site: &Site) -> Result<OfferSet, String> {
     };
     set.scoring = t.scoring.unwrap_or_default();
     set.resources = t.resources.unwrap_or_default();
-    (set.clearance, set.internet, set.place, set.omit) = (t.clearance, t.internet, t.place, t.omit);
+    (set.clearance, set.internet, set.place, set.omit, set.bottleneck) = (t.clearance, t.internet, t.place, t.omit, t.bottleneck);
     Ok(set)
 }
 
@@ -359,11 +361,11 @@ mod tests {
         assert_eq!(c.place, Some(props([("arch", "x86_64")])));
         assert_eq!(c.omit, [props([("name", "fir")]), props([("name", "nibi")])]);
         assert_eq!((c.est_s, &c.scoring), (outsource_proto::DEFAULT_EST_S, &Scoring::Preset("balanced".into())));
-        let args = json!({"requires": [], "produces": [], "protocol": "true", "est": "1.5h", "scoring": {"time": 1, "reliability": 3},
+        let args = json!({"requires": [], "produces": [], "protocol": "true", "est": "1.5h", "scoring": {"time": 1, "utilization": 3},
             "resources": {"cpus": {"min": 2, "max": 8}}});
         let c = compile(args, &site(d.path())).await.unwrap();
         assert_eq!((c.est_s, c.resources.count("cpus")), (5400.0, outsource_proto::Count::Range { min: 2, max: 8 }));
-        assert_eq!(c.scoring, Scoring::Weights([("time".into(), 1.0), ("reliability".into(), 3.0)].into()));
+        assert_eq!(c.scoring, Scoring::Weights([("time".into(), 1.0), ("utilization".into(), 3.0)].into()));
         let bad = compile(json!({"requires": [], "produces": [], "protocol": "true", "est": "3w"}), &site(d.path())).await;
         assert!(bad.unwrap_err().contains("unknown unit"));
     }

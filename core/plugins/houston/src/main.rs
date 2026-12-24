@@ -4,14 +4,22 @@
 
 mod basic;
 mod conv;
+mod drafts;
 mod events;
+mod facts;
 mod files;
 mod fleet;
 mod gate;
+mod handover;
 mod http;
 mod live;
-mod machines;
+mod models;
+mod notes;
+mod seats;
+mod services;
 mod sessions;
+mod settings;
+mod start;
 mod term;
 mod tree;
 mod util;
@@ -44,6 +52,7 @@ async fn main() -> anyhow::Result<()> {
         host: setting("AWM_HOUSTON_HOST", HOST),
         port: setting("AWM_HOUSTON_PORT", &PORT.to_string()).parse()?,
         approver: setting("AWM_APPROVER_ORIGIN", APPROVER).trim_end_matches('/').to_string(),
+        secretary_seat: setting("AWM_HOUSTON_SECRETARY_SEAT", "secretary/main"),
     };
     let grant_key = awm_trust::grant::grant_key_env(std::env::var(awm_trust::grant::GRANT_KEY_ENV).ok()).map_err(anyhow::Error::msg)?;
     let state_dir = env.state_dir();
@@ -54,11 +63,15 @@ async fn main() -> anyhow::Result<()> {
         node: env.node.clone(),
         gate: gate::Gate::open(gate_config, Box::new(util::now_s))?,
         sessions: sessions::Sessions::new(fleet.clone(), Some(hub)),
+        drafts: drafts::Drafts::new(&state_dir),
         events: Arc::new(events::Events::open(state_dir.join("events.json"))),
         tree: tree::TreeCache::new(fleet.clone(), &env.node, &state_dir, Box::new(|project, scope| awm_plugin_sdk::privacy::hidden(project, Some(scope).filter(|s| !s.is_empty())))),
         web: web::Web::new(&state_dir, env.plugin_dir.as_deref()),
         live: live::Live::new(),
+        prefs: settings::Prefs::open(state_dir.join("settings.json"))?,
         models: Default::default(),
+        facts: Default::default(),
+        seats: Default::default(),
         fleet,
         settings,
     });
@@ -69,9 +82,15 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(async move { axum::serve(listener, http::router(serving)).await });
     tokio::spawn(live::keep_fresh(fresh));
     tokio::spawn(events::keep(app.clone()));
+    for fact in facts::Fact::ALL {
+        tokio::spawn(facts::keep(app.clone(), fact));
+    }
+    // The first read of every journal takes seconds, so no page waits for it.
+    let early = app.clone();
+    tokio::spawn(async move { early.tree.get(http::DAYS_DEFAULT, &early.sessions.current(http::FRESH).await).await });
 
     let status = app.clone();
-    let service = basic::register(service, app.events.clone());
+    let service = basic::register(service, app.clone());
     service
         .verb("houston", "status", "Where Houston listens, which page version it serves, and whether each node answered last.", json!([]), move |_call: Call| {
             let app = status.clone();

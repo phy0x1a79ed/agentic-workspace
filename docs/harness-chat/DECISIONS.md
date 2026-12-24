@@ -40,10 +40,11 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 
 **Tony's words.** "if I send 2 messages waiting, they should both send on next end turn."
 
-- Codex and the DeepSeek harness start one turn per waiting message. The plugin joins a person's new message to the person's message that waits last, so all of them go in with the next turn.
+- Waiting messages go in when a step ends (chat/mid-turn-delivery).
+- When no step ends first, Codex starts one turn per waiting message. The plugin joins a person's new message to the person's message that waits last, so all of them go in with the next turn. The DeepSeek harness takes them all at once.
 - A message from another agent waits apart, because its first line names its sender.
 
-**Where it landed.** `cxh/src/control.rs` `enqueue`, `dsh/src/sessions.rs` `join_waiting`.
+**Where it landed.** `cxh/src/control.rs` `enqueue`.
 
 ## tree/lobby-sessions, 2026-12-20
 
@@ -69,7 +70,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 **Tony's words.** "houston has no way to retire sessions"
 
 - The chat's header has Retire, with one confirmation. It calls `reflection stop`, which also wakes the sessions that wait on this one.
-- The chat stays readable. A message to a session that has stopped resumes it.
+- The chat stays readable. A message to a session that has stopped resumes it, once Reopen in Houston brings the message box back.
 
 ## basic-listed, 2026-12-19
 
@@ -79,9 +80,7 @@ Every session on every harness lists the tool `basic`, beside `gateway` and `too
 
 ## files/zoom, 2026-12-19
 
-**Tony's words.** "images shown in file tab cant be zommed/panned"
-
-An image zooms by pinch, wheel or double tap, and pans with one finger or a drag. While it fits, a swipe still changes the tab. Fit brings the whole image back. `modules/files/Picture.svelte`.
+An image zooms by pinch, wheel or double tap, and pans with one finger or a drag. Fit brings the whole image back. `panel/Picture.svelte`.
 
 ## chat/attachments and chat/phone, 2026-12-19
 
@@ -132,11 +131,7 @@ An image zooms by pinch, wheel or double tap, and pans with one finger or a drag
 
 ## cases/session-tree, 2026-12-17 (first version, "We can iterate on the tree later")
 
-**Question.** How does Houston show how sessions relate to each other?
-
-**Tony's words.** "instead of like a flat list, I think my real work exists as like a DAG." "I'm really liking the radial tree view." "I really like what you did with the time going outwards radially." "We just do like a phylogenetic layout with horizontal lines being arc segments. That's good enough."
-
-**Design.** A phylogenetic tree: time runs outwards, related sessions are neighbours, and a branch leaves its parent's line. It is changed by tree/layout (its form and its controls) and tree/parents (its links).
+Replaced by `sessions-wheel` in `docs/houston-gui/DECISIONS.md`.
 
 ## cases/files-and-terminal, 2026-12-17
 
@@ -145,11 +140,11 @@ An image zooms by pinch, wheel or double tap, and pans with one finger or a drag
 **Tony's words.** "what I'm lacking is some way to manipulate files and run terminal commands through my phone, and I think this Houston should help us with that. That would allow me to do things like log into Codex". "We don't want to re-implement this for all 3 harnesses. That needs to be a Houston specific module." "option A for security makes sense. We may just want to have the page show like a tmux terminal."
 
 **Design.**
-- Two Houston modules, files and terminal, with a small part on every machine. The harness plugins provide nothing here.
-- The terminal shows a tmux session on the machine. It stays when the page closes, and a computer can attach to the same one. A row of keys gives what a phone lacks: Esc, Tab, Ctrl and the arrows.
-- Files: browse from the session's folder, open, edit, upload, download, rename, and delete after a confirmation. The editor is CodeMirror.
+- The terminal and the files that an agent shows have a small part on every machine. The harness plugins provide nothing here.
+- The terminal shows a tmux session on the machine, one per scope. It stays when the page closes, and a computer can attach to the same one. A row of keys gives what a phone lacks: Esc, Tab, Ctrl and the arrows.
+- Houston has no file browser and no editor. `exhibits-screen` in `docs/houston-gui/DECISIONS.md` dropped them.
 - Both work on every machine that is on, except alcor, which holds the sign-ins and approvals, and deneb, which is public.
-- A signed-in browser can send messages, use the terminal and change files. See § single-sign-in.
+- A signed-in browser can send messages, use the terminal and upload files. See § single-sign-in.
 
 ## cases/questions-plans-approvals, 2026-12-17
 
@@ -164,7 +159,7 @@ An image zooms by pinch, wheel or double tap, and pans with one finger or a drag
 - The harnesses' own question dialogs are soft-blocked with a line that says to use `basic`.
 - Plans come from the harness's own plan mode, which keeps its safeguards. The entry opens the plan's full markdown. Only the Approve button approves it, and a chat message sends it back. The agent compacts itself before it starts. `docs/houston-plan-mode/DECISIONS.md` holds the whole design. For Claude, the plugin finds that option in the dialog by its words and presses its number, and it presses nothing when the words do not match.
 - Approvals are awm's existing ones. Each keeps its own passkey tap in alcor's frame.
-- Plans and approvals enter the list by themselves and cannot be dismissed. The Plan switch drops a plan.
+- Plans and approvals enter the list by themselves and cannot be dismissed. "Drop the plan" beside Approve drops one.
 - Files that need no answer stay in the chat, as cases/images-and-files says.
 
 **Evidence.** Sending a plan back through a hook and approving one by key press each worked on mizar. Picking the option by its words worked in five of five approvals, kept the context, and pressed nothing in three mismatch tests. Details are in `STACK.md`. Codex's plan mode is read from its schema only.
@@ -185,15 +180,7 @@ An image zooms by pinch, wheel or double tap, and pans with one finger or a drag
 
 ## cases/workspace-view, 2026-12-17
 
-**Question.** How does Tony look around a session's workspace, and is a fork of VS Code worth it?
-
-**Tony's words.** "we probably also want the file and terminal viewer. So that's 4 elements." "light viewer it is."
-
-**Design.**
-- No fork of VS Code. Houston's files module is a light viewer: a folder list, files with code colouring and simple editing, a view of what the agent changed, and the terminal beside it. It builds on CodeMirror and follows cases/files-and-terminal.
-- A button that opens unmodified code-server on a desktop can come later.
-
-**Evidence.** code-server at phone size was unusable, and cost 0.7 to 1.5 GB of memory per open window. CodeMirror with its diff view is 177 KB and opened in under a second at phone size.
+Replaced by `exhibits-screen` in `docs/houston-gui/DECISIONS.md`, which drops the file viewer. Before that, Tony chose a light viewer over a fork of VS Code. code-server at phone size was unusable, and cost 0.7 to 1.5 GB of memory per open window.
 
 ## names/events, 2026-12-17
 
@@ -201,7 +188,7 @@ An image zooms by pinch, wheel or double tap, and pans with one finger or a drag
 
 **Tony's words.** "It's really like a space to share things." "instead of desk, which is pretty close, let's call it just events."
 
-**Design.** The module is called Events. The home page shows the entries of all sessions, and a session view shows only its own. It is not the event stream of a harness, so in code and docs write "Events module" where the two could be confused.
+**Design.** The screen is called Exhibits since `exhibits-screen` in `docs/houston-gui/DECISIONS.md`, and it shows the open session's own entries. The routes and the code keep the name events. It is not the event stream of a harness, so in code and docs write "Events module" where the two could be confused.
 
 ## cases/model-and-effort, 2026-12-17
 
@@ -215,15 +202,7 @@ An image zooms by pinch, wheel or double tap, and pans with one finger or a drag
 
 ## cases/new-session, 2026-12-17
 
-**Question.** How does Tony start a session from his phone?
-
-**Tony's words.** "can we have a harness selector -> this shows what models can select". On choosing a workspace: "no workspce, same as now".
-
-**Design.**
-- The form asks for machine, harness, model and effort, in that order. Each choice narrows the next: the harnesses installed on that machine, the models of that harness, the efforts of that model. It remembers the last choices.
-- The remaining allowance shows beside each harness. A model that cannot run now is greyed out with its reason.
-- The form does not ask for a workspace. The first message says what Tony wants, and the agent finds or creates the workspace.
-- A start opens the empty chat.
+Replaced by `new-session` in `docs/houston-gui/DECISIONS.md`.
 
 ## cases/notification, 2026-12-17
 
@@ -296,35 +275,11 @@ An image zooms by pinch, wheel or double tap, and pans with one finger or a drag
 
 ## layout, 2026-12-17
 
-**Question.** How do the parts sit on a phone and on a desktop?
-
-**Tony's words.** On a clickable mock: "A", good enough to build.
-
-**Design.** The mock is `docs/harness-chat/mock/index.html`.
-- Phone: a bottom bar with Tree, Events, New, Machines and Settings. A session replaces the screen, with Chat, Events, Status and Files as tabs that also swipe. The terminal is inside Files.
-- Desktop: with no session open, the tree fills the middle and all waiting events are on the right. An open session puts the tree or the events on the left, the chat in the middle, and Events, Status or Files on the right. The columns can be dragged. Machines shows in the middle.
-- For the tree in the build: fold fewer sessions by default, and narrow the sideways gaps as the view zooms in.
+Replaced by `docs/houston-gui/DECISIONS.md`: the bottom bars of `systems` and `status-view`, and `desktop`.
 
 ## tree/layout, 2026-12-18
 
-**Question.** What replaces the circular session tree, whose zoom pulls to the centre and where a running session is hard to find?
-
-**Tony's words.** "I want to change so that the center is on the left instead. Then the scroll goes vertically, and then time is still radial outwards." "sessions just get a single dot, and the dot is like current now." "as I zoom out, becomes more curved and then eventually turns into the full ring tree. It lets me see like the phylogeny of all projects."
-
-**Design.** This replaces cases/session-tree and the 90-degree arc of the first answer.
-- Zoomed in, each session has one row. Time runs left to right, the names stand in a column at the right, and the view scrolls up and down.
-- The rows go round: after the last one comes the first. They stand still when they all fit.
-- A session has one dot, at now or at its last activity. Its line starts where the session started, on its parent's line.
-- Time is squeezed: the last hour, day, week and month each get the same width.
-- A project groups the sessions that have no parent. The project with the latest running session comes first, and "No project" comes last.
-- Zooming out bends the rows until they close into a ring around one point. The order never changes.
-- In the ring, the sessions older than a week that are too small to read become one count per project. A tap on the count opens them. Rows never become a count.
-- The line has the colour of the project. The dot has the colour of the status. Houston keeps the list of projects, so a project has one colour on every device and for good.
-- "Running only" hides ended sessions and keeps the ended ancestors of running ones as faint lines.
-- "Find my chat" puts the open chat's row in the middle, up and down.
-- A session that starts or ends does not move the row at hand.
-
-**Where it landed.** `core/plugins/houston/pages/app/src/modules/tree/`.
+Replaced by `sessions-wheel` in `docs/houston-gui/DECISIONS.md`.
 
 ## tree/active, 2026-12-18
 
@@ -338,19 +293,11 @@ An image zooms by pinch, wheel or double tap, and pans with one finger or a drag
 - An ended session opens too. Houston finds the machine that holds its chat, and says so when none does.
 - The chat is always on screen. It starts with the last session that was open.
 
-**Where it landed.** The tap is in the tree module. The chat that is always on screen is not built (§ columns).
+**Where it landed.** `pages/app/src/home/`.
 
 ## columns, 2026-12-18
 
-**Question.** How do the tree, the permanent chat and the other panels share the screen?
-
-**Tony's words.** "I think we can go with 3 columns." "for the phone view, since there's like 3 panels, that means maybe something like on the bottom where you can just click between the 3."
-
-**Design.** This changes § layout.
-- Desktop: the tree on the left, the chat in the middle, and Events, Status and Files on the right, at all times.
-- Phone: one column at a time, with a bar at the bottom that switches between the three.
-
-**Where it landed.** Not built. Where New, Machines and Settings go on the phone is open.
+Replaced by `desktop` in `docs/houston-gui/DECISIONS.md`.
 
 ## single-sign-in, 2026-12-18
 
@@ -395,7 +342,7 @@ An image zooms by pinch, wheel or double tap, and pans with one finger or a drag
 **Tony.** "we need to differentiate read vs search hit" and "then cited > opened > started > same scope". On the confounders: "there are cases of cross misc opens. have a look at teh misc session and also find the plans for a general secretary agent... these will confound the opened by metric". On sessions with no project: "A".
 
 **Design.**
-- The main parent is the strongest link: cited, then opened, then started, then same scope. The first one opened wins a tie.
+- The main parent follows `sessions-wheel` in `docs/houston-gui/DECISIONS.md`: continued or seeded, cleared, started, then same scope. Cited and opened are links only.
 - Opened means that the session fetched that one journal in full. A search hit or a list does not count. A list once gave one session 88 parents.
 - A main parent is in the project where the session works. Tony, 2026-12-19: "the gen3d sessions are listed under awm project, despite working in avatar". A session once sat under its oldest ancestor's project. A link to another project shows for the selected session and places nothing, a citation included.
 - A session with no project, such as misc or the secretary, stands apart in its own group. The sessions it starts sit in their own projects. Selecting one shows the link. Between two sessions with no project, only a citation makes a main parent.
@@ -462,3 +409,136 @@ Tony said "Like typically I'd be at x usage now and so we are above or below etc
 Compare current usage with typical usage at the same point in past weeks. Give busier days a larger share of the remaining quota. Keep the target at 100% by each reset. Use an even pace while the history builds.
 
 Alcor's telemetry service provides this calculation to both readers. See `API.md` under Weekly quotas.
+
+## chat/drafts, 2026-12-21
+
+Where should Houston keep unfinished messages?
+
+Tony asked for "text entered into a chat gets persisted somehow? server side".
+
+Keep unsent text in Houston on mizar. Each chat has a separate draft. If two browsers edit the same draft, let Tony choose which text to keep. Clear the sent version when the message goes through. Keep attached files local to the browser until send.
+
+See `API.md` under Drafts.
+
+## chat/multiline-scroll, 2026-12-22
+
+What should the chat do when the message box changes height?
+
+Tony: "I cant see the last lines in chat. the scroll doesnt go to and stay and the bottom."
+
+A reader at the end stays at the end as the message box grows, shrinks or clears. A reader who scrolled up keeps their place.
+
+**Where it landed.** fa9c4aff, release e04d65b1. The browser check is `grow_act.py` in `~/.local/state/houston-tree-mock`.
+
+## chat/unqueue, 2026-12-22
+
+How does a person take back messages that wait in the queue?
+
+Tony: "Id like for a way to take back message(s) that are queued but not sent yet." He chose one button for all of them.
+
+"Take back" sits beside "Force now". It takes all of the person's waiting messages out of the queue and puts their text in the message box, above what is typed there. Messages from other agents stay. When the session took them up first, the page says so.
+
+The harness's own notices never show as waiting. Tony, 2026-12-22: "the only thing now is the "<notification>" blocks that appear as if I had sent them where I can take back, but I never sent this".
+
+**Where it landed.** The verb `take_back` in cch, cxh and dsh. The browser check is `takeback_act.py` in `~/.local/state/houston-tree-mock`.
+
+## chat/missing-narration, 2026-12-22
+
+Why did Claude's short messages between steps go missing?
+
+Tony: "where did the small diagnostic messages inbetween go?"
+
+Claude Code records some of them as thinking, which Houston hid. The terminal marks them "summary". Houston shows thinking that has text as a normal message. Real thinking is recorded blank, so it stays out of the chat.
+
+**Where it landed.** `cch/src/read.rs` `assistant_items`.
+
+## chat/subagent-lines, 2026-12-23
+
+Should the start and end of a subagent show outside the folded tool calls?
+
+Tony: "A yes, subagents finishing are core".
+
+Each start and each end is one line of its own, "Agent finished: Build the hip form". A tap opens the task or the report. A background command's end stays in the fold. So does an agent that only waits on its own work, because it has not ended. All three harnesses do this. DeepSeek's reader had dropped the ends as setup text.
+
+**Where it landed.** The `agent` item in API.md, from the `read.rs` of cch, cxh and dsh. The page draws it in `AgentLine.svelte`. The browser check is `agents_act.py` in `~/.local/state/houston-tree-mock`.
+
+## chat/compact-and-task, 2026-12-23
+
+How should the chat show a compaction, and what should the working line name?
+
+Tony: "ok, have a go at fixing all 3, but for the attach bug, yuou have to try and identify the problem." and "dont make changes to fix bugs that are not supported by evidence".
+
+- `/compact` shows before the compaction it caused. Claude Code records it after.
+- A `/compact` that the session sent itself is left out of the chat and of the waiting messages. The session's own compact call, since the last compaction, is the sign. 160 of 177 recent compactions had one. Without it, the `/compact` shows as the person's.
+- The working line names the task in progress. With no task, it names the latest step.
+
+**Where it landed.** `settleCompactions` in `fold.ts`, and `task` in API.md. The browser check is `compact_act.py` in `~/.local/state/houston-tree-mock`.
+
+## browser-attach, 2026-12-23
+
+Why did a tab leave its window when an agent joined it?
+
+Tony: "you've closed my browser window".
+
+Chrome makes a new tab group in the current window unless the call names one, and moves the tab there. A window left with no tab closes. The extension now names the tab's own window. `attach_act.py` in `~/.local/state/houston-tree-mock` reproduces it: the old extension closes the window and the new one keeps it.
+
+**Where it landed.** The `group` operation in `core/plugins/browser/extension/background.js`.
+
+## chat/waiting-sender, 2026-12-23
+
+How does Tony tell his own waiting messages from those of other agents, and when does the context bar follow a compaction?
+
+Tony: "somehow distinguish my messages vs system? this should be easy since all injected messages has a "from" prefix?" and "context bar also doesnt update after compact and needs an agent output..."
+
+- A waiting message carries who sent it, read from the same prefix as a delivered one. An agent's shows on the left under its name, with a dashed line until the session takes it up.
+- Take back shows only when a message of Tony's waits.
+- A peer's line sent through channel now names the peer. It named only channel before.
+- The readers also know a prefix that carries a trust level. Without that, such a message showed as Tony's even after delivery.
+- The context bar drops at the compaction. API.md says how each figure is made.
+
+**Where it landed.** `queued_item` in each harness reader, `signed` in channel's `peer.rs`, and `Peer.svelte`. The browser check is `peer_act.py` in `~/.local/state/houston-tree-mock`.
+
+## chat/long-agent-messages, 2026-12-23
+
+How much of another agent's message shows?
+
+Tony: "some agent messages are long... can we not show the whole block?"
+
+The first four lines show, waiting or delivered, with **Show all** under them. It opens in place. A message that fits has no button.
+
+**Where it landed.** `Peer.svelte`. The browser check is `peer_long_act.py` in `~/.local/state/houston-tree-mock`.
+
+## chat/mid-turn-delivery, 2026-12-23
+
+Why could a message to a busy Codex session wait for hours?
+
+Tony: "it looks like codex doesnt have "breaks" and a queued message can wait "forever"".
+
+cases/send-and-read had already decided that Houston does not hold a message to the end of the turn. The Codex and DeepSeek plugins did, because they used each harness's end-of-turn queue.
+
+- Codex: the message waits in the server's queue, so Take back works. When a step ends, the plugin hands a copy to the running turn (`turn/steer`). The queued one goes only when the message shows in the conversation, because an interrupt drops what a turn was handed. This was tested against Codex 0.178.0.
+- The Codex plugin reads the server's queue when it attaches to a session, so a message that waited through a plugin restart still goes in.
+- DeepSeek: the message goes on the harness's own next-step list.
+- A step that runs one long command still holds the message until the command ends. Force now does not wait.
+
+**Where it landed.** `steer_waiting` and `drop_copy` in `cxh/src/control.rs`, and `prompt` in `dsh/src/sessions.rs`.
+
+## chat/ghost-waiting, 2026-12-23
+
+Why did an agent's message stay "Waiting" after the session had taken it, and why did Tony's later message seem to pass it?
+
+Claude Code records that a message left its queue, but not which one, and it does not always take the oldest. The reader assumed the oldest, so a delivered message could stay on the page for good. The reader now tells the message by the prompt that follows. Only when no prompt tells it does the reader guess: a slash command first, then the oldest. Over 95 recent transcripts, the ones left with waiting messages went from 35 to 24. Most of those 24 hold messages from other sessions and ended soon after.
+
+A message from a session's own subagent now shows as "From a subagent". It showed as Tony's.
+
+**Where it landed.** `Queue` and `cross_session` in `cch/src/read.rs`.
+
+## phone/bars, 2026-12-23
+
+How do the browser's bars stop hiding and showing while Tony scrolls on his phone?
+
+Tony: "Current behaviour is fine. Only the chrome bars are annoying." So Houston's own title bar keeps hiding on scroll. Houston opens as an installed app, which has no Chrome toolbar.
+
+Chrome offered him only a shortcut. It reads the web manifest without cookies, and Houston answered 401. The manifest and the three icons now need no sign-in. They hold the name, the colours and the icon. Every other file still needs the sign-in. Whether this was the whole cause shows only on his phone. An app of our own that wraps the page stays the fallback.
+
+**Where it landed.** `OPEN` in `houston/src/web.rs`.

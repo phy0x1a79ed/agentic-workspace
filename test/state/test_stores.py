@@ -34,7 +34,13 @@ STORES = [
     ("store", "core/crates/awm-store/src/settings.rs"),
 ]
 
-MAY_DROP: dict[str, set[str]] = {}
+MAY_DROP: dict[str, set[str]] = {
+    # The build on release keeps the keeper's tables and reads them no more.
+    "core/plugins/social/src/db.rs": {
+        "social_keepers.node", "social_keepers.seen_at", "social_keepers.session_id", "social_keepers.spec_hash",
+        "social_keepers.started_at", "social_keeper_state.state", "social_keeper_state.updated_at",
+    },
+}
 
 # A store whose source moved since `release`: the build there reads it at its old path.
 MOVED = {"core/plugins/channel/src/seat/store.rs": "core/plugins/seats/src/store.rs"}

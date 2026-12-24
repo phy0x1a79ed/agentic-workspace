@@ -57,9 +57,18 @@ impl MarketConfig {
     }
 }
 
+/// How long a restarted entry gives its providers to register before its rounds open. Each node
+/// restarts and is dialled on its own, and none says when the last one is in.
+const REGISTER_FOR: Duration = Duration::from_secs(30);
+
 /// Runs this node's service: its providers on the provider socket, and its entry, which reaches
 /// them in process and every other node's providers through `links`, and listens for callers.
 pub async fn serve(market: Market, hosted: Hosted, socket: PathBuf, links: Vec<String>) -> anyhow::Result<()> {
+    let m = market.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(REGISTER_FOR).await;
+        m.open();
+    });
     let plistener = unix_listen(provider_socket())?;
     tokio::spawn(hosted.clone().listen(plistener));
     let Link { tx, rx } = hosted.join();
@@ -83,6 +92,7 @@ pub async fn serve(market: Market, hosted: Hosted, socket: PathBuf, links: Vec<S
 async fn keep_dialled(market: Market, cmd: String) {
     const CAP: Duration = Duration::from_secs(60);
     let (mut wait, mut up) = (Duration::from_secs(1), true);
+    let began = tokio::time::Instant::now();
     loop {
         let started = tokio::time::Instant::now();
         let failure = match dial(&cmd) {
@@ -100,7 +110,8 @@ async fn keep_dialled(market: Market, cmd: String) {
             up = false;
         }
         tokio::time::sleep(wait).await;
-        wait = (wait * 2).min(CAP);
+        // While the first rounds are held for it, a node that comes up is reached at once.
+        wait = (wait * 2).min(if began.elapsed() < REGISTER_FOR { Duration::from_secs(3) } else { CAP });
     }
 }
 
@@ -148,6 +159,10 @@ pub async fn providers() -> anyhow::Result<Hosted> {
                 eprintln!("outsource: {}: import {}: {e:#}", p.id(), index.display());
             }
         }
+    }
+    for (p, _) in &providers {
+        let p = p.clone();
+        tokio::spawn(async move { p.seed_speed().await });
     }
     let mut vocab = Vocab::seeded();
     vocab.keep(outsource_dir().join("vocab.json"))?;

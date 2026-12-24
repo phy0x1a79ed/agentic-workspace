@@ -2,7 +2,7 @@
 //! outlives a dropped link or a restarted provider. With `taskset` on the host, a job is pinned
 //! to as many cores as it was granted, the least loaded ones.
 
-use crate::backend::{run_line, Backend, DoneTx, JobSpec};
+use crate::backend::{run_line, Backend, DoneTx, End, JobSpec};
 use async_trait::async_trait;
 use outsource_proto::{PromiseId, Resources};
 use serde_json::{json, Value};
@@ -65,14 +65,14 @@ impl LocalBackend {
             }
             drop(loads);
             if !cancelled.load(Ordering::SeqCst) {
-                let _ = done.send((promise, read_exit(&workdir).unwrap_or(-1)));
+                let _ = done.send((promise, read_exit(&workdir).unwrap_or(End { code: -1, reason: None })));
             }
         });
     }
 }
 
-fn read_exit(workdir: &Path) -> Option<i32> {
-    std::fs::read_to_string(workdir.join("exit")).ok()?.trim().parse().ok()
+fn read_exit(workdir: &Path) -> Option<End> {
+    End::parse(&std::fs::read_to_string(workdir.join("exit")).ok()?)
 }
 
 fn alive(pid: i32) -> bool {
@@ -102,8 +102,8 @@ impl Backend for LocalBackend {
     async fn launch(&self, job: JobSpec) -> anyhow::Result<()> {
         let JobSpec { promise, workdir, script, res, cmd, .. } = job;
         let cancelled = Arc::new(AtomicBool::new(false));
-        if let Some(code) = read_exit(&workdir) {
-            let _ = self.done.send((promise, code));
+        if let Some(end) = read_exit(&workdir) {
+            let _ = self.done.send((promise, end));
             return Ok(());
         }
         let pid_file = workdir.join("pid");
@@ -117,8 +117,8 @@ impl Backend for LocalBackend {
         std::fs::write(workdir.join("run.sh"), script)?;
         let pinned = self.pin(res.cpus() as usize);
         let line = match &pinned[..] {
-            [] => run_line(&cmd),
-            cores => run_line(&format!("taskset -c {} {cmd}", cores.iter().map(usize::to_string).collect::<Vec<_>>().join(","))),
+            [] => run_line(&cmd, ""),
+            cores => run_line(&format!("taskset -c {} {cmd}", cores.iter().map(usize::to_string).collect::<Vec<_>>().join(",")), ""),
         };
         let mut cmd = Command::new("sh");
         cmd.arg("-c")
@@ -137,6 +137,8 @@ impl Backend for LocalBackend {
                 Ok(())
             });
         }
+        // Every process of the job inherits it, so the machine's load can be told apart by it (awm-procs).
+        cmd.env("OUTSOURCE_PROMISE", &promise);
         let child = cmd.spawn()?;
         let pid = child.id().ok_or_else(|| anyhow::anyhow!("job exited before it was tracked"))? as i32;
         std::fs::write(&pid_file, pid.to_string())?;

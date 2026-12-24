@@ -23,7 +23,23 @@ use crate::{py_repr, truthy, Fail, Journals, Result};
 
 pub const MAX_REASON: usize = 200;
 pub const PARENT_KINDS: [&str; 2] = ["start", "clear"];
+/// A session took up the work of an earlier one: an agent asked for it, or Tony seeded the new session with it.
+pub const HANDOVER_KINDS: [&str; 2] = ["continued", "seeded"];
 pub const MAX_EDGES: usize = 200;
+
+/// Beside the schema and not a version of it, so the previous build still opens the database. A
+/// handover never replaces the session's start or clear, and only this node keeps its text.
+pub const SQL: &str = "\
+CREATE TABLE IF NOT EXISTS session_handovers (
+    session  TEXT NOT NULL,
+    parent   TEXT NOT NULL,
+    how      TEXT NOT NULL,
+    node     TEXT NOT NULL DEFAULT '',
+    at       REAL NOT NULL,
+    text     TEXT NOT NULL,
+    PRIMARY KEY (session, parent)
+);
+";
 
 /// `sessions.stamp`: `meta` with `session` in R9 form, defaulting to the posting session. A
 /// caller names another session only to journal for it; the poster is kept as `posted_by`.
@@ -101,6 +117,14 @@ pub fn fold_cites(meta: &Value, tag_ids: &[String]) -> Result<(Value, Vec<String
         m.insert("cite_reasons".into(), Value::Object(merged));
     }
     Ok((Value::Object(m), ids))
+}
+
+/// Two session ids in R9 form, or None when they name one session.
+fn pair(session: &str, parent: &str) -> Result<Option<(String, String)>> {
+    let (Some(session), Some(parent)) = (SessionId::checked(session), SessionId::checked(parent)) else {
+        return Err(Fail::value("session_id and parent are session ids"));
+    };
+    Ok((session != parent).then_some((session, parent)))
 }
 
 fn first_line_title(p: &Post) -> Value {
@@ -221,14 +245,9 @@ impl Journals {
     /// Record who started a session. The first link wins; false when nothing changed.
     pub fn set_parent(&self, session_id: &str, parent_id: &str, how: &str, node: &str, at: Option<f64>) -> Result<bool> {
         if !PARENT_KINDS.contains(&how) {
-            return Err(Fail::value(format!("how is one of ('start', 'clear'), not {}", str_repr(how))));
+            return Err(Fail::value(format!("how is one of ('start', 'clear', 'continued', 'seeded'), not {}", str_repr(how))));
         }
-        let (Some(session), Some(parent)) = (SessionId::checked(session_id), SessionId::checked(parent_id)) else {
-            return Err(Fail::value("session_id and parent are session ids"));
-        };
-        if session == parent {
-            return Ok(false);
-        }
+        let Some((session, parent)) = pair(session_id, parent_id)? else { return Ok(false) };
         let at = at.unwrap_or_else(|| awm_pycompat::time::now_us() as f64 / 1e6);
         let link = json!({"session": session, "parent": parent, "how": how, "node": node, "at": at});
         let (how, node) = (how.to_string(), node.to_string());
@@ -246,6 +265,39 @@ impl Journals {
         Ok(new)
     }
 
+    /// Record that a session took up the work of `parent_id`, with the text it was given. The first
+    /// handover from one parent stays; false when nothing changed.
+    pub fn set_handover(&self, session_id: &str, parent_id: &str, how: &str, node: &str, text: &str) -> Result<bool> {
+        let Some((session, parent)) = pair(session_id, parent_id)? else { return Ok(false) };
+        let (how, node, text, at) = (how.to_string(), node.to_string(), text.to_string(), awm_pycompat::time::now_us() as f64 / 1e6);
+        self.db.blocking_write(move |tx| {
+            let n = tx.execute(
+                "INSERT OR IGNORE INTO session_handovers (session, parent, how, node, at, text) VALUES (?,?,?,?,?,?)",
+                params![session, parent, how, node, at, text],
+            )?;
+            Ok::<_, Fail>(n > 0)
+        })
+    }
+
+    /// The parent edges of one session: its handovers, first given first, then its start or clear.
+    fn parent_edges(&self, session: &str, text: bool) -> Result<Vec<Value>> {
+        let s = session.to_string();
+        let mut edges: Vec<Value> = self.db.blocking_read(move |c| {
+            let mut stmt = c.prepare("SELECT parent, how, node, at, text FROM session_handovers WHERE session=? ORDER BY at, parent")?;
+            let rows = stmt.query_map([&s], |r| {
+                let mut edge = json!({"from": s, "to": r.get::<_, String>(0)?, "kind": "parent", "how": r.get::<_, String>(1)?,
+                                      "node": r.get::<_, String>(2)?, "at": r.get::<_, f64>(3)?});
+                if text {
+                    edge["text"] = json!(r.get::<_, String>(4)?);
+                }
+                Ok(edge)
+            })?;
+            Ok::<_, Fail>(rows.collect::<std::result::Result<_, _>>()?)
+        })?;
+        edges.extend(self.parent_of(session)?.map(|p| json!({"from": session, "to": p["parent"], "kind": "parent", "how": p["how"], "node": p["node"], "at": p["at"]})));
+        Ok(edges)
+    }
+
     pub fn parent_of(&self, session: &str) -> Result<Option<Value>> {
         let s = session.to_string();
         self.db.blocking_read(move |c| {
@@ -260,15 +312,15 @@ impl Journals {
     }
 
     /// The parent edges of `sessions`, of their parents and so on, and no citation, so it reads no post.
-    pub fn parents_of(&self, sessions: Vec<String>) -> Result<Vec<Value>> {
+    pub fn parents_of(&self, sessions: Vec<String>, text: bool) -> Result<Vec<Value>> {
         let (mut edges, mut seen, mut next) = (Vec::new(), HashSet::new(), sessions);
         while let Some(s) = next.pop() {
             if !seen.insert(s.clone()) {
                 continue;
             }
-            if let Some(p) = self.parent_of(&s)? {
-                next.extend(p["parent"].as_str().map(str::to_string));
-                edges.push(json!({"from": s, "to": p["parent"], "kind": "parent", "how": p["how"], "node": p["node"], "at": p["at"]}));
+            for edge in self.parent_edges(&s, text)? {
+                next.extend(edge["to"].as_str().map(str::to_string));
+                edges.push(edge);
             }
         }
         Ok(edges)
@@ -284,9 +336,9 @@ impl Journals {
             if edges.len() >= limit {
                 break;
             }
-            if let Some(p) = self.parent_of(&s)? {
-                let parent = p["parent"].as_str().unwrap_or("").to_string();
-                edges.push(json!({"from": s, "to": parent, "kind": "parent", "how": p["how"], "node": p["node"], "at": p["at"]}));
+            for edge in self.parent_edges(&s, false)? {
+                let parent = edge["to"].as_str().unwrap_or("").to_string();
+                edges.push(edge);
                 if seen.insert(parent.clone()) {
                     queue.push_back(parent);
                 }

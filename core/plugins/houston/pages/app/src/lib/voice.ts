@@ -6,14 +6,12 @@ type Answer =
   | { t: 'error'; code: string; detail: string };
 
 export interface VoiceEvents {
-  /** Dictation listens. */
-  ready(): void;
   /** The whole text so far. */
   partial(text: string): void;
   /** The tidied text. The recording is over. */
   final(text: string): void;
   /** The recording is over with no text. */
-  fail(message: string, code: string): void;
+  fail(message: string): void;
   /** The loudness of the last 100 ms, 0 to 1. */
   level(level: number): void;
 }
@@ -52,7 +50,7 @@ export class Recording {
     this.ws.binaryType = 'arraybuffer';
     this.ws.onopen = () => this.flush();
     this.ws.onmessage = (e) => this.receive(e.data);
-    this.ws.onclose = () => this.end(errorMessage('failed', 'the connection closed'), 'failed');
+    this.ws.onclose = () => this.end(errorMessage('failed', 'the connection closed'));
   }
 
   /** Open the socket and the microphone. A refused microphone fails here. */
@@ -93,25 +91,21 @@ export class Recording {
   private receive(data: unknown): void {
     let a: Answer;
     try { a = JSON.parse(String(data)); } catch { return; }
-    if (a.t === 'ready') this.ev.ready();
-    else if (a.t === 'partial') this.ev.partial(a.text);
-    else if (a.t === 'final') this.end(null, '', a.text);
-    else if (a.t === 'error') this.end(errorMessage(a.code, a.detail), a.code);
+    if (a.t === 'partial') this.ev.partial(a.text);
+    else if (a.t === 'final') this.end(null, a.text);
+    else if (a.t === 'error') this.end(errorMessage(a.code, a.detail));
   }
 
   /** Stop recording and wait for the final text. */
   stop(): void {
     if (this.done) return;
     this.release();
-    if (this.ws.readyState === WebSocket.OPEN) {
+    const finish = () => {
       this.ws.send(JSON.stringify({ op: 'stop' }));
-      this.finishing = setTimeout(() => this.end(errorMessage('failed', 'it took too long'), 'failed'), FINISH_MS);
-    } else {
-      this.ws.addEventListener('open', () => {
-        this.ws.send(JSON.stringify({ op: 'stop' }));
-        this.finishing = setTimeout(() => this.end(errorMessage('failed', 'it took too long'), 'failed'), FINISH_MS);
-      });
-    }
+      this.finishing = setTimeout(() => this.end(errorMessage('failed', 'it took too long')), FINISH_MS);
+    };
+    if (this.ws.readyState === WebSocket.OPEN) finish();
+    else this.ws.addEventListener('open', finish);
   }
 
   /** Throw the recording away. */
@@ -131,7 +125,7 @@ export class Recording {
     this.ctx = null;
   }
 
-  private end(error: string | null, code: string, text = ''): void {
+  private end(error: string | null, text = ''): void {
     if (this.done) return;
     this.done = true;
     clearTimeout(this.finishing);
@@ -139,6 +133,6 @@ export class Recording {
     this.ws.onclose = null;
     this.ws.close();
     if (error === null) this.ev.final(text);
-    else this.ev.fail(error, code);
+    else this.ev.fail(error);
   }
 }

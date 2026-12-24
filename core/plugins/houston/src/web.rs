@@ -11,6 +11,8 @@ use crate::http::{ApiError, App};
 
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 const BUNDLED: &str = "bundled";
+/// Files that need no sign-in: Chrome reads the manifest without cookies when it decides whether Houston can be installed.
+const OPEN: [&str; 4] = ["/manifest.webmanifest", "/icon.svg", "/icon-180.png", "/icon-512.png"];
 
 pub struct Web {
     /// `<state>/web`, which holds `current` and one folder per version.
@@ -60,10 +62,10 @@ fn file(body: Vec<u8>, name: &str, cache: &'static str) -> Response {
     res
 }
 
-/// Everything no route took: the page's files, for a signed-in browser.
+/// Everything no route took: the page's files, for a signed-in browser unless they are `OPEN`.
 pub async fn serve(State(app): State<Arc<App>>, method: Method, headers: HeaderMap, uri: Uri) -> Response {
     let path = uri.path();
-    if app.gate.may_read(&headers).is_err() {
+    if !OPEN.contains(&path) && app.gate.may_read(&headers).is_err() {
         return if wants_html(&headers) && method == Method::GET {
             Redirect::to(&app.gate.sign_in_url(path)).into_response()
         } else {

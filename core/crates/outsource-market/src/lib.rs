@@ -1,19 +1,23 @@
-//! One node's entry to the outsource market: runs bid rounds over the providers it reaches and keeps its own promises in memory.
+//! One node's entry to the outsource market: runs bid rounds over the providers it reaches and keeps its own promises, across restarts when given a folder.
 //! Undirected rounds close one at a time, so each bid sees the awards before it.
 
+mod jobs;
 mod score;
+mod store;
 #[cfg(test)]
 mod tests;
 
 use outsource_proto::{
     fold_type, raise, raise_msg, vocab, AwardArgs, BidArgs, Caller, DnuArgs, DisposeArgs, Envelope, Fact, Facts, Id, ImportArgs, Ingress, Msg, OfferArgs, OfferSet,
     Outcome, Phase, PresetAddArgs, PromiseId, PromiseRef, PromiseStatus, PropSet, PropertyAddArgs, ProviderId, ReviewArgs, RunStats, Scoring, SettleArgs,
-    StartedArgs, Step, TransferArgs, CPUS, EXEC, LEGS, MEM_MB, UTILIZATION,
+    RoomArgs, StartedArgs, Step, TransferArgs, CPUS, EXEC, LEGS, DEFAULT_EST_S, MEM_MB, RETURN, SPEED, STAGE, UTILIZATION, WAIT,
 };
 use score::{err_key, Ledger};
+use tokio::time::Instant;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
@@ -26,6 +30,16 @@ type Values = BTreeMap<String, f64>;
 const UNAVAILABLE: &str = "unavailable";
 /// A directed offer waits this long for its one provider, which may sit behind a slow link.
 const DIRECTED_WINDOW_MS: u64 = 300_000;
+/// A caller's offers this close together form one batch, whose spread over providers teaches
+/// their relative speed.
+const BATCH_GAP: Duration = Duration::from_secs(600);
+/// An ended promise is forgotten after as long as its provider keeps it.
+const PRUNE_AFTER_MS: u64 = 7 * 86_400_000;
+
+/// Wall-clock milliseconds, which mean the same after a restart.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
 
 fn window_ms(set: &OfferSet) -> u64 {
     if set.to.is_some() { set.window_ms.max(DIRECTED_WINDOW_MS) } else { set.window_ms }
@@ -46,6 +60,10 @@ struct Inner {
     promises: HashMap<PromiseId, Promise>,
     /// The `at` fact of the latest settle or import that named each id.
     holders: HashMap<Id, Fact>,
+    /// Where promises, holders and the ledger are kept, if they are.
+    dir: Option<PathBuf>,
+    /// No round opens yet: after a restart the providers have still to register.
+    closed: bool,
     ledger: Ledger,
     vocab: Vocab,
     /// Undirected promises waiting for their round, in order, and the one whose round is open.
@@ -55,6 +73,8 @@ struct Inner {
     waiting: Vec<PromiseId>,
     watchers: Vec<Watch>,
     pending: HashMap<String, (LinkId, oneshot::Sender<Envelope>)>,
+    /// Each caller session's open batch, named by its first promise, and when it last posted.
+    batches: HashMap<String, (PromiseId, Instant)>,
 }
 
 struct Prov {
@@ -84,22 +104,47 @@ struct Watch {
     promises: Vec<PromiseId>,
 }
 
+/// The skipped fields belong to a round, and a restart ends every round.
+#[derive(Serialize, Deserialize)]
 struct Promise {
+    /// Its place in the order the promises were posted.
+    seq: u64,
+    /// None on a promise kept by a build that did not record it, as is `started_ms`.
+    asked_ms: Option<u64>,
+    /// When the provider that holds it now took its job up.
+    started_ms: Option<u64>,
+    ended_ms: Option<u64>,
     set: OfferSet,
     v: u32,
-    contract: String,
     caller: Option<Caller>,
     weights: Values,
     phase: Phase,
+    #[serde(skip)]
     round: u32,
+    #[serde(skip)]
     eligible: BTreeSet<ProviderId>,
+    #[serde(skip)]
     bids: BTreeMap<ProviderId, Option<Values>>,
     /// Each provider that failed to stage this promise, with its reason, in order; no later round asks it.
     excluded: Vec<(ProviderId, String)>,
     /// Each provider the last round left out by its facts or versions, with the reason.
+    #[serde(skip)]
     left_out: Vec<String>,
-    /// The raw bid the award won with.
-    award: Option<Values>,
+    award: Option<Award>,
+    batch: Option<PromiseId>,
+    /// The provider that held the award when the caller cancelled. It is told again each time it
+    /// registers, because it may have been away.
+    cancelled_at: Option<ProviderId>,
+    /// The provider asked to take this award over from its holder, while it is asked.
+    #[serde(skip)]
+    moving: Option<ProviderId>,
+}
+
+/// The raw bid an award won with, and when it was awarded.
+#[derive(Serialize, Deserialize)]
+struct Award {
+    bid: Values,
+    at_ms: u64,
 }
 
 impl Promise {
@@ -134,16 +179,19 @@ fn holder(phase: &Phase) -> Option<&str> {
     }
 }
 
-fn contract_of(set: &OfferSet) -> String {
-    let step = set.steps.iter().find(|s| !s.is_placement()).or(set.steps.first()).expect("steps checked");
-    step.props.get("contract").cloned().unwrap_or_else(|| step.op.clone())
-}
-
 /// The property sets a step types its materials and outputs by.
 fn types_of(step: &Step) -> Vec<PropSet> {
     let staged = step.spec["stage"].as_object().into_iter().flat_map(|m| m.values());
     let typed = step.spec["typed"].as_array().into_iter().flatten();
     staged.chain(typed).filter_map(|item| serde_json::from_value(item["type"].clone()).ok()).collect()
+}
+
+fn promises_dir(dir: &Path) -> PathBuf {
+    dir.join("promises")
+}
+
+fn holders_file(dir: &Path) -> PathBuf {
+    dir.join("holders.json")
 }
 
 impl Market {
@@ -156,6 +204,8 @@ impl Market {
             providers: HashMap::new(),
             promises: HashMap::new(),
             holders: HashMap::new(),
+            dir: None,
+            closed: false,
             ledger: Ledger::default(),
             vocab: Vocab::seeded(),
             line: VecDeque::new(),
@@ -163,15 +213,45 @@ impl Market {
             waiting: Vec::new(),
             watchers: Vec::new(),
             pending: HashMap::new(),
+            batches: HashMap::new(),
         }));
         inner.lock().unwrap().me = Arc::downgrade(&inner);
         Market { inner }
     }
 
-    /// Keeps reliability, bias and spread in `file` across restarts.
-    pub fn keep(&self, file: PathBuf) -> std::io::Result<()> {
-        self.lock().ledger = Ledger::kept(file)?;
-        Ok(())
+    /// Keeps promises, holders and the track record in `dir` across restarts, and loads what is
+    /// there. No round opens until `open`.
+    pub fn keep(&self, dir: &Path) {
+        let g = &mut *self.lock();
+        g.ledger = Ledger::kept(dir.join("market.json"));
+        g.holders = store::read(&holders_file(dir));
+        g.promises = std::fs::read_dir(promises_dir(dir))
+            .into_iter()
+            .flatten()
+            .filter_map(|e| Some(e.ok()?.path()))
+            .filter(|f| f.extension().is_some_and(|x| x == "json"))
+            .filter_map(|f| match store::load(&f) {
+                Ok(p) => Some((f.file_stem()?.to_str()?.to_string(), p)),
+                // The file stays for a build that can read it.
+                Err(e) => {
+                    tracing::error!("{}: {e}; this promise is unknown here", f.display());
+                    None
+                }
+            })
+            .collect();
+        let mut open: Vec<(u64, PromiseId)> = g.promises.iter().filter(|(_, p)| matches!(p.phase, Phase::Open)).map(|(id, p)| (p.seq, id.clone())).collect();
+        open.sort();
+        g.line = open.into_iter().map(|(_, id)| id).collect();
+        g.dir = Some(dir.into());
+        g.closed = true;
+        g.prune();
+    }
+
+    /// Opens the rounds that `keep` held back, once the providers had time to register.
+    pub fn open(&self) {
+        let mut g = self.lock();
+        g.closed = false;
+        g.pump();
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -189,6 +269,10 @@ impl Market {
     pub fn detach(&self, link: LinkId) {
         let g = &mut *self.lock();
         g.links.remove(&link);
+        let gone: Vec<ProviderId> = g.providers.iter().filter(|(_, p)| p.link == Some(link)).map(|(id, _)| id.clone()).collect();
+        for p in g.promises.values_mut().filter(|p| p.moving.as_ref().is_some_and(|m| gone.contains(m))) {
+            p.moving = None;
+        }
         for p in g.providers.values_mut().filter(|p| p.link == Some(link)) {
             p.link = None;
         }
@@ -198,12 +282,12 @@ impl Market {
         for id in open {
             let down: Vec<ProviderId> = g.promises[&id].eligible.iter().filter(|e| g.providers.get(*e).is_none_or(|p| p.link.is_none())).cloned().collect();
             let p = g.promises.get_mut(&id).unwrap();
-            for d in down {
-                if !p.bids.contains_key(&d) {
-                    p.eligible.remove(&d);
-                }
+            let asked = p.eligible.len();
+            p.eligible.retain(|e| p.bids.contains_key(e) || !down.contains(e));
+            // A promise still in line asked nobody, so it has no round to close.
+            if p.eligible.len() < asked {
+                g.check_complete(&id);
             }
-            g.check_complete(&id);
         }
         g.pump();
     }
@@ -255,7 +339,11 @@ impl Market {
             self.lock().send(link, env.reply(&r));
         }
         if let Msg::Register(a) = msg {
-            let open = self.lock().open_awards(&a.provider);
+            let open = {
+                let g = self.lock();
+                g.resend_cancels(&a.provider);
+                g.open_awards(&a.provider)
+            };
             for id in open {
                 let m = self.clone();
                 tokio::spawn(async move { m.probe(&id).await });
@@ -278,7 +366,7 @@ impl Market {
                 ps.life
             }
             Answer::Lost => {
-                g.settle(id, &provider, Outcome::Broken { message: "provider lost the promise".into() });
+                g.take_back(id, &provider);
                 g.pump();
                 None
             }
@@ -325,6 +413,7 @@ impl Market {
                     for id in ids {
                         g.holders.remove(&id);
                     }
+                    g.save_holders();
                 }
                 Some(Msg::Raise(r)) => failure = Some(r.name),
                 _ => failure = Some(UNAVAILABLE.to_string()),
@@ -363,6 +452,7 @@ impl Market {
                             g.holders.insert(id.to_string(), f.clone());
                         }
                     }
+                    g.save_holders();
                     Msg::Return(v)
                 }
                 Some(Msg::Raise(r)) => Msg::Raise(r),
@@ -450,6 +540,12 @@ impl Inner {
         Some((provider, rx))
     }
 
+    fn resend_cancels(&self, pid: &str) {
+        for (id, p) in self.promises.iter().filter(|(_, p)| p.cancelled_at.as_deref() == Some(pid)) {
+            self.to_provider(pid, Some(p.v), &Msg::Cancel(PromiseRef { promise: id.clone() }));
+        }
+    }
+
     fn open_awards(&self, pid: &str) -> Vec<PromiseId> {
         let held = |p: &Promise| matches!(&p.phase, Phase::Awarded { provider } | Phase::Started { provider } if provider == pid);
         self.promises.iter().filter(|(_, p)| held(p)).map(|(id, _)| id.clone()).collect()
@@ -497,6 +593,10 @@ impl Inner {
                 ok()
             }
             Msg::Bid(a) => self.bid(a),
+            Msg::Room(a) => {
+                self.room(a);
+                return None;
+            }
             Msg::Started(StartedArgs { promise, provider }) => self.started(&promise, &provider),
             Msg::Settle(SettleArgs { promise, provider, outcome }) => {
                 if self.promises.contains_key(&promise) {
@@ -507,7 +607,7 @@ impl Inner {
                 }
             }
             Msg::Return(_) | Msg::Raise(_) | Msg::DoesNotUnderstand(_) => return None,
-            Msg::Status(_) | Msg::Dispose(_) | Msg::Import(_) | Msg::Transfer(_) | Msg::Award(_) | Msg::Event(_) => {
+            Msg::Status(_) | Msg::Dispose(_) | Msg::Import(_) | Msg::Transfer(_) | Msg::Award(_) | Msg::Event(_) | Msg::Release(_) => {
                 Msg::DoesNotUnderstand(DnuArgs { selector: env.selector.clone() })
             }
         })
@@ -530,11 +630,43 @@ impl Inner {
         true
     }
 
-    fn emit(&self, id: &str, life: Option<Value>) {
+    /// Keeps a promise's new phase, then tells the watchers.
+    fn publish(&self, id: &str) {
         let p = &self.promises[id];
-        let status = PromiseStatus { promise: id.into(), phase: p.phase.clone(), life, caller: p.caller.clone() };
+        if let Some(dir) = &self.dir {
+            store::write(&promises_dir(dir).join(format!("{id}.json")), p);
+        }
+        let status = PromiseStatus { promise: id.into(), phase: p.phase.clone(), life: None, caller: p.caller.clone() };
         for w in self.watchers.iter().filter(|w| w.promises.is_empty() || w.promises.iter().any(|p| p == id)) {
             self.send(w.link, Envelope::new(&self.name, &w.to, &Msg::Event(status.clone())));
+        }
+    }
+
+    fn save_holders(&self) {
+        if let Some(dir) = &self.dir {
+            store::write(&holders_file(dir), &self.holders);
+        }
+    }
+
+    /// Forgets each promise that ended long ago, and the results in its work dirs: its provider
+    /// deleted those, unless the job had a typed output.
+    fn prune(&mut self) {
+        let Some(dir) = &self.dir else { return };
+        let cutoff = now_ms().saturating_sub(PRUNE_AFTER_MS);
+        let old: Vec<PromiseId> = self.promises.iter().filter(|(_, p)| p.ended_ms.is_some_and(|e| e < cutoff)).map(|(id, _)| id.clone()).collect();
+        for id in &old {
+            if let Err(e) = std::fs::remove_file(promises_dir(dir).join(format!("{id}.json"))) {
+                tracing::warn!("forgetting {id}: {e}");
+            }
+            let p = self.promises.remove(id).expect("listed");
+            let typed = p.set.steps.iter().any(|s| s.spec["typed"].as_array().is_some_and(|t| !t.is_empty()));
+            if let (Phase::Settled { facts, .. }, false) = (&p.phase, typed) {
+                let in_work_dir = |f: &Fact| f.o.get("path").is_some_and(|at| at.contains(id.as_str()));
+                self.holders.retain(|_, f| !(in_work_dir(f) && facts.contains(f)));
+            }
+        }
+        if !old.is_empty() {
+            self.save_holders();
         }
     }
 
@@ -543,20 +675,62 @@ impl Inner {
     fn set_phase(&mut self, id: &str, phase: Phase) {
         let p = self.promises.get_mut(id).unwrap();
         let old = std::mem::replace(&mut p.phase, phase);
+        p.ended_ms = p.phase.is_final().then(now_ms);
+        match p.phase {
+            Phase::Started { .. } => p.started_ms = Some(now_ms()),
+            Phase::Open | Phase::Awarded { .. } => p.started_ms = None,
+            _ => {}
+        }
         if holder(&old).is_some() && holder(&p.phase).is_none() {
             self.line.extend(self.waiting.drain(..));
         }
         if !matches!(self.promises[id].phase, Phase::Open) && self.current.as_deref() == Some(id) {
             self.current = None;
         }
-        self.emit(id, None);
+        self.publish(id);
+        if self.promises[id].phase.is_final() {
+            if let Some(b) = self.promises[id].batch.clone() {
+                self.learn_batch(&b);
+            }
+            self.prune();
+        }
+    }
+
+    /// Once every promise of batch `b` is final, learns relative speed from the ones that ran
+    /// cleanly, per bottleneck, and forgets the batch. A job at the default estimate says nothing
+    /// about speed, nor does one that kept less than half a core busy: it waited on something else.
+    fn learn_batch(&mut self, b: &str) {
+        let members: Vec<&Promise> = self.promises.values().filter(|p| p.batch.as_deref() == Some(b)).collect();
+        if members.iter().any(|p| !p.phase.is_final()) {
+            return;
+        }
+        let mut by_axes: BTreeMap<Vec<outsource_proto::Axis>, Vec<score::Ran>> = BTreeMap::new();
+        for p in &members {
+            let Phase::Settled { provider, stats: Some(RunStats { cpu_s: Some(cpu_s), wall_s: Some(wall_s), .. }), error: None, .. } = &p.phase else { continue };
+            if p.set.est_s == DEFAULT_EST_S || *cpu_s < wall_s / 2.0 {
+                continue;
+            }
+            let Some(speed) = p.award.as_ref().and_then(|a| a.bid.get(SPEED)) else { continue };
+            by_axes.entry(p.set.axes()).or_default().push(score::Ran { provider, est: p.set.est_s, cpu_s: *cpu_s, speed: *speed });
+        }
+        let mut learned = false;
+        for (axes, ran) in &by_axes {
+            learned |= self.ledger.learn_batch(axes, ran);
+        }
+        if learned {
+            self.ledger.save();
+        }
+        for p in self.promises.values_mut().filter(|p| p.batch.as_deref() == Some(b)) {
+            p.batch = None;
+        }
     }
 
     fn fail(&mut self, id: &str, name: &str, message: &str) {
         self.set_phase(id, Phase::Failed { name: name.into(), message: message.into() });
     }
 
-    /// Fails with `NoBids`, naming each provider the round left out and each award that broke before.
+    /// Fails with `StagingFailed` when an award broke before its job started, else `NoBids`,
+    /// naming each provider the round left out and each award that broke.
     fn no_bids(&mut self, id: &str, why: &str) {
         let p = &self.promises[id];
         let earlier: Vec<String> = p.excluded.iter().map(|(p, m)| format!("{p} could not stage: {m}")).collect();
@@ -567,7 +741,8 @@ impl Inner {
         if !earlier.is_empty() {
             message += &format!("; earlier: {}", earlier.join("; "));
         }
-        self.fail(id, raise::NO_BIDS, &message);
+        let name = if earlier.is_empty() { raise::NO_BIDS } else { raise::STAGING_FAILED };
+        self.fail(id, name, &message);
     }
 
     /// The weights an offer's scoring names.
@@ -609,13 +784,23 @@ impl Inner {
                 set.start.push(f.clone());
             }
         }
-        let contract = contract_of(&set);
+        let batch = a.caller.as_ref().and_then(|c| c.session.clone()).map(|session| {
+            let now = Instant::now();
+            self.batches.retain(|_, (_, last)| now.duration_since(*last) <= BATCH_GAP);
+            let (batch, last) = self.batches.entry(session).or_insert_with(|| (id.clone(), now));
+            *last = now;
+            batch.clone()
+        });
+        let seq = self.promises.values().map(|p| p.seq).max().map_or(0, |s| s + 1);
         self.promises.insert(
             id.clone(),
             Promise {
+                seq,
+                asked_ms: Some(now_ms()),
+                started_ms: None,
+                ended_ms: None,
                 set,
                 v,
-                contract,
                 caller: a.caller,
                 weights,
                 phase: Phase::Open,
@@ -625,17 +810,20 @@ impl Inner {
                 excluded: vec![],
                 left_out: vec![],
                 award: None,
+                batch,
+                cancelled_at: None,
+                moving: None,
             },
         );
-        self.emit(&id, None);
+        self.publish(&id);
         self.enqueue(&id);
         Msg::Return(json!({ "promise": id }))
     }
 
     /// A directed round asks one provider, which no other round's bids depend on, so it opens at
-    /// once; every other round waits its turn in line.
+    /// once if any round may; every other round waits its turn in line.
     fn enqueue(&mut self, id: &str) {
-        if self.promises[id].set.to.is_some() {
+        if self.promises[id].set.to.is_some() && !self.closed {
             self.start_round(id);
         } else {
             self.line.push_back(id.into());
@@ -644,7 +832,7 @@ impl Inner {
 
     /// Opens the next rounds in line until one is waiting on bids.
     fn pump(&mut self) {
-        while self.current.is_none() {
+        while !self.closed && self.current.is_none() {
             let Some(id) = self.line.pop_front() else { return };
             if !self.promises.get(&id).is_some_and(|p| matches!(p.phase, Phase::Open)) {
                 continue;
@@ -655,9 +843,9 @@ impl Inner {
         }
     }
 
-    /// How many of each scarce consumable the awards held at `pid` use now.
+    /// How many of each scarce consumable the awards held at `pid`, or moving there, use now.
     fn in_use(&self, pid: &str, name: &str) -> u64 {
-        self.promises.values().filter(|p| holder(&p.phase) == Some(pid)).map(|p| p.set.resources.get(name)).sum()
+        self.promises.values().filter(|p| holder(&p.phase) == Some(pid) || p.moving.as_deref() == Some(pid)).map(|p| p.set.resources.get(name)).sum()
     }
 
     /// Why `pid` cannot take `set` until an award there ends: a declared consumable it has fully
@@ -666,6 +854,22 @@ impl Inner {
         set.resources.asked().filter(|(n, _)| ![CPUS, MEM_MB].contains(n)).find_map(|(name, want)| {
             let (have, used) = (*facts.consumables.get(name)?, self.in_use(pid, name));
             (used + want > have).then(|| format!("busy: {used} of {have} {name} in use"))
+        })
+    }
+
+    /// Whether `pid` may bid on `p`: `None` when the caller's filters or an earlier failure leave it
+    /// out, else why its version, facts or busy consumables stop it.
+    fn may_bid(&self, pid: &str, pr: &Prov, p: &Promise) -> Option<Result<(), String>> {
+        let wanted = !p.excluded.iter().any(|(b, _)| b == pid)
+            && p.set.place.as_ref().is_none_or(|pl| holds(&pr.props, pl))
+            && !p.set.omit.iter().any(|o| holds(&pr.props, o));
+        let ([lo, hi], v) = (pr.versions, p.v);
+        wanted.then(|| {
+            if !(lo..=hi).contains(&v) {
+                return Err(format!("speaks v{lo}..v{hi}, the offer is v{v}"));
+            }
+            pr.facts.admits(&p.set)?;
+            self.busy(pid, &pr.facts, &p.set).map_or(Ok(()), Err)
         })
     }
 
@@ -678,28 +882,19 @@ impl Inner {
         let (v, round) = (p.v, p.round);
         let window = window_ms(&p.set);
         let p = &self.promises[id];
-        // Providers the caller's filters keep, then those that speak the offer's version and whose
-        // facts let them bid; the rest are left out with the reason they would have declined.
         let (mut eligible, mut left_out) = (BTreeSet::new(), vec![]);
-        for (pid, pr) in &self.providers {
-            let wanted = pr.link.is_some()
-                && !p.excluded.iter().any(|(b, _)| b == pid)
-                && p.set.to.as_ref().is_none_or(|to| to == pid)
-                && p.set.place.as_ref().is_none_or(|pl| holds(&pr.props, pl))
-                && !p.set.omit.iter().any(|o| holds(&pr.props, o));
-            let [lo, hi] = pr.versions;
-            let admits = if (lo..=hi).contains(&v) { pr.facts.admits(&p.set) } else { Err(format!("speaks v{lo}..v{hi}, the offer is v{v}")) };
-            let admits = admits.and_then(|()| self.busy(pid, &pr.facts, &p.set).map_or(Ok(()), Err));
-            match admits {
-                _ if !wanted => {}
-                Ok(()) => {
+        for (pid, pr) in self.providers.iter().filter(|(pid, pr)| pr.link.is_some() && p.set.to.as_ref().is_none_or(|to| to == *pid)) {
+            match self.may_bid(pid, pr, p) {
+                None => {}
+                Some(Ok(())) => {
                     eligible.insert(pid.clone());
                 }
-                Err(why) => left_out.push(format!("{pid}: {why}")),
+                Some(Err(why)) => left_out.push(format!("{pid}: {why}")),
             }
         }
         let busy = left_out.iter().any(|w| w.contains(": busy: "));
-        self.promises.get_mut(id).unwrap().left_out = left_out;
+        let p = self.promises.get_mut(id).unwrap();
+        (p.left_out, p.eligible) = (left_out, eligible.clone());
         if eligible.is_empty() {
             if busy {
                 self.waiting.push(id.into());
@@ -710,10 +905,9 @@ impl Inner {
         }
         let set = self.promises[id].set.clone();
         for pid in &eligible {
-            let inbound = self.providers.iter().filter(|(q, pr)| *q != pid && self.providers[pid].reached_by(pid, &pr.routes)).map(|(q, _)| q.clone()).collect();
+            let inbound = self.inbound(pid);
             self.to_provider(pid, Some(v), &Msg::Offer(OfferArgs { set: set.clone(), promise: Some(id.into()), inbound, caller: None }));
         }
-        self.promises.get_mut(id).unwrap().eligible = eligible;
         let (me, id) = (self.me.clone(), id.to_string());
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(window)).await;
@@ -726,6 +920,11 @@ impl Inner {
         true
     }
 
+    /// The providers that can push to `pid`.
+    fn inbound(&self, pid: &str) -> Vec<ProviderId> {
+        self.providers.iter().filter(|(q, pr)| *q != pid && self.providers[pid].reached_by(pid, &pr.routes)).map(|(q, _)| q.clone()).collect()
+    }
+
     fn check_complete(&mut self, id: &str) {
         let p = &self.promises[id];
         if matches!(p.phase, Phase::Open) && p.eligible.iter().all(|e| p.bids.contains_key(e)) {
@@ -734,20 +933,31 @@ impl Inner {
         }
     }
 
-    /// What a bid costs under `weights`: its legs corrected by the provider's bias, their spread,
-    /// the provider's reliability, and the bid's utilization.
-    fn cost(&self, pid: &str, contract: &str, weights: &Values, bid: &Values) -> f64 {
+    /// A bid's seconds and their spread in doublings: the staging and return legs corrected by
+    /// the provider's bias, the run part of the exec leg by its learned slowdown.
+    fn time(&self, pid: &str, set: &OfferSet, bid: &Values) -> (f64, f64) {
         let (mut time, mut spread_sum) = (0.0, 0.0);
         for leg in LEGS {
-            let key = err_key(pid, leg, (leg == EXEC).then_some(contract));
-            let (t, spread) = self.ledger.correct(&key, bid.get(leg).copied().unwrap_or(0.0));
+            let raw = bid.get(leg).copied().unwrap_or(0.0);
+            let (t, spread) = if leg == EXEC {
+                let wait = bid.get(WAIT).copied().unwrap_or(0.0).min(raw);
+                ((raw - wait) * self.ledger.slowdown(pid, &set.axes()) + wait, 0.0)
+            } else {
+                self.ledger.correct(&err_key(pid, leg), raw)
+            };
             time += t;
             spread_sum += t * spread;
         }
+        (time, if time > 0.0 { spread_sum / time } else { 0.0 })
+    }
+
+    /// What a bid costs under `weights`: its corrected time and spread, and the bid's
+    /// utilization.
+    fn cost(&self, pid: &str, set: &OfferSet, weights: &Values, bid: &Values) -> f64 {
+        let (time, spread) = self.time(pid, set, bid);
         let view = score::View {
             time,
-            spread: if time > 0.0 { spread_sum / time } else { 0.0 },
-            reliability: self.ledger.reliability(pid),
+            spread,
             utilization: bid.get(UTILIZATION).copied().unwrap_or(1.0),
         };
         score::cost(weights, &view)
@@ -763,7 +973,7 @@ impl Inner {
             .iter()
             .filter_map(|(pid, b)| Some((pid, b.as_ref()?)))
             .filter(|(pid, _)| self.provider_link(pid).is_some())
-            .map(|(pid, raw)| (pid.clone(), raw.clone(), self.cost(pid, &p.contract, &p.weights, raw)))
+            .map(|(pid, raw)| (pid.clone(), raw.clone(), self.cost(pid, &p.set, &p.weights, raw)))
             .collect();
         if live.is_empty() {
             let silent: Vec<&str> = p.eligible.iter().filter(|e| !p.bids.contains_key(*e)).map(String::as_str).collect();
@@ -777,18 +987,23 @@ impl Inner {
         let (winner, raw, cost) = live[score::pick(&costs)].clone();
         tracing::info!("{id} for {} awarded to {winner} at cost {cost:.2} out of {} bids", p.who(), live.len());
         let (set, v) = (p.set.clone(), p.v);
-        self.promises.get_mut(id).unwrap().award = Some(raw);
+        let p = self.promises.get_mut(id).unwrap();
+        p.award = Some(Award { bid: raw, at_ms: now_ms() });
         let phase = Phase::Awarded { provider: winner.clone() };
         for (pid, _, _) in live.iter().filter(|l| l.0 != winner) {
             let ev = PromiseStatus { promise: id.into(), phase: phase.clone(), life: None, caller: None };
             self.to_provider(pid, Some(v), &Msg::Event(ev));
         }
-        self.to_provider(&winner, Some(v), &Msg::Award(AwardArgs { promise: id.into(), set }));
         self.set_phase(id, phase);
+        self.to_provider(&winner, Some(v), &Msg::Award(AwardArgs { promise: id.into(), set }));
     }
 
     fn bid(&mut self, a: BidArgs) -> Msg {
         let Some(p) = self.promises.get_mut(&a.promise) else { return unknown(&a.promise) };
+        if p.moving.as_deref() == Some(&a.provider) {
+            self.consider_move(&a.promise, &a.provider, a.values);
+            return ok();
+        }
         let open = matches!(p.phase, Phase::Open);
         if !open {
             tracing::info!("late bid from {} on {}, round closed", a.provider, a.promise);
@@ -822,6 +1037,10 @@ impl Inner {
                 let outcome = Outcome::Kept { facts: facts.clone(), sizes: sizes.clone(), listing: listing.clone(), stats: stats.clone(), error: error.clone() };
                 self.settle(id, provider, outcome)
             }
+            // The reply to a `release` was lost: the award is free, and the provider did not fail it.
+            Phase::Failed { name, .. } if name == raise::RELEASED => {
+                self.take_back(id, provider)
+            }
             Phase::Failed { message, .. } => self.settle(id, provider, Outcome::Broken { message: message.clone() }),
             Phase::Started { .. } => {
                 self.started(id, provider);
@@ -832,26 +1051,25 @@ impl Inner {
 
     /// Applies a settle from the provider holding the live award; anything else is stale and
     /// ignored. A job handed over (`Started`) and reported back is the result, whatever its exit.
-    /// One that broke after handover counts against the provider and goes to a fresh round that
-    /// may ask it again. One that broke before handover never ran: that provider is left out of
+    /// One that broke after handover goes to a fresh round that may ask the same provider again. One that broke before handover never ran: that provider is left out of
     /// the later rounds of this promise only.
     fn settle(&mut self, id: &str, provider: &str, outcome: Outcome) {
         let p = &self.promises[id];
-        let (Some(_), Some(bid)) = (holder(&p.phase).filter(|q| *q == provider), p.award.clone()) else { return };
+        let (Some(_), Some(bid)) = (holder(&p.phase).filter(|q| *q == provider), p.award.as_ref().map(|a| a.bid.clone())) else { return };
         let handed = matches!(p.phase, Phase::Started { .. });
-        let (contract, who) = (p.contract.clone(), p.who());
+        let who = p.who();
         match outcome {
             Outcome::Kept { facts, sizes, listing, stats, error } => {
-                self.ledger.count(provider, true);
                 if let Some(run) = &stats {
-                    self.learn(provider, &contract, &bid, run, error.is_none());
+                    self.learn(provider, &bid, run);
+                    self.ledger.save();
                 }
-                self.ledger.save();
                 for f in &facts {
                     if let Some((fid, _)) = f.as_at() {
                         self.holders.insert(fid.to_string(), f.clone());
                     }
                 }
+                self.save_holders();
                 match &error {
                     Some(e) => tracing::info!("{id} for {who} settled at {provider} with error: {e}"),
                     None => tracing::info!("{id} for {who} settled at {provider}"),
@@ -860,42 +1078,137 @@ impl Inner {
             }
             Outcome::Broken { message } => {
                 let p = self.promises.get_mut(id).unwrap();
-                p.award = None;
                 if handed {
                     tracing::info!("{provider} dropped {id} for {who} after handover, re-posting: {message}");
-                    self.ledger.count(provider, false);
-                    self.ledger.save();
                 } else {
                     tracing::info!("{provider} could not stage {id} for {who}, re-posting without it: {message}");
                     p.excluded.push((provider.into(), message));
                 }
-                self.set_phase(id, Phase::Open);
-                self.enqueue(id);
+                self.repost(id);
             }
         }
     }
 
-    /// Learns each measured leg against the bid: stage and return from every report, exec only
-    /// from a clean exit.
-    fn learn(&mut self, provider: &str, contract: &str, bid: &Values, run: &RunStats, clean: bool) {
-        for leg in LEGS.into_iter().filter(|l| *l != EXEC || clean) {
+    /// Posts again an award that `provider` does not have, through no failure of its own.
+    fn take_back(&mut self, id: &str, provider: &str) {
+        if holder(&self.promises[id].phase) == Some(provider) {
+            tracing::info!("{provider} does not have {id}, re-posting");
+            self.repost(id);
+        }
+    }
+
+    /// Takes an award back from its provider and gives the promise a fresh round.
+    fn repost(&mut self, id: &str) {
+        let p = self.promises.get_mut(id).unwrap();
+        (p.award, p.moving) = (None, None);
+        // Ends the last round, whose window may still be running.
+        p.round += 1;
+        p.eligible.clear();
+        p.bids.clear();
+        self.set_phase(id, Phase::Open);
+        self.enqueue(id);
+    }
+
+    /// Learns the staging and return legs against the bid. The exec leg is learned per batch.
+    fn learn(&mut self, provider: &str, bid: &Values, run: &RunStats) {
+        for leg in [STAGE, RETURN] {
             if let (Some(measured), Some(b)) = (run.leg(leg), bid.get(leg)) {
-                self.ledger.learn(err_key(provider, leg, (leg == EXEC).then_some(contract)), measured, *b);
+                self.ledger.learn(err_key(provider, leg), measured, *b);
             }
         }
+    }
+
+    /// Offers the awards held at other providers to `a.provider`, which has room: longest held
+    /// first, as many as fit the room together. A directed offer stays where it was sent.
+    fn room(&mut self, a: RoomArgs) {
+        let mut held: Vec<(u64, PromiseId)> = self
+            .promises
+            .iter()
+            .filter(|(_, p)| matches!(&p.phase, Phase::Awarded { provider } if *provider != a.provider) && p.moving.is_none() && p.set.to.is_none())
+            .filter_map(|(id, p)| Some((p.award.as_ref()?.at_ms, id.clone())))
+            .collect();
+        held.sort();
+        let (mut cpus, mut mem) = (a.cpus, a.mem_mb);
+        if !self.providers.contains_key(&a.provider) {
+            return;
+        }
+        let inbound = self.inbound(&a.provider);
+        for (_, id) in held {
+            let (pr, p) = (&self.providers[&a.provider], &self.promises[&id]);
+            // The provider grants all it has free within the range.
+            let range = p.set.resources.count(CPUS);
+            let (c, m) = (range.max().min(cpus).max(range.min()).max(1), p.set.resources.mem_mb());
+            if c > cpus || m > mem || self.may_bid(&a.provider, pr, p) != Some(Ok(())) {
+                continue;
+            }
+            (cpus, mem) = (cpus - c, mem - m);
+            tracing::info!("{} has room; asking it to take over {id}", a.provider);
+            let (set, v) = (p.set.clone(), p.v);
+            self.promises.get_mut(&id).unwrap().moving = Some(a.provider.clone());
+            self.to_provider(&a.provider, Some(v), &Msg::Offer(OfferArgs { set, promise: Some(id), inbound: inbound.clone(), caller: None }));
+        }
+    }
+
+    /// A bid to take over a held award moves it when the bidder can start now and finishes
+    /// sooner than the holder would. The holder gives it up only if it has not started it.
+    fn consider_move(&mut self, id: &str, to: &str, bid: Option<Values>) {
+        let p = &self.promises[id];
+        let better = |holder: &str, bid: &Values, award: &Award| {
+            let left = self.time(holder, &p.set, &award.bid).0 - now_ms().saturating_sub(award.at_ms) as f64 / 1000.0;
+            bid.get(WAIT).copied().unwrap_or(0.0) < 1.0 && self.time(to, &p.set, bid).0 < left
+        };
+        let ask = match (&p.phase, bid, &p.award) {
+            (Phase::Awarded { provider }, Some(bid), Some(award)) if better(provider, &bid, award) => Some((provider.clone(), bid, p.v)),
+            _ => None,
+        };
+        let release = Msg::Release(PromiseRef { promise: id.into() });
+        let Some((holder, bid, rx)) = ask.and_then(|(h, bid, v)| self.ask_provider(&h, &release, Some(v)).map(|rx| (h, bid, rx))) else {
+            return self.not_moved(id, to);
+        };
+        let (me, id, to) = (self.me.clone(), id.to_string(), to.to_string());
+        tokio::spawn(async move {
+            let released = matches!(rx.await.ok().and_then(|e| e.msg().ok()), Some(Msg::Return(Value::Bool(true))));
+            let Some(m) = me.upgrade() else { return };
+            let mut g = m.lock().unwrap();
+            match g.promises.get(&id).map(|p| &p.phase) {
+                Some(Phase::Awarded { provider }) if released && *provider == holder => g.moved(&id, &to, bid),
+                _ => g.not_moved(&id, &to),
+            }
+            g.pump();
+        });
+    }
+
+    fn moved(&mut self, id: &str, to: &str, bid: Values) {
+        tracing::info!("{id} moved to {to}, which has room");
+        let p = self.promises.get_mut(id).unwrap();
+        (p.moving, p.award) = (None, Some(Award { bid, at_ms: now_ms() }));
+        let (set, v) = (p.set.clone(), p.v);
+        self.set_phase(id, Phase::Awarded { provider: to.into() });
+        self.to_provider(to, Some(v), &Msg::Award(AwardArgs { promise: id.into(), set }));
+        // The old holder's consumables are free.
+        self.line.extend(self.waiting.drain(..));
+    }
+
+    /// Tells the bidder its bid did not win, so it stops counting it.
+    fn not_moved(&mut self, id: &str, to: &str) {
+        let p = self.promises.get_mut(id).unwrap();
+        p.moving = None;
+        let (phase, v) = (p.phase.clone(), p.v);
+        self.to_provider(to, Some(v), &Msg::Event(PromiseStatus { promise: id.into(), phase, life: None, caller: None }));
     }
 
     fn cancel(&mut self, id: &str) -> Msg {
-        let Some(p) = self.promises.get(id) else { return unknown(id) };
-        let v = p.v;
-        match p.phase.clone() {
-            Phase::Open => {}
-            Phase::Awarded { provider } | Phase::Started { provider } => {
-                self.to_provider(&provider, Some(v), &Msg::Cancel(PromiseRef { promise: id.into() }));
-            }
-            _ => return ok(),
+        let Some(p) = self.promises.get_mut(id) else { return unknown(id) };
+        if p.phase.is_final() {
+            return ok();
         }
+        let v = p.v;
+        p.cancelled_at = holder(&p.phase).map(Into::into);
+        let provider = p.cancelled_at.clone();
         self.fail(id, raise::CANCELLED, "cancelled by caller");
+        if let Some(provider) = provider {
+            self.to_provider(&provider, Some(v), &Msg::Cancel(PromiseRef { promise: id.into() }));
+        }
         ok()
     }
 
@@ -906,7 +1219,7 @@ impl Inner {
             return raise_msg("NotSettled", "review needs a settled promise");
         };
         let (provider, v) = (provider.clone(), p.v);
-        let learned: Vec<(String, f64, f64)> = a.scores.iter().filter_map(|(axis, score)| Some((err_key(&provider, axis, None), *score, *award.get(axis)?))).collect();
+        let learned: Vec<(String, f64, f64)> = a.scores.iter().filter_map(|(axis, score)| Some((err_key(&provider, axis), *score, *award.bid.get(axis)?))).collect();
         for (key, score, bid) in learned {
             self.ledger.learn(key, score, bid);
         }

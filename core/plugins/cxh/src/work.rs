@@ -40,7 +40,7 @@ fn doc_rule(doc: &Path) -> String {
     )
 }
 
-fn only_houston(who: &Who, what: &str) -> Done<()> {
+pub(crate) fn only_houston(who: &Who, what: &str) -> Done<()> {
     if who.houston {
         Ok(())
     } else {
@@ -69,6 +69,14 @@ impl App {
         let rpc = self.rpc().await?;
         let got = rpc.call("thread/list", json!({"parentThreadId": rec.thread, "limit": 100, "archived": false})).await?;
         Ok(got["data"].as_array().cloned().unwrap_or_default())
+    }
+
+    /// How many subagents of `rec` run now, or None when the server does not say.
+    pub async fn agents(&self, rec: &Record) -> Option<usize> {
+        if !rec.is_live() || self.attached().await.is_none() {
+            return Some(0);
+        }
+        Some(self.children(rec).await.ok()?.iter().filter(|t| t["status"]["type"] == "active").count())
     }
 
     /// One subagent of `rec`, by its thread id.
@@ -333,8 +341,10 @@ mod tests {
     }
 
     fn notice(app: &App, method: &str, params: Value) {
-        if let Some(crate::threads::Effect::Plan { thread, text }) = app.server.tracker.apply(&Notice { method: method.into(), params }) {
-            app.plan_moved(&thread, text);
+        match app.server.tracker.apply(&Notice { method: method.into(), params }) {
+            Some(crate::threads::Effect::Plan { thread, text }) => app.plan_moved(&thread, Some(text)),
+            Some(crate::threads::Effect::Said { thread, .. }) => app.plan_moved(&thread, None),
+            _ => {}
         }
     }
 

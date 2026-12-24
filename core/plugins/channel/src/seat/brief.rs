@@ -12,11 +12,13 @@ pub struct Facts<'a> {
     pub missed: i64,
     /// Whether the seat's own brief exists in the docs on this node.
     pub has_brief: bool,
+    /// A room seat whose people read the agent's own chat in Houston.
+    pub houston: bool,
 }
 
 pub fn brief(f: &Facts, lines: &[String]) -> String {
     let d = f.decl;
-    let mut out = if d.account == super::store::ROOM { room(f) } else { format!(
+    let mut out = if f.houston { houston(f) } else if d.account == super::store::ROOM { room(f) } else { format!(
         "You are the agent of one chat seat: {}/{} on {}, at level {}. Your scope is {}/{}.\n\
          Read {}/seat-sop.md{}.\n\
          Each new message in the chat is typed into your prompt as one line, \"[<server>/<chat>/<sender>, <level>] \u{21b3}<thread> <text>\". \
@@ -31,7 +33,9 @@ pub fn brief(f: &Facts, lines: &[String]) -> String {
         out.push_str(&format!("The agent before you was session {session} on {node}. Read the journals of your scope.\n"));
     }
     out.push_str(&missed(f.missed));
-    out.push_str("The messages waiting for you, oldest first:\n");
+    if !lines.is_empty() {
+        out.push_str("The messages waiting for you, oldest first:\n");
+    }
     for l in lines {
         out.push_str(l);
         out.push('\n');
@@ -53,6 +57,23 @@ fn room(f: &Facts) -> String {
          You are a persistent session: keep your session name, and never end the session. \
          Between messages, wait. The seat stops you after 4 idle hours and resumes this conversation on the next message.\n",
         d.scope, d.node, d.level, d.scope,
+    )
+}
+
+/// A Houston seat's brief: it has no room; Tony writes to the agent from Houston and reads its own chat there.
+fn houston(f: &Facts) -> String {
+    let (d, p) = (f.decl, f.project);
+    format!(
+        "You are the agent of a Houston seat: {p}/{}, on {}, at level {}. Your scope is {p}/{}.\n\
+         Read the scope's AGENTS.md first, before you act.\n\
+         Tony reads your own chat in Houston, so answer him in plain text in your reply, never with `channel post`. \
+         Each message he sends you from Houston is a plain turn of your conversation, his own words with nothing before them. \
+         A turn that begins `from <sender>: `, or a line \"[agent/<name>@<node>, <level>, session <id>] <text>\", comes from another agent, not Tony: weigh it under your scope's rules, and answer the sender with `channel post name=<name>@<node> text=<text>`. \
+         `channel patch kind=seat name={p}/{} action=settings` with `title`, `model` or `effort` renames this seat or changes what you run on; a new model or effort takes hold when the seat restarts you between turns. \
+         After each result or decision, post a journal in your scope tagged `journal` and `seat`. \
+         You are a persistent session: keep your session name, and never end the session. \
+         Between messages, wait. The seat puts you to sleep after 4 idle hours, or when Tony retires you in Houston, and resumes this conversation on his next message.\n",
+        d.scope, d.node, d.level, d.scope, d.scope,
     )
 }
 

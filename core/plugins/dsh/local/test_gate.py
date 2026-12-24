@@ -87,7 +87,8 @@ class GateTest(unittest.TestCase):
         self.assertEqual(json.loads(self.call("GET", "/status")[1])["state"], "stopped")
         self.assertEqual(self.call("POST", "/v1/chat/completions"), (200, "echo"))
         self.assertTrue(self.backend_up())
-        self.assertEqual(json.loads(self.call("GET", "/status")[1])["state"], "ready")
+        state = json.loads(self.call("GET", "/status")[1])
+        self.assertEqual((state["state"], state["active"]), ("ready", False))
         for _ in range(100):
             if not self.backend_up():
                 break

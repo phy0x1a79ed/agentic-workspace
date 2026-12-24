@@ -21,16 +21,12 @@ Tony, 2026-12-17: "I can't use the Claude app and Claude like remote control to 
 
 The build runs release by release. Tony, 2026-12-17: "just get something up and running. will need to iterate through use anyways".
 
-Topic now: **weekly-quotas**. Tony asked "can we have some alcor service to get the currently weekly quota's for each subscription?" and "some math would be helpful to actually tell me how much to speed up/slow down by?" The secretary could use the same figures.
+No interview topic is open.
 
-Checked on 2026-12-20. Alcor's roster already receives the harness allowances. Read them through `gateway nodes`. Four machines report the same Claude and Codex limits. Count each subscription once. OpenRouter reports a credit balance. Alcor can run Chrome in a container if another provider needs it.
+The other Events, artifacts and files questions belong to the redesign: "a redesign is underway dont worry about this".
 
-Tony chose adaptive daily budgets. Alcor's telemetry service provides the history and calculations for Houston and the secretary. The open question is where Tony wants to see the figures in Houston.
-
-Alcor's roster replaces the previous reading. Save a history to learn a typical week. On 2026-12-21 all four hosts reported the next reset on Saturday, December 26. Claude printed 3 pm and Codex reported 2:58:37 pm BC time. Keep each reset separate.
-
-State, 2026-12-20:
-- **Live:** awm release d7d0a511, with the fork link, the tree that goes round, joined waiting messages, Retire, maths and `basic` on every session's list. Houston runs on mizar as a core plugin at https://houston.tony-xy-liu.com; houston-node runs on mizar, altair, capella and lyra; stt runs on alcor as its own user with its own rootless Docker, signed in, "the dictation is ready". Cloud dev fd74055, release 11e0ca0. altair's plugin list was edited in place (its playbook would drop LOADOUT_WRITE); the copy before is `.awm/config.toml.pre-houston`. lyra's and capella's lists gained `cxh` and `houston-node` in place on 2026-12-20, with `DSH_OPENROUTER_PROVIDER = "morph/fp8"` in `[env]` as on mizar (copies `.awm/config.toml.pre-harnesses-20261220`); the cloud inventory holds neither, so a cloud awm_config run drops them.
+State, 2026-12-22:
+- **Live:** awm release 1c790fd8, with messages that go in between steps on Codex and DeepSeek, long agent messages cut to four lines, the sender on waiting messages, a context bar that drops at a compaction, a line per subagent start and end, the task on the working line, take-back, the messages between steps and the multiline scroll fix, server-side chat drafts, weekly quota tracking and the slash menu. Houston runs on mizar as a core plugin at https://houston.tony-xy-liu.com; houston-node runs on mizar, altair, capella and lyra; stt runs on alcor as its own user with its own rootless Docker, signed in, "the dictation is ready". Cloud dev fd74055, release 11e0ca0. altair's plugin list was edited in place (its playbook would drop LOADOUT_WRITE); the copy before is `.awm/config.toml.pre-houston`. lyra's and capella's lists gained `cxh` and `houston-node` in place on 2026-12-20, with `DSH_OPENROUTER_PROVIDER = "morph/fp8"` in `[env]` as on mizar (copies `.awm/config.toml.pre-harnesses-20261220`); the cloud inventory holds neither, so a cloud awm_config run drops them.
 - **The train:** page-backends' merge e8c15460 is reverted on release and dev (4c15b561). One test assertion that needs its private plugins (417d5925) returns with their rework.
 - **Checked live from an agent:** harness-cc `work` and `read`; `plan_answer` and `work_stop` refuse an agent; houston-node lists no verbs to agents; `basic mine` answers.
 - **Not checked live:** anything behind the sign-in: chat, Events, plans, Files, the terminal, voice and Machines through the page. They need Tony's passkey in a browser.
@@ -39,10 +35,13 @@ State, 2026-12-20:
 
 Run `scripts/train.sh <branch> <merge-message-file>` on mizar in the background. It shipped `bbe9061f` to all seven nodes. If a node fails at rollout, rerun `scripts/rollout.sh --restart <list> <sha>` from `projects/awm/dev`. Two trains cannot run at once.
 
-Give each parallel subagent its own worktree and branch, because they share this checkout otherwise. Rust tests run on capella in `~/tmp-75d8-test`, a detached worktree of awm with a warm build cache (11 GB in `~/.cache/awm-target/tmp-75d8-test`). It holds one commit at a time. Remove both when the support ends. The page's browser checks are in `~/.local/state/houston-tree-mock` on mizar.
+Run Rust builds and tests on altair. The page's browser checks are in `~/.local/state/houston-tree-mock` on mizar. The previous session left `~/tmp-75d8-test` and `~/.cache/awm-target/tmp-75d8-test` on capella for cleanup when Houston support ends.
 
 ## Waiting on the user
 
+- phone/bars: install Houston from Chrome's menu on the phone, and say whether the toolbar is gone.
+- Not confirmed by Tony: the scroll fix on his phone, and Take back on a live Codex or DeepSeek session.
+- Not checked live: a message that waits for a Codex session while cxh restarts, and a message to a busy DeepSeek session. A check needs a test session, which needs his OK.
 - weekly-quotas/display: where should Houston show the weekly figures?
 - The Retire button, live in d7d0a511. Tony: "cant retire session on houston, no button". The button was there but styled as a dim label, and it now has a border. That this was the cause is a guess. If he still sees none, ask which session: the button needs the session to be in Houston's list.
 - Whether the tree now shows gen3d/solver hanging off gen3d/topology.
@@ -52,7 +51,7 @@ Give each parallel subagent its own worktree and branch, because they share this
 
 ## Stack (top first)
 
-- weekly-quotas: the current topic, above.
+- weekly-quotas: the service is live. The display question is open.
   - display: decide where to show usage and pace.
 - capella-listing: seen 2026-12-20 from mizar. `reflection list_other` with `node: capella` printed each session three times, labelled capella, lyra and mizar, and answered "node capella is not in the catalogue". `harness-ds list` refused `node` minutes after dsh came up on lyra and capella. Not rechecked. Check that DeepSeek sessions there show in Houston and start from it: the setup was tested on each node, not through Houston.
 - inventory: the cloud inventory does not hold the plugin lists that were edited in place on altair, lyra and capella, so a cloud awm_config run drops them.
@@ -91,7 +90,6 @@ Give each parallel subagent its own worktree and branch, because they share this
     - Found: awm's `scopeview` service already has this as a Svelte page. Sentences cite down to table rows through question, figure, interpretation, point and prose. The page takes node, project and scope from its address.
     - Proposed: the tab frames that page for the session's scope, so it has one home and Houston follows its changes. Not checked: how it looks on a phone. Its panels sit side by side.
     - The service is switched off on mizar and altair (`.awm/enabled.json`), so it must be switched on again first. Why it is off is not known. The example study is on altair, `projects/cyanoverse/engcyc-visualizer`.
-- artifacts (later): "in the future we may want to replicate other parts of Claude, like the artifact system"
 
 ## Facts found
 
@@ -188,7 +186,13 @@ Give each parallel subagent its own worktree and branch, because they share this
 
 ## Workers
 
-The quota worker returned the history and pacing calculations for review. See `API.md` under Weekly quotas.
+No implementation workers are running. Browser checks for drafts covered switching devices and retrying an old message after a newer draft arrived.
+
+The Events review found that a review approval covers the text. Changing a linked file leaves that approval valid. Discuss which version a review of an HTML report should cover.
+
+Tony leads the GUI walkthrough with `houston-gui/redesign` in `awm/houston-gui` on mizar. Keep the redesign discussion there and the support queue here.
+
+Release `e2e36b29` shipped weekly quotas on alcor. See `API.md` under Weekly quotas.
 
 Release `bbe9061f` shipped the slash menu. All 18 Houston tests passed. Browser checks with a mock API covered Claude, Codex and DeepSeek. The menu omits project and synced skills. It leaves Claude's `/usage` disabled because only its headless form was verified.
 
@@ -196,11 +200,26 @@ Session journal-sync/plan reported on 2026-12-17: done, live in release 78566fd4
 
 ## Closed
 
+- chat/drafts: save unsent text on the Houston server.
+
 - weekly-quotas/patterns: let the usual weekly pattern shape the daily budget.
 
 - weekly-quotas/target-and-rates: target 100% by reset and show trailing 24-hour and 7-day rates.
 
 - slash-commands: pass commands through and grey out interactive commands.
+- chat/multiline-scroll: the chat follows its end as the message box changes height.
+- chat/unqueue: one button takes all waiting messages back into the message box.
+- chat/missing-narration: Claude's messages between steps show again.
+- chat/subagent-lines: a subagent's start and end show outside the fold.
+- chat/compact-and-task: `/compact` shows before its compaction, and the working line names the task.
+- events/organization, with artifacts and files: handed to the redesign.
+- phone/bars: the manifest and icons need no sign-in, so that Chrome can install Houston.
+- secretary/untagged: secretary/design made Tony's lines to the Secretary arrive as his own words.
+- chat/ghost-waiting: a message Claude took out of turn no longer stays waiting.
+- chat/mid-turn-delivery: Codex and DeepSeek take a waiting message when a step ends.
+- chat/long-agent-messages: an agent's message shows four lines, with Show all.
+- chat/waiting-sender: a waiting message from another agent shows as the agent's, and the context bar drops at a compaction.
+- browser-attach: a tab keeps its window when an agent joins it.
 
 - scope, front-end (tentative), cases/send-and-read, cases/images-and-files, names, cases/voice, cases/session-tree (first version), cases/files-and-terminal, cases/questions-plans-approvals, cases/subagents-and-status, cases/workspace-view, names/events, cases/model-and-effort, cases/new-session, cases/notification, cases/module-update, migrate-panel, deneb-endpoint, order, harness-side, layout, tree/layout, tree/active, columns, single-sign-in, tree/unlinked, replaced-summary (given in the chat, nothing to record)
 - tree/layout, tree/parents, tree/active, tree/unlinked: rows that bend into a ring, placed by cited, opened, started, then same scope.

@@ -2,7 +2,7 @@
 //! setup and at most one live session (DECISIONS § tool-review/channels, Seats).
 //!
 //! `open` and `close` take one explicit action each, with no default: create and remove, start
-//! and stop, claim and release. A seat lives on one node, and a call on another node goes
+//! and stop or sleep, claim and release. A seat lives on one node, and a call on another node goes
 //! there. `post`, `get` and `patch` reach the seat's chat as its host, for the seat's occupant
 //! or a trusted caller. A room seat is named `<project>/<scope>`, a bot-chat seat
 //! `<account>/<chat>`.
@@ -12,23 +12,27 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use awm_plugin_sdk::{Call, Level, VerbError};
+use futures_util::future::join_all;
 use serde_json::{json, Value};
 
 use super::backend;
 use crate::frame::{param, refuse, Action, Ask, Kind, Param};
-use crate::seat::store::{Decl, Seat, State, ROOM};
+use crate::seat::store::{Decl, Seat, State, HOUSTON, ROOM};
 use crate::seat::Host;
 
 const SESSION: Param = param("session", "string", "Seat: the session that moves in or out, by its `cc…` id or its harness id. Defaults to you.");
 const MESSAGE: Param = param("message_id", "string", "Chat: the message, by its platform id. Defaults to your latest line's.");
 const SEQ: Param = param("seq", "number", "A message's number, as history gives it.");
+/// Shared with the site's `front`, which `open` lists once.
+const FRONT: Param = param("front", "string", "Seat: `room` (the default), where its people read the agent in the room, or `houston`, where Tony reads the agent's own chat. Site: `public` (the public host, the default) or `portal` (this node's, behind its login).");
+const EFFORTS: [&str; 3] = ["low", "medium", "high"];
 
 const ACTIONS: &[Action] = &[
     Action {
         verb: "open",
         name: "create",
-        about: "make a room seat named `<project>/<scope>` on this node, with its room and link, at `level` (at most yours); bot-chat seats are declared in Ansible",
-        params: &[param("level", "string", "Seat: trusted, cooperative or untrusted. Defaults to yours.")],
+        about: "make a room seat named `<project>/<scope>` on this node, with its room and link, at `level` (at most yours), read at its `front`; bot-chat seats are declared in Ansible",
+        params: &[param("level", "string", "Seat: trusted, cooperative or untrusted. Defaults to yours."), FRONT],
         default: false,
         level: Level::Cooperative,
     },
@@ -43,11 +47,12 @@ const ACTIONS: &[Action] = &[
     },
     Action { verb: "close", name: "remove", about: "delete a room seat and end its link, after letting its occupant go", params: &[], default: false, level: Level::Trusted },
     Action { verb: "close", name: "stop", about: "stop the seat's agent; the seat stays, empty, with its link", params: &[], default: false, level: Level::Cooperative },
+    Action { verb: "close", name: "sleep", about: "stop the seat's agent keeping its conversation, as 4 idle hours do; the seat is asleep, and its next line resumes the agent", params: &[], default: false, level: Level::Cooperative },
     Action { verb: "close", name: "release", about: "the occupant stops being the seat's agent and runs on; the seat stays, empty, with its link", params: &[], default: false, level: Level::Cooperative },
     Action {
         verb: "post",
         name: "message",
-        about: "answer in the seat's chat as its host: `text` and `files`, in your latest line's thread or `thread`",
+        about: "answer in the seat's chat as its host: `text` and `files`, in your latest line's thread or `thread`; in a Houston seat, only Houston writes `text`, which reaches the agent as Tony's own words",
         params: &[param("text", "string", "The message."), param("files", "array", "Files on your node, by absolute path."), param("thread", "string", "Chat: the thread to answer in.")],
         default: true,
         level: Level::Untrusted,
@@ -69,6 +74,14 @@ const ACTIONS: &[Action] = &[
     Action { verb: "patch", name: "wake", about: "hand the seat's agent one line, `text`, as a chat message comes", params: &[param("text", "string", "The message.")], default: false, level: Level::Trusted },
     Action { verb: "patch", name: "reset", about: "clear the seat's start breaker and its missing-scope hold", params: &[], default: false, level: Level::Trusted },
     Action { verb: "patch", name: "admit", about: "let a held outside sender's messages through to the seat", params: &[], default: false, level: Level::Trusted },
+    Action {
+        verb: "patch",
+        name: "settings",
+        about: "set a room seat's `title`, which Houston shows, and the `model` and `effort` of its agent, which restarts on them between turns; for the seat's agent or a trusted caller",
+        params: &[param("title", "string", "Settings: the seat's display name."), param("model", "string", "Settings: the agent's model."), param("effort", "string", "Settings: low, medium or high.")],
+        default: false,
+        level: Level::Untrusted,
+    },
 ];
 
 /// How long another node's seat list is kept before it is read again.
@@ -131,25 +144,28 @@ impl SeatKind {
         row["occupant"] = row["session_id"].clone();
         row["session_name"] = json!(seat.decl.name);
         row["link"] = json!(if seat.is_room() { host.rooms.row(seat).map(|r| r.link).unwrap_or_else(|| seat.room_link.clone()) } else { String::new() });
-        row["room_open"] = json!(seat.is_room() && host.rooms.row(seat).is_some());
+        row["room_open"] = json!(host.rooms.row(seat).is_some());
         row["chat"] = json!(if seat.is_room() { "room".to_string() } else { seat.id() });
         row
     }
 
-    async fn rows(&self, call: &Call) -> Vec<Value> {
+    /// The rows of the seats here the caller sees: all of them, or only `named`.
+    async fn rows(&self, call: &Call, named: Option<&str>) -> Vec<Value> {
         let Some(host) = &self.host else { return vec![] };
         let me = call.caller_session().map(str::to_string);
         let sees_all = call.trusted() || me.is_none();
         let mut rows = vec![];
         for seat in host.seats.store.all().await {
-            if sees_all || me.as_deref() == Some(seat.session_id.as_str()) {
-                let public = host.seats.public(&seat).await;
-                let mut row = self.row(host, &seat, public);
-                if !seat.is_room() {
-                    row["social_link"] = host.link.status().await;
-                }
-                rows.push(row);
+            if named.is_some_and(|n| n != seat.name()) || !(sees_all || me.as_deref() == Some(seat.session_id.as_str())) {
+                continue;
             }
+            let public = host.seats.public(&seat).await;
+            let mut row = self.row(host, &seat, public);
+            row["last_line"] = host.seats.last_line(&seat).await;
+            if !seat.is_room() {
+                row["social_link"] = host.link.status().await;
+            }
+            rows.push(row);
         }
         rows
     }
@@ -170,6 +186,11 @@ impl SeatKind {
         }
         Ok(())
     }
+}
+
+/// Whether the call is Tony's through Houston: the plugin's own key says so, and no session stands behind it.
+fn from_houston(call: &Call) -> bool {
+    call.caller_plugin() == Some("houston") && call.caller_session().is_none()
 }
 
 /// Whether a caller at `level` may move another session, `target` (its `list_other` row), into
@@ -232,12 +253,16 @@ impl Kind for SeatKind {
         self.find(name).await.is_some() || self.elsewhere(call, name).await.is_some()
     }
 
+    /// Every seat the caller sees, from every seat host. A `name` lists that seat only, and one
+    /// this node hosts asks no other node.
     async fn list(&self, call: &Call) -> Vec<Value> {
-        let mut rows = self.rows(call).await;
-        if (call.trusted() || call.caller_session().is_none()) && !call.remote() {
+        let named = Some(crate::channel::text(&call.args, "name")).filter(|n| !n.is_empty());
+        let mut rows = self.rows(call, named.as_deref()).await;
+        if (call.trusted() || call.caller_session().is_none()) && !call.remote() && (named.is_none() || rows.is_empty()) {
             let here = call.ctx.env().node.clone();
-            for node in call.hub().nodes_with("channel").into_iter().filter(|n| *n != here) {
-                let Ok(out) = backend(call, "channel", "list", json!({"kind": "seat"}), Some(&node), 20).await else { continue };
+            let (others, named) = (call.hub().nodes_with("channel").into_iter().filter(|n| *n != here), named.as_deref());
+            let answers = join_all(others.map(|node| async move { backend(call, "channel", "list", json!({"kind": "seat", "name": named}), Some(&node), 20).await })).await;
+            for out in answers.into_iter().flatten() {
                 rows.extend(out["channels"].as_array().cloned().unwrap_or_default().into_iter().map(|mut r| {
                     if let Some(o) = r.as_object_mut() {
                         o.remove("kind");
@@ -267,6 +292,7 @@ impl Kind for SeatKind {
         let host = self.host()?.clone();
         match (ask.verb.as_str(), ask.action.as_str()) {
             ("patch", "wake" | "reset" | "admit") => upkeep(&host, seat, &ask).await,
+            ("patch", "settings") => self.settings(&ask, &host, seat).await,
             ("open", "start") => self.start(&ask, &host, seat).await,
             ("open", "claim") => self.claim(&ask, &host, seat).await,
             ("close", action) => self.close(&ask, &host, seat, action).await,
@@ -291,6 +317,10 @@ impl SeatKind {
         if ask.call.level() < wanted {
             return Err(VerbError::permission(format!("a {} session makes no seat above its own level, and this one asks for {level}", ask.call.level().as_str())));
         }
+        let front = ask.opt("front").unwrap_or_else(|| "room".into());
+        if !["room", HOUSTON].contains(&front.as_str()) {
+            return Err(refuse(format!("a seat's front is room or houston, not {front:?}")));
+        }
         let channel_id = format!("{project}:{}", scope.replace('/', ":"));
         if let Some(existing) = host.seats.store.get(ROOM, &channel_id).await {
             return Err(refuse(format!("seat {} exists already, on {}, with link {}; claim it or start it", existing.name(), existing.decl.node, existing.room_link)));
@@ -308,6 +338,7 @@ impl SeatKind {
             server_label: project.into(),
             chat_label: scope.into(),
             name: format!("seat:room/{project}/{scope}"),
+            front,
             ..Default::default()
         };
         let h = host.clone();
@@ -327,7 +358,7 @@ impl SeatKind {
         if seat.state != State::Empty {
             return Err(refuse(format!("seat {} is {} with session {}; `open claim` with `replace`, or `close stop` first", seat.name(), seat.state.as_str(), seat.session_id)));
         }
-        if seat.is_room() && host.rooms.row(&seat).is_none() {
+        if seat.has_room() && host.rooms.row(&seat).is_none() {
             if seat.room_link.is_empty() {
                 return Err(refuse(format!("seat {} has no room yet; `open create` makes it", seat.name())));
             }
@@ -338,7 +369,7 @@ impl SeatKind {
         let who = awm_plugin_sdk::holders::caller(&ask.call, "a seat start").map(|h| format!("{}@{}, {}, session {}", h.name, h.node, ask.call.level().as_str(), h.session)).unwrap_or_else(|_| format!("{}@{}", ask.call.caller_plugin().unwrap_or("agent"), ask.call.caller_node()));
         let text = ask.opt("text").unwrap_or_else(|| "The seat was started. Read your scope's journals, then wait for the chat.".into());
         let (h, key, line) = (host.clone(), seat.key(), format!("[agent/{who}] {text}"));
-        detached(async move { h.seats.take_line(&key, &line).await }).await;
+        detached(async move { h.seats.take_line(&key, &line, false).await }).await;
         let seat = host.seats.store.get(seat.account(), seat.channel()).await.unwrap_or(seat);
         let public = host.seats.public(&seat).await;
         Ok(json!({"seat": self.row(host, &seat, public), "started": true}))
@@ -346,7 +377,7 @@ impl SeatKind {
 
     async fn claim(&self, ask: &Ask, host: &Arc<Host>, seat: Seat) -> Result<Value, VerbError> {
         Self::may_manage(&ask.call, &seat, "claim")?;
-        if seat.is_room() && seat.room_link.is_empty() && host.rooms.row(&seat).is_none() {
+        if seat.has_room() && seat.room_link.is_empty() && host.rooms.row(&seat).is_none() {
             return Err(refuse(format!("seat {} has no room yet; `open create` makes it", seat.name())));
         }
         let me = ask.call.caller_session().map(str::to_string);
@@ -395,9 +426,10 @@ impl SeatKind {
                 tell(old.clone(), format!("[seat {name}] you no longer answer seat {name} (link {}). Any other seat you hold is unchanged.", seat.room_link)).await;
                 Ok(json!({"seat": name, "released": Some(old).filter(|o| !o.is_empty()), "link": seat.room_link}))
             }
-            "stop" => {
-                let old = detached(async move { h.seats.stop_agent(&key).await }).await.map_err(|e| VerbError::runtime(format!("the occupant did not stop: {e}")))?;
-                Ok(json!({"seat": name, "stopped": old, "link": seat.room_link}))
+            "stop" | "sleep" => {
+                let asleep = action == "sleep";
+                let old = detached(async move { h.seats.stop_agent(&key, asleep).await }).await.map_err(|e| VerbError::runtime(format!("the occupant did not stop: {e}")))?;
+                Ok(json!({"seat": name, "stopped": old, "asleep": asleep && old.is_some(), "link": seat.room_link}))
             }
             _ => {
                 if !seat.is_room() {
@@ -417,7 +449,56 @@ impl SeatKind {
         }
     }
 
+    async fn settings(&self, ask: &Ask, host: &Arc<Host>, seat: Seat) -> Result<Value, VerbError> {
+        Self::may_speak(&ask.call, &seat)?;
+        if !seat.is_room() {
+            return Err(refuse(format!("seat {} is a bot chat's, whose settings come from Ansible and the Ops board", seat.name())));
+        }
+        let (title, model, effort) = (ask.opt("title"), ask.opt("model"), ask.opt("effort"));
+        if let Some(e) = effort.as_deref().filter(|e| !EFFORTS.contains(e)) {
+            return Err(refuse(format!("effort is low, medium or high, not {e:?}")));
+        }
+        let h = host.clone();
+        let seat = detached(async move {
+            let key = seat.key();
+            let mut seat = Some(seat);
+            if let Some(t) = title {
+                seat = h.seats.update(&key, |s| s.title = t).await;
+            }
+            if let Some(s) = &seat {
+                let now = h.seats.pair(s);
+                let next = (model.unwrap_or_else(|| now.0.clone()), effort.unwrap_or_else(|| now.1.clone()));
+                if next != now {
+                    seat = h.seats.set_refresh(&key.0, &key.1, &next.0, &next.1).await;
+                }
+            }
+            seat
+        })
+        .await
+        .ok_or_else(|| refuse("the seat is gone"))?;
+        let public = host.seats.public(&seat).await;
+        Ok(json!({"seat": self.row(host, &seat, public)}))
+    }
+
+    /// A Houston seat's chat: Tony's `text` from Houston goes to its agent as his own words, and the agent answers in its own chat.
+    async fn houston_chat(&self, ask: &Ask, host: &Arc<Host>, seat: &Seat, verb: &str, action: &str) -> Result<Value, VerbError> {
+        if (verb, action) != ("post", "message") || !from_houston(&ask.call) || !super::room::paths(ask).is_empty() {
+            return Err(refuse(format!(
+                "seat {0} is a Houston seat: it has no room, takes only `post` of `text` from Houston, and its agent answers in its own chat; `channel patch kind=seat name={0} action=wake text=<text>` hands its agent a line",
+                seat.name()
+            )));
+        }
+        let (h, key, text) = (host.clone(), seat.key(), ask.text("text"));
+        if !detached(async move { h.seats.take_line(&key, &text, true).await }).await {
+            return Err(refuse(format!("seat {} is gone", seat.name())));
+        }
+        Ok(json!({"seat": seat.name(), "queued": true}))
+    }
+
     async fn room_chat(&self, ask: &Ask, host: &Arc<Host>, seat: &Seat, verb: &str, action: &str) -> Result<Value, VerbError> {
+        if seat.houston() {
+            return self.houston_chat(ask, host, seat, verb, action).await;
+        }
         let rooms = &host.rooms;
         let holder = rooms.holder(seat);
         let row = rooms.row(seat).ok_or_else(|| refuse(format!("seat {}'s room has ended; `open start` opens a fresh one", seat.name())))?;
@@ -485,7 +566,7 @@ async fn upkeep(host: &Arc<Host>, seat: Seat, ask: &Ask) -> Result<Value, VerbEr
             let who = awm_plugin_sdk::holders::caller(&ask.call, "a seat line").map(|c| format!("{}@{}, {}, session {}", c.name, c.node, ask.call.level().as_str(), c.session)).unwrap_or_else(|_| format!("{}@{}", ask.call.caller_plugin().unwrap_or("agent"), ask.call.caller_node()));
             let line = format!("[agent/{who}] {text}");
             detached(async move {
-                h.seats.take_line(&(account.clone(), channel.clone()), &line).await;
+                h.seats.take_line(&(account.clone(), channel.clone()), &line, false).await;
                 h.seats.store.get(&account, &channel).await
             })
             .await

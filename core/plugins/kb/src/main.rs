@@ -4,6 +4,8 @@
 //! Each search source keeps its own LanceDB database under `services/kb/lance/<source>/`, and
 //! search federates them in-process and asks peers over the hub. The model loads once here.
 
+mod vectors;
+
 use std::path::Path;
 use std::sync::Arc;
 
@@ -127,6 +129,7 @@ async fn run(awm_dir: &Path) -> anyhow::Result<()> {
     let svc = awm_kb_journals::register(svc, journals.clone());
     let svc = awm_kb_search::register(svc, Arc::new(search));
     let svc = awm_kb_transcripts::register(svc, transcripts.clone());
+    let svc = vectors::register(svc, journals.clone(), transcripts.clone());
     let start_ctx = ctx.clone();
     svc.on_start(async move {
         awm_kb_transcripts::start(&transcripts).await?;

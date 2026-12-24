@@ -34,7 +34,7 @@ use crate::sessions::{Session, Sessions};
 use crate::verbs::py_repr;
 
 pub const PERMISSION_MODES: [&str; 6] = ["acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"];
-/// High is the ceiling for any session this service starts or brings back.
+/// High is the ceiling for any session an agent starts or brings back.
 pub const EFFORTS: [&str; 3] = ["low", "medium", "high"];
 pub const OVER_CEILING: [&str; 2] = ["xhigh", "max"];
 /// The mode of a started session. A gated mode keys on its own name; every other session is a
@@ -498,6 +498,12 @@ pub struct Spec {
     pub brief_text: Option<String>,
 }
 
+/// Whether Tony himself started the session, through Houston. Reflection checks that and marks the call, and no
+/// other caller's mark counts.
+fn by_person(args: &Value, who: &Who) -> bool {
+    who.plugin.as_deref() == Some("reflection") && who.session.is_none() && args.get("_person") == Some(&Value::Bool(true))
+}
+
 /// Refuse an effort that is unknown or above the ceiling.
 pub fn check_effort(effort: &Value) -> Result<(), Refused> {
     match effort.as_str() {
@@ -511,6 +517,11 @@ pub fn check_effort(effort: &Value) -> Result<(), Refused> {
 
 /// Check a start's arguments and fill in cx's defaults. `args` is the verb's argument object.
 pub fn parse(args: &Value) -> Result<Spec, Refused> {
+    parse_for(args, false)
+}
+
+/// [`parse`], where a `person` may pick an effort above the ceiling.
+fn parse_for(args: &Value, person: bool) -> Result<Spec, Refused> {
     let empty = Object::new();
     let a = args.as_object().unwrap_or(&empty);
     let given = |k: &str| a.get(k).filter(|v| !v.is_null());
@@ -553,7 +564,9 @@ pub fn parse(args: &Value) -> Result<Spec, Refused> {
         _ => return refuse("model is not a model name"),
     };
     let effort = effort.unwrap_or(&Value::Null);
-    check_effort(effort)?;
+    if !(person && effort.as_str().is_some_and(|e| OVER_CEILING.contains(&e))) {
+        check_effort(effort)?;
+    }
     let effort = effort.as_str().unwrap_or_default().to_string();
     let permission = match given("permission") {
         None => None,
@@ -843,7 +856,7 @@ async fn start_inner<E: Effects>(fx: &E, args: &Value, who: &Who) -> Result<Valu
         if let Some(reason) = who_may_refusal(fx, w.peer.as_deref()) {
             return Err(Refused::new(reason));
         }
-        let mut spec = parse(&a)?;
+        let mut spec = parse_for(&a, by_person(&a, &w))?;
         ensure_starts_dir(fx.paths())?;
         refuse_unknown_caller(&w)?;
         if spec.strict_mcp {
@@ -904,6 +917,9 @@ async fn start_inner<E: Effects>(fx: &E, args: &Value, who: &Who) -> Result<Valu
     record.insert("remote_control".into(), json!(spec.remote_control));
     record.insert("model".into(), json!(spec.model));
     record.insert("effort".into(), json!(spec.effort));
+    if by_person(args, who) {
+        record.insert("by_person".into(), json!(true));
+    }
     record.insert("started_at".into(), json!(iso(now)));
     record.insert("started_epoch".into(), json!(now));
     record.insert("pinned".into(), json!(spec.pin));
@@ -1483,10 +1499,10 @@ pub async fn resume<E: Effects>(fx: &E, args: &Value, who: &Who) -> Value {
     resume_inner(fx, args, who).await.unwrap_or_else(|f| f.answer("resume"))
 }
 
-/// A job started above the ceiling stays down: resume carries its recorded effort back.
+/// A job started above the ceiling stays down unless Tony picked the effort: resume carries its recorded effort back.
 fn check_recorded_effort(rec: &Object) -> Result<(), Refused> {
     match text(rec.get("effort")) {
-        Some(e) if OVER_CEILING.contains(&e) => Err(Refused::new(format!(
+        Some(e) if OVER_CEILING.contains(&e) && !truthy(rec.get("by_person")) => Err(Refused::new(format!(
             "job was started at effort {e}, which is above the limit. High is the upper limit for any model. Start a new session instead."
         ))),
         _ => Ok(()),
@@ -1619,7 +1635,8 @@ async fn resume_retired<E: Effects>(
         let or_default = |key: &str, default: &str| {
             [a.get(key), r.get(key)].into_iter().flatten().find(|v| truthy(Some(v))).cloned().unwrap_or_else(|| json!(default))
         };
-        let mut spec = parse(
+        let own_effort = truthy(r.get("by_person")) && !truthy(a.get("effort"));
+        let mut spec = parse_for(
             &json!({
                 "name": name, "project": r.get("project"), "scope": r.get("scope"),
                 "model": or_default("model", "opus"), "effort": or_default("effort", "high"),
@@ -1627,6 +1644,7 @@ async fn resume_retired<E: Effects>(
                 "remote_control": r.get("remote_control").filter(|v| truthy(Some(v))).cloned().unwrap_or(json!(false)),
                 "brief": false,
             }),
+            own_effort,
         )?;
         spec.brief_text = text(r.get("brief_text")).map(str::to_string);
         Ok((spec, cwd))
@@ -3069,6 +3087,33 @@ mod tests {
         assert_eq!(pins_file(&w), json!(["feedface"]));
         let rec = read_lineage(&w.paths, RETIRED_ID).unwrap();
         assert_eq!((&rec["pinned"], &rec["model"], &rec["effort"]), (&json!(true), &json!("sonnet"), &json!("low")));
+    }
+
+    #[tokio::test]
+    async fn only_a_start_reflection_marks_as_tonys_passes_the_ceiling_and_it_resumes_there() {
+        let ask = || json!({"project": "awm", "scope": "demo", "effort": "max", "brief": false, "_person": true});
+        let reflection = || Who { plugin: Some("reflection".into()), ..Who::default() };
+        for who in [Who::default(), Who { plugin: Some("houston".into()), ..Who::default() }, Who { session: Some(id_of(PARENT_JOB)), mode: Mode::Ungated, ..reflection() }] {
+            let w = Fx::new();
+            assert!(reason(&start_as(&w, ask(), &who).await).contains("above the limit") && w.launched().is_empty(), "{who:?}");
+        }
+        let w = Fx::new();
+        assert!(refused(&start_as(&w, json!({"project": "awm", "scope": "demo", "effort": "max"}), &reflection()).await), "no mark");
+        let out = start_as(&w, ask(), &reflection()).await;
+        assert!(out["ok"] == json!(true) && w.flags(0).contains(&"--effort=max".to_string()), "{out}");
+        assert_eq!(read_lineage(&w.paths, &chosen_id(&w)).unwrap()["by_person"], json!(true));
+
+        for (by_person, comes_back) in [(true, true), (false, false)] {
+            let w = Fx::new();
+            relaunched(&w);
+            stopped_job(&w, CHILD_JOB, true, json!({"effort": "max", "by_person": by_person}));
+            assert_eq!(resume_job(&w, json!({"session_id": id_of(CHILD_JOB)})).await["ok"], json!(comes_back));
+            retired_transcript(&w, &w.projects().join("awm/demo"));
+            let rec = json!({"name": "seat", "mode": "worker", "session_id": RETIRED_ID, "effort": "max", "by_person": by_person});
+            write_lineage(&w.paths, RETIRED_ID, rec.as_object().unwrap()).unwrap();
+            assert!(refused(&resume_job(&w, json!({"session_id": RETIRED_ID, "effort": "xhigh"})).await), "a resume picks no level above high");
+            assert_eq!(resume_job(&w, json!({"session_id": RETIRED_ID})).await["ok"], json!(comes_back));
+        }
     }
 
     fn keep_answers(w: &World) {

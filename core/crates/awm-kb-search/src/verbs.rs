@@ -56,6 +56,7 @@ fn reader(call: &Call) -> Reader {
     Reader {
         node: call.remote().then(|| call.caller_node().to_string()),
         session: call.caller_session().filter(|_| !call.remote()).and_then(awm_plugin_sdk::ids::SessionId::checked),
+        name: call.caller.name.clone().filter(|_| !call.remote()),
         sight: Sight::of(call),
     }
 }

@@ -29,10 +29,11 @@ use crate::lane::{AnyLane, Host, Key, Lane, LaneError, Opener};
 use crate::paths::Paths;
 use crate::permission_mode::{walk_lock, WALK_WAIT};
 use crate::promises::{Change, Promises, APPLIED, FAILED};
+use crate::read;
 use crate::sender::{self, DeliverOpts, Delivery, DeliveryError, ResumeWatch, SendError, SendRequest, Sender};
 use crate::settings_guard::{self, Snapshot, TokioPace};
 use crate::target::{self, Resolve, ResolveError};
-use crate::transcript::Tail;
+use crate::transcript::{self, Tail};
 use crate::watcher::{self, LiveProbe};
 
 /// High is the ceiling for any session, whatever the model.
@@ -182,6 +183,16 @@ impl<L: Lane> Screen<L> {
 
     pub(crate) async fn press(&mut self, key: Key) -> Result<(), ControlError> {
         Ok(self.lane.press(key).await?)
+    }
+
+    /// What is typed in the prompt box, or `None` when no box shows. The daemon replays only the
+    /// latest output, which can hold part of a box, so any answer but an empty one is asked for again.
+    async fn typed(&mut self) -> Result<Option<String>, ControlError> {
+        let seen = guards::typed_in_prompt(&self.lane.read().await?);
+        if seen.as_deref() == Some("") || !self.lane.repaint().await? {
+            return Ok(seen);
+        }
+        Ok(guards::typed_in_prompt(&self.lane.read().await?))
     }
 
     /// Paste `text` where the cursor is, without submitting it.
@@ -1070,6 +1081,78 @@ async fn interrupt_on<E: Effects>(fx: &E, t: &Target, screen: &mut Screen<E::Lan
     let before = fx.status(t).await;
     screen.press(Key::Escape).await?;
     Ok(with(ok_for(t), json!({"status_before": before})))
+}
+
+// --- take back ---------------------------------------------------------------
+
+/// How long the transcript gets to show the messages that Up pulled out of the queue.
+const PULL_WAIT: Duration = Duration::from_secs(3);
+
+/// Take a person's waiting messages out of the target's queue: `texts`, oldest first. Up pulls every
+/// waiting message into the prompt, so an agent's message is typed again once the prompt is clear.
+pub async fn take_back<E: Effects>(fx: &E, job: Option<&str>, caller: Option<&str>) -> Result<Value, ControlError> {
+    let t = resolve(fx, job, caller).await?;
+    require_running(&t)?;
+    let Some(path) = transcript::path_for(fx.home(), t.session_id.as_deref().unwrap_or_default()).await else {
+        return Ok(refused(&t, "the session has no transcript here"));
+    };
+    let mut screen = fx.open_screen(&t).await?;
+    let pulled = pull_back(fx, &t, &path, &mut screen).await;
+    screen.close().await;
+    let pulled = match pulled? {
+        Ok(pulled) => pulled,
+        Err(no) => return Ok(no),
+    };
+    // A slash command that a promise waits on is an agent's.
+    let owed = fx.promises().read(t.pid).await.map(|p| p.text);
+    let (texts, agents): (Vec<_>, Vec<_>) = pulled.into_iter().partition(|m| read::from_person(m) && owed.as_deref() != Some(m.as_str()));
+    for text in &agents {
+        if let Err(e) = fx.deliver(&t, text, "an agent's waiting message", sender::ATTEMPTS).await {
+            tracing::error!("cch: a message to {} left its queue and did not go back in: {e}", t.label());
+        }
+    }
+    Ok(with(ok_for(&t), json!({"texts": texts})))
+}
+
+async fn pull_back<E: Effects>(fx: &E, t: &Target, path: &Path, screen: &mut Screen<E::Lane>) -> Result<Result<Vec<String>, Value>, ControlError> {
+    let _held = screen.hold().await?;
+    let _typing = sender::typing_lock(t.pid).lock_owned().await;
+    if let Some(no) = modal_refusal(fx, t, screen).await? {
+        return Ok(Err(no));
+    }
+    let unread = |e: std::io::Error| ControlError::Busy(format!("the transcript could not be read: {e}"));
+    if read::waiting(path).map_err(unread)? == 0 {
+        return Ok(Ok(vec![]));
+    }
+    match screen.typed().await?.as_deref() {
+        Some("") => {}
+        Some(_) => return Ok(Err(refused(t, "its terminal holds text that is not sent yet, which taking messages back would mix up"))),
+        None => return Ok(Err(refused(t, "its terminal shows no prompt right now; try again in a moment"))),
+    }
+    let from = std::fs::metadata(path).map_err(unread)?.len();
+    screen.press(Key::Up).await?;
+    let deadline = Instant::now() + PULL_WAIT;
+    let mut pulled = vec![];
+    while pulled.is_empty() && Instant::now() < deadline {
+        sleep(sender::CONFIRM_POLL).await;
+        pulled = read::pulled_back(path, from).map_err(unread)?;
+    }
+    // The entries are written together, but a read can fall between two of them.
+    sleep(sender::CONFIRM_POLL * 2).await;
+    pulled = read::pulled_back(path, from).map_err(unread)?;
+    // With the queue just taken up, Up recalls an old prompt instead, so the box is cleared either way.
+    let rows: usize = pulled.iter().flat_map(|m| m.lines()).map(|l| 1 + l.chars().count() / 20).sum();
+    for _ in 0..3 {
+        for _ in 0..2 * rows + 20 {
+            screen.press(Key::KillLine).await?;
+        }
+        sleep(sender::RETRY_BACKOFF).await;
+        if screen.typed().await?.as_deref() == Some("") {
+            return Ok(Ok(pulled));
+        }
+    }
+    tracing::error!("cch: the messages taken back from {} may still be in its prompt", t.label());
+    Ok(Ok(pulled))
 }
 
 // --- link --------------------------------------------------------------------
@@ -2345,6 +2428,68 @@ mod tests {
     }
 
     // --- interrupt ---
+
+    // --- take back ---
+
+    const RULE: &str = "────────────────────";
+
+    fn boxed(typed: &str) -> String {
+        format!("text\n{RULE}\n❯ {typed}\n{RULE}\n  ⏵⏵ bypass permissions on")
+    }
+
+    /// The other session with `waiting` in its queue. Up moves them all into the prompt when `there`.
+    fn queued_world(waiting: &[&str], there: bool) -> World {
+        let w = World::new();
+        w.s().status = "busy".into();
+        let dir = w.home.projects().join("p");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{}.jsonl", uuid(OTHER_JOB)));
+        let op = |op: &str, text: &str| json!({"type": "queue-operation", "operation": op, "timestamp": "2026-01-01T00:00:00Z", "content": text}).to_string() + "\n";
+        std::fs::write(&path, waiting.iter().map(|m| op("enqueue", m)).collect::<String>()).unwrap();
+        let screen = FakeScreen::new(&[&boxed("Press up to edit queued messages")]);
+        let popped: String = if there { waiting.iter().map(|m| op("popAll", m)).collect() } else { String::new() };
+        screen.on_press(move |key| {
+            if key == Key::Up {
+                use std::io::Write as _;
+                std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(popped.as_bytes()).unwrap();
+            }
+        });
+        w.set_screen(screen);
+        w
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn take_back_gives_a_persons_messages_and_puts_an_agents_back() {
+        let peer = "from sam@mizar [cx0a]: hi";
+        let w = queued_world(&["one", peer, "two\nlines"], true);
+        let other = sid(OTHER_JOB);
+        let out = take_back(&w, Some(&other), me_()).await.unwrap();
+        assert_eq!(out["texts"], json!(["one", "two\nlines"]), "{out}");
+        assert_eq!(w.typed(), [(OTHER_JOB.to_string(), peer.to_string(), sender::ATTEMPTS)]);
+        let presses = w.screen().presses();
+        assert!(presses[0] == Key::Up && presses[1..].iter().all(|k| *k == Key::KillLine) && presses.len() > 8);
+        assert!(w.screen().closed());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn take_back_gives_nothing_of_a_queue_just_taken_up_and_clears_the_recalled_prompt() {
+        let w = queued_world(&["one"], false);
+        let out = take_back(&w, Some(&sid(OTHER_JOB)), me_()).await.unwrap();
+        assert_eq!(out["texts"], json!([]), "{out}");
+        assert!(w.screen().presses().contains(&Key::KillLine));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn take_back_presses_nothing_with_an_empty_queue_or_a_draft_in_the_terminal() {
+        let w = queued_world(&[], true);
+        assert_eq!(take_back(&w, Some(&sid(OTHER_JOB)), me_()).await.unwrap()["texts"], json!([]));
+        assert!(w.screen().presses().is_empty());
+        let w = queued_world(&["one"], true);
+        w.set_screen(FakeScreen::new(&[&boxed("half a thought")]));
+        let out = take_back(&w, Some(&sid(OTHER_JOB)), me_()).await.unwrap();
+        assert!(out["ok"] == json!(false) && out["refused"] == json!(true), "{out}");
+        assert!(w.screen().presses().is_empty());
+    }
 
     // --- message ---
 

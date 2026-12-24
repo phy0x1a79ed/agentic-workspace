@@ -8,10 +8,8 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::time::Duration;
 
-use awm_harness::claude::records::session_by_pid;
-use awm_plugin_sdk::ids::{Platform, SessionId};
 use awm_harness::claude::ClaudeHome;
-use serde_json::{json, Value};
+use serde_json::json;
 
 use crate::gateway::{Call, Gateway};
 
@@ -33,7 +31,7 @@ pub struct Hog {
     pub pid: u32,
     pub rss_kb: u64,
     pub command: String,
-    /// The name of that session.
+    /// The name of that session, where its harness keeps one.
     pub session: Option<String>,
     /// The canonical id of that session.
     pub session_id: Option<String>,
@@ -109,14 +107,6 @@ pub async fn read_meminfo() -> (u64, u64) {
     tokio::fs::read_to_string("/proc/meminfo").await.map_or((0, 0), |t| parse_meminfo(&t))
 }
 
-fn rss_kb(pid: u32) -> u64 {
-    let Ok(text) = std::fs::read_to_string(format!("/proc/{pid}/status")) else { return 0 };
-    text.lines()
-        .find_map(|l| l.strip_prefix("VmRSS:"))
-        .and_then(|rest| rest.split_whitespace().next()?.parse().ok())
-        .unwrap_or(0)
-}
-
 fn command(pid: u32) -> String {
     let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else { return "?".into() };
     let text = String::from_utf8_lossy(&raw).replace('\0', " ");
@@ -128,51 +118,21 @@ fn command(pid: u32) -> String {
     }
 }
 
-fn text_of(v: Option<&Value>) -> Option<String> {
-    match v? {
-        Value::Null | Value::Bool(false) => None,
-        Value::String(s) => Some(s.clone()).filter(|s| !s.is_empty()),
-        other => Some(other.to_string()),
-    }
-}
-
-/// The name and canonical id of the Claude Code session at or above `pid`.
-pub fn owner(home: &ClaudeHome, mut pid: u32) -> (Option<String>, Option<String>) {
-    let mut seen = 0;
-    while pid > 1 && seen < 64 {
-        if let Some(rec) = session_by_pid(home, pid) {
-            let id = text_of(rec.get("sessionId")).and_then(|raw| SessionId::canonical_of_native(Platform::Claude, &raw));
-            return (text_of(rec.get("name")), id);
-        }
-        pid = awm_plugin_sdk::procfs::ppid(pid).unwrap_or(0);
-        seen += 1;
-    }
-    (None, None)
-}
-
 /// The `n` processes of this user with the most resident memory. Blocking reads of `/proc`.
 pub fn top_hogs(home: &ClaudeHome, n: usize) -> Vec<Hog> {
     use std::os::unix::fs::MetadataExt;
     // SAFETY: getuid cannot fail.
     let uid = unsafe { libc::getuid() };
-    let mut sizes: Vec<(u64, u32)> = std::fs::read_dir("/proc")
-        .map(|rd| {
-            rd.flatten()
-                .filter_map(|e| {
-                    let pid: u32 = e.file_name().to_str()?.parse().ok()?;
-                    (std::fs::metadata(e.path()).ok()?.uid() == uid).then(|| (rss_kb(pid), pid))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    sizes.sort_unstable_by(|a, b| b.cmp(a));
-    sizes
+    let mut procs = awm_procs::Scanner::new(home.clone()).scan();
+    procs.sort_unstable_by_key(|p| std::cmp::Reverse(p.rss));
+    procs
         .into_iter()
+        .filter(|p| std::fs::metadata(format!("/proc/{}", p.pid)).is_ok_and(|m| m.uid() == uid))
         .take(n)
-        .map(|(rss_kb, pid)| {
-            let (session, session_id) = owner(home, pid);
-            let in_jobs = awm_plugin_sdk::procfs::cgroup_unit(pid).is_some_and(|u| u.starts_with("awm-job-"));
-            Hog { pid, rss_kb, command: command(pid), session, session_id, in_jobs }
+        .map(|p| {
+            let (session, session_id) = p.owner.map(|o| (o.name, o.session)).unwrap_or_default();
+            let in_jobs = awm_plugin_sdk::procfs::cgroup_unit(p.pid).is_some_and(|u| u.starts_with("awm-job-"));
+            Hog { pid: p.pid, rss_kb: p.rss / 1024, command: command(p.pid), session, session_id, in_jobs }
         })
         .collect()
 }
@@ -191,7 +151,7 @@ pub fn render(node: &str, total_kb: u64, available_kb: u64, hogs: &[Hog]) -> Str
     )];
     for hog in hogs {
         let who = match &hog.session_id {
-            Some(id) => format!(", in session {id} ({})", hog.session.as_deref().unwrap_or("None")),
+            Some(id) => format!(", in session {id} ({})", hog.session.as_deref().unwrap_or("no name")),
             None => String::new(),
         };
         lines.push(format!("- pid {}, {}: {}{who}", hog.pid, gb(hog.rss_kb), hog.command));

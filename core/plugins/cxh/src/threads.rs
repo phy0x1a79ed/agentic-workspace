@@ -31,7 +31,7 @@ pub struct Draft {
     pub text: String,
 }
 
-/// A message sent while a turn runs, which the server holds until the turn ends.
+/// A message sent while a turn runs. The server holds it until the turn ends, or until a step ends and it is steered in.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Queued {
     /// The server's id of the entry. Messages that go in together share it, and `client_id`.
@@ -39,6 +39,8 @@ pub struct Queued {
     pub client_id: String,
     pub text: String,
     pub at: i64,
+    /// The running turn was handed a copy. An interrupt drops that copy, so the entry stays queued until the message shows.
+    pub steered: bool,
 }
 
 /// The longest output kept for one command, and the most commands kept per thread.
@@ -151,8 +153,12 @@ impl Live {
 /// What a notification asks the plugin to do beyond remembering it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
-    /// The agent proposed its plan with this text, or (None) a message ended the proposal.
-    Plan { thread: String, text: Option<String> },
+    /// The agent proposed its plan with this text.
+    Plan { thread: String, text: String },
+    /// A message went into the conversation. `copy` is its entry when it was steered in and still waits in the server's queue.
+    Said { thread: String, copy: Option<String> },
+    /// A step of `turn` ended while messages wait.
+    Step { thread: String, turn: String },
     /// The model's own todo list changed: `{id, subject, status}` rows for the board card.
     Todos { thread: String, items: Vec<Value> },
     Renamed { thread: String, name: String },
@@ -204,6 +210,18 @@ impl Tracker {
     /// A message went into the server's queue.
     pub fn enqueued(&self, thread: &str, queued: Queued) {
         self.change(thread, |l| l.queued.push(queued));
+        self.stir();
+    }
+
+    /// The server's queue, read whole.
+    pub fn recalled(&self, thread: &str, queued: Vec<Queued>) {
+        self.change(thread, |l| l.queued = queued);
+        self.stir();
+    }
+
+    /// An entry left the server's queue unsent.
+    pub fn dequeued(&self, thread: &str, entry: &str) {
+        self.change(thread, |l| l.queued.retain(|q| q.entry != entry));
         self.stir();
     }
 
@@ -286,9 +304,15 @@ impl Tracker {
                 self.change(&t, |l| {
                     (l.turn, l.drafts, l.last_turn) = (None, vec![], how);
                     l.cmds.iter_mut().filter(|c| c.ended.is_none()).for_each(|c| c.background = true);
+                    l.queued.iter_mut().for_each(|q| q.steered = false);
                 });
                 self.stir();
                 Some(Effect::TurnDone { thread: t })
+            }
+            // The server counts tokens once a model reply and the tools it called are done.
+            ("thread/tokenUsage/updated", Some(t)) => {
+                let turn = text(p, "turnId")?;
+                self.get(&t).is_some_and(|l| l.queued.iter().any(|q| !q.steered)).then_some(Effect::Step { thread: t, turn })
             }
             ("item/agentMessage/delta", Some(t)) => {
                 let (id, delta) = (text(p, "itemId")?, p["delta"].as_str()?);
@@ -331,14 +355,9 @@ impl Tracker {
                 let item = &p["item"];
                 let (id, client) = (text(item, "id"), text(item, "clientId"));
                 let at = item["completedAtMs"].as_i64().or(p["completedAtMs"].as_i64()).unwrap_or(0);
-                let plan = match item["type"].as_str() {
-                    Some("plan") => text(item, "text").filter(|t| !t.trim().is_empty()).map(Some),
-                    Some("userMessage") => Some(None),
-                    _ => None,
-                };
                 let (kind, exit, status) = (text(item, "type"), item["exitCode"].as_i64(), text(item, "status"));
                 let output = text(item, "aggregatedOutput");
-                let last_task = self.change(&t, |l| {
+                let (last_task, copy) = self.change(&t, |l| {
                     match kind.as_deref() {
                         Some("commandExecution") => {
                             let failed = status.is_some_and(|s| s != "completed") || exit.is_some_and(|c| c != 0);
@@ -354,13 +373,15 @@ impl Tracker {
                         _ => {}
                     }
                     l.drafts.retain(|d| Some(&d.id) != id.as_ref());
+                    let copy = l.queued.iter().find(|q| q.steered && Some(&q.client_id) == client.as_ref()).map(|q| q.entry.clone());
                     l.queued.retain(|q| Some(&q.client_id) != client.as_ref());
-                    kind.as_deref() == Some("commandExecution") && l.status == Status::Idle && l.cmds.iter().all(|c| c.ended.is_some())
+                    (kind.as_deref() == Some("commandExecution") && l.status == Status::Idle && l.cmds.iter().all(|c| c.ended.is_some()), copy)
                 });
                 self.stir();
-                match plan {
-                    Some(text) => Some(Effect::Plan { thread: t, text }),
-                    None => last_task.then_some(Effect::TurnDone { thread: t }),
+                match kind.as_deref() {
+                    Some("plan") => text(item, "text").filter(|t| !t.trim().is_empty()).map(|text| Effect::Plan { thread: t, text }),
+                    Some("userMessage") => Some(Effect::Said { thread: t, copy }),
+                    _ => last_task.then_some(Effect::TurnDone { thread: t }),
                 }
             }
             ("turn/plan/updated", Some(t)) => {
@@ -404,8 +425,10 @@ pub mod tests {
         let t = Tracker::default();
         let (mut seen, mut plans) = (vec![], vec![]);
         for n in notices(ASK) {
-            if let Some(Effect::Plan { thread, text }) = t.apply(&n) {
-                plans.push((thread, text));
+            match t.apply(&n) {
+                Some(Effect::Plan { thread, text }) => plans.push((thread, Some(text))),
+                Some(Effect::Said { thread, .. }) => plans.push((thread, None)),
+                _ => {}
             }
             if n.method == "thread/status/changed" {
                 let id = n.params["threadId"].as_str().unwrap();

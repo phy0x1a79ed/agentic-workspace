@@ -14,6 +14,7 @@ use crate::read::from_person;
 use crate::rpc::{Notice, Rpc};
 use crate::store::{Phase, Record};
 use crate::threads::{Queued, Status};
+use crate::work::only_houston;
 
 /// How long a compaction and the turns before it may take before the follow-up is given up.
 pub const COMPACT_WAIT: Duration = Duration::from_secs(1800);
@@ -68,6 +69,7 @@ impl App {
         ask["developerInstructions"] = json!(self.instructions(rec));
         let got = rpc.call("thread/resume", ask).await.map_err(|e| Fail::refused(format!("cannot bring the session back: {e}")))?;
         self.server.tracker.attached(&rec.thread, &got["thread"]["status"]);
+        self.recall_queue(rpc, &rec.thread).await;
         self.store.update(&rec.thread, |r| r.phase = Phase::Live);
         Ok(())
     }
@@ -122,13 +124,13 @@ impl App {
         Ok(json!({"ok": true, "submitted": true, "confirmed": "started", "text": body}))
     }
 
-    /// Put a message into the server's queue, which starts one turn per entry. A person's message joins
-    /// the person's message that waits last, so that all of them go in with the next turn.
+    /// Put a message into the server's queue, which starts one turn per entry if no step ends first. A person's
+    /// message joins the person's message that waits last, so that all of them go in together.
     async fn enqueue(&self, rpc: &Rpc, thread: &str, body: &str, input: Value) -> Done<()> {
         let _one = self.queue_lock.lock().await;
         let queued = self.server.tracker.get(thread).unwrap_or_default().queued;
         let text = body.to_string();
-        if let Some(last) = queued.last().filter(|q| from_person(&q.text) && from_person(body)) {
+        if let Some(last) = queued.last().filter(|q| !q.steered && from_person(&q.text) && from_person(body)) {
             let parts: Vec<&str> = queued.iter().filter(|q| q.entry == last.entry).map(|q| q.text.as_str()).chain([body]).collect();
             let joined = json!([{"type": "text", "text": parts.join("\n\n")}]);
             match rpc.call("thread/queue/update", json!({"threadId": thread, "queuedSubmissionId": last.entry, "input": joined})).await {
@@ -143,8 +145,55 @@ impl App {
         let client_id = uuid::Uuid::new_v4().to_string();
         let added = rpc.call("thread/queue/add", json!({"threadId": thread, "clientUserMessageId": client_id, "input": input})).await?;
         let entry = added["queuedSubmission"]["id"].as_str().unwrap_or_default().to_string();
-        self.server.tracker.enqueued(thread, Queued { entry, client_id, text, at: now_ms() });
+        self.server.tracker.enqueued(thread, Queued { entry, client_id, text, at: now_ms(), steered: false });
         Ok(())
+    }
+
+    /// Take the server's queue as the truth: this plugin forgets what waits when it restarts.
+    async fn recall_queue(&self, rpc: &Rpc, thread: &str) {
+        let _one = self.queue_lock.lock().await;
+        let listed = match rpc.call("thread/queue/list", json!({"threadId": thread})).await {
+            Ok(listed) => listed,
+            Err(e) => return tracing::warn!("cxh: what waits for {thread} is unknown: {e}"),
+        };
+        let field = |e: &Value, k: &str| e[k].as_str().unwrap_or_default().to_string();
+        let waiting = listed["data"].as_array().into_iter().flatten().map(|e| {
+            let texts: Vec<&str> = e["input"].as_array().into_iter().flatten().filter_map(|p| p["text"].as_str()).collect();
+            // The entry's id is a UUIDv7, which holds the time it was made.
+            let at = uuid::Uuid::parse_str(&field(e, "id")).ok().and_then(|id| id.get_timestamp()).map_or_else(now_ms, |t| {
+                let (secs, nanos) = t.to_unix();
+                secs as i64 * 1000 + i64::from(nanos) / 1_000_000
+            });
+            Queued { entry: field(e, "id"), client_id: field(e, "clientUserMessageId"), text: texts.join("\n\n"), at, steered: false }
+        });
+        self.server.tracker.recalled(thread, waiting.collect());
+    }
+
+    /// Hand the messages that wait to the running turn, which reads them before its next model request.
+    pub async fn steer_waiting(&self, thread: &str, turn: &str) {
+        let Some(rpc) = self.server.peek().await else { return };
+        let _one = self.queue_lock.lock().await;
+        let queued = self.server.tracker.get(thread).unwrap_or_default().queued;
+        for entry in queued.chunk_by(|a, b| a.entry == b.entry).filter(|e| !e[0].steered) {
+            let text = entry.iter().map(|q| q.text.as_str()).collect::<Vec<_>>().join("\n\n");
+            let mark = |steered| self.server.tracker.change(thread, |l| l.queued.iter_mut().filter(|q| q.entry == entry[0].entry).for_each(|q| q.steered = steered));
+            // The message can show before the answer to the call.
+            mark(true);
+            let ask = json!({"threadId": thread, "expectedTurnId": turn, "clientUserMessageId": entry[0].client_id, "input": [{"type": "text", "text": text}]});
+            if let Err(e) = rpc.call("turn/steer", ask).await {
+                tracing::info!("cxh: a message of {thread} waits for the next turn: {e}");
+                mark(false);
+                return;
+            }
+        }
+    }
+
+    /// Take the queued copy of a message that was steered in out of the server's queue.
+    pub async fn drop_copy(&self, thread: &str, entry: &str) {
+        let Some(rpc) = self.server.peek().await else { return };
+        if let Err(e) = rpc.call("thread/queue/delete", json!({"threadId": thread, "queuedSubmissionId": entry})).await {
+            tracing::warn!("cxh: a message of {thread} may go in twice: {e}");
+        }
     }
 
     pub async fn send(self: &Arc<Self>, args: &Value, who: &Who) -> Done {
@@ -181,6 +230,24 @@ impl App {
             self.release_queue(&rpc, &rec.thread).await;
         }
         Ok(json!({"ok": true, "interrupted": true}))
+    }
+
+    /// Take a person's waiting messages out of the server's queue.
+    pub async fn take_back(&self, args: &Value, who: &Who) -> Done {
+        only_houston(who, "take messages back")?;
+        let (rec, _) = self.visible(args, who)?;
+        let rpc = self.rpc().await?;
+        let _one = self.queue_lock.lock().await;
+        let mut texts = vec![];
+        for entry in self.live(&rec).queued.chunk_by(|a, b| a.entry == b.entry).filter(|e| !e[0].steered && from_person(&e[0].text)) {
+            let id = &entry[0].entry;
+            // An entry whose turn started meanwhile is not deleted.
+            if rpc.call("thread/queue/delete", json!({"threadId": rec.thread, "queuedSubmissionId": id})).await?["deleted"] == true {
+                self.server.tracker.dequeued(&rec.thread, id);
+                texts.extend(entry.iter().map(|q| q.text.clone()));
+            }
+        }
+        Ok(json!({"ok": true, "texts": texts}))
     }
 
     /// Start the turn of the next waiting message. After an interrupt the server holds its queue until told to.
@@ -497,7 +564,7 @@ pub mod tests {
     use crate::rpc::fake;
     use crate::threads::tests::notices;
     use crate::store::tests::{record, THREAD};
-    use crate::threads::Status;
+    use crate::threads::{Effect, Status};
 
     /// An app wired to a fake Codex server, which answers `thread/unarchive` as it does for a
     /// thread that was never archived.
@@ -530,6 +597,7 @@ pub mod tests {
             "thread/resume" => Ok(json!({"thread": {"status": {"type": "active", "activeFlags": []}}})),
             "thread/queue/add" => Ok(json!({"queuedSubmission": {"id": format!("e:{}", p["input"][0]["text"].as_str().unwrap())}})),
             "thread/queue/update" if p["queuedSubmissionId"] == "e:gone" => Err("no such entry".into()),
+            "thread/queue/delete" => Ok(json!({"deleted": p["queuedSubmissionId"] != "e:gone"})),
             _ => Ok(json!({})),
         }))
         .await;
@@ -538,11 +606,16 @@ pub mod tests {
         for text in ["one", "two", "three", "from sam@mizar [cx0a]: hi", "gone", "four"] {
             app.send_text(&rec, text).await.unwrap();
         }
-        let sent: Vec<String> = srv.calls.lock().unwrap().iter().filter(|c| c.0.starts_with("thread/queue/")).map(|c| format!("{} {}", &c.0[13..], c.1["input"][0]["text"].as_str().unwrap())).collect();
+        let sent: Vec<String> = srv.calls.lock().unwrap().iter().filter(|c| c.0.starts_with("thread/queue/") && c.0 != "thread/queue/list").map(|c| format!("{} {}", &c.0[13..], c.1["input"][0]["text"].as_str().unwrap())).collect();
         assert_eq!(sent, ["add one", "update one\n\ntwo", "update one\n\ntwo\n\nthree", "add from sam@mizar [cx0a]: hi", "add gone", "update gone\n\nfour", "add four"]);
         let waiting = app.live(&rec).queued;
         assert_eq!(waiting.iter().map(|q| q.text.as_str()).collect::<Vec<_>>(), ["one", "two", "three", "from sam@mizar [cx0a]: hi", "gone", "four"]);
         assert!(waiting[0].client_id == waiting[2].client_id && waiting[2].client_id != waiting[4].client_id);
+        let args = json!({"session_id": crate::store::tests::R9});
+        assert!(app.take_back(&args, &Who::default()).await.is_err(), "an agent takes nothing back");
+        let houston = Who { houston: true, ..Who::default() };
+        assert_eq!(app.take_back(&args, &houston).await.unwrap()["texts"], json!(["one", "two", "three", "four"]), "gone had started");
+        assert_eq!(app.live(&rec).queued.iter().map(|q| q.text.as_str()).collect::<Vec<_>>(), ["from sam@mizar [cx0a]: hi", "gone"]);
     }
 
     /// The server holds its queue after an interrupt.
@@ -557,12 +630,56 @@ pub mod tests {
         busy();
         app.interrupt(&args, &Who::default()).await.unwrap();
         assert_eq!(count(&srv, "thread/queue/start"), 0, "nothing waits");
-        app.server.tracker.enqueued(THREAD, Queued { entry: "e1".into(), client_id: "q1".into(), text: "one".into(), at: 5 });
+        app.server.tracker.enqueued(THREAD, Queued { entry: "e1".into(), client_id: "q1".into(), text: "one".into(), at: 5, steered: false });
         app.interrupt(&args, &Who::default()).await.unwrap();
         assert_eq!(srv.calls.lock().unwrap().last().unwrap().0, "thread/queue/start");
         app.server.tracker.change(THREAD, |l| (l.status, l.turn) = (Status::Idle, None));
         app.send_text(&rec, "two").await.unwrap();
         assert_eq!((count(&srv, "thread/queue/update"), count(&srv, "thread/queue/start"), count(&srv, "turn/start")), (1, 2, 0));
+    }
+
+    #[tokio::test]
+    async fn a_restarted_plugin_finds_the_messages_that_wait() {
+        let (_dir, app, _srv) = fixture_on(Arc::new(|m, _| match m {
+            "initialize" => Ok(json!({"userAgent": "x/0.178.0"})),
+            "thread/resume" => Ok(json!({"thread": {"status": {"type": "active", "activeFlags": []}}})),
+            "thread/queue/list" => Ok(json!({"data": [{"id": "01a2a4cd-2310-7081-b363-4154bce3d374", "clientUserMessageId": "q1", "input": [{"type": "text", "text": "one"}]}]})),
+            _ => Ok(json!({})),
+        }))
+        .await;
+        app.store.save(&record("launch-a", THREAD)).unwrap();
+        let (rpc, rec) = (app.rpc().await.unwrap(), app.store.get(THREAD).unwrap());
+        app.ensure_loaded(&rpc, &rec).await.unwrap();
+        let queued = Queued { entry: "01a2a4cd-2310-7081-b363-4154bce3d374".into(), client_id: "q1".into(), text: "one".into(), at: 1_798_061_237_008, steered: false };
+        assert_eq!(app.live(&rec).queued, [queued]);
+    }
+
+    /// The queued copy stays until the message shows, because an interrupt drops what a turn was handed.
+    #[tokio::test]
+    async fn a_waiting_message_goes_in_when_a_step_ends_and_an_interrupt_loses_none() {
+        let (_dir, app, srv) = fixture().await;
+        app.store.save(&record("launch-a", THREAD)).unwrap();
+        app.rpc().await.unwrap();
+        let tracker = &app.server.tracker;
+        let notice = |method: &str, params: Value| tracker.apply(&crate::rpc::Notice { method: method.into(), params });
+        let step = || notice("thread/tokenUsage/updated", json!({"threadId": THREAD, "turnId": "t1", "tokenUsage": {}}));
+        assert_eq!(step(), None, "nothing waits");
+        let wait = |entry: &str, client: &str, text: &str| tracker.enqueued(THREAD, Queued { entry: entry.into(), client_id: client.into(), text: text.into(), at: 5, steered: false });
+        wait("e1", "q1", "one");
+        wait("e1", "q1", "two");
+        wait("e2", "q2", "from sam@mizar [cx0a]: hi");
+        assert_eq!(step(), Some(Effect::Step { thread: THREAD.into(), turn: "t1".into() }));
+        app.steer_waiting(THREAD, "t1").await;
+        let steered: Vec<Value> = srv.calls.lock().unwrap().iter().filter(|c| c.0 == "turn/steer").map(|c| json!([c.1["expectedTurnId"], c.1["clientUserMessageId"], c.1["input"][0]["text"]])).collect();
+        assert_eq!(json!(steered), json!([["t1", "q1", "one\n\ntwo"], ["t1", "q2", "from sam@mizar [cx0a]: hi"]]));
+        assert_eq!(step(), None, "each is handed over once");
+        let houston = Who { houston: true, ..Who::default() };
+        assert_eq!(app.take_back(&json!({"session_id": crate::store::tests::R9}), &houston).await.unwrap()["texts"], json!([]), "it is on its way in");
+        let shown = notice("item/completed", json!({"threadId": THREAD, "item": {"type": "userMessage", "id": "u1", "clientId": "q1"}}));
+        assert_eq!(shown, Some(Effect::Said { thread: THREAD.into(), copy: Some("e1".into()) }));
+        notice("turn/completed", json!({"threadId": THREAD, "turn": {"id": "t1", "status": "interrupted"}}));
+        let left = tracker.get(THREAD).unwrap().queued;
+        assert_eq!(left.iter().map(|q| (q.entry.as_str(), q.steered)).collect::<Vec<_>>(), [("e2", false)]);
     }
 
     pub fn count(srv: &fake::Fake, method: &str) -> usize {

@@ -1,8 +1,8 @@
 //! `social.db` (`dao.py`): operators, a bot's synced history, mounts, quiet threads, and the
 //! seats' tables.
 //!
-//! The Python schema is v8. v9 adds the seat tables and v10 the seats' Remote Control columns,
-//! and nothing else: the keeper's tables and `social_accounts` stay, unread. Every query runs on the blocking pool, off the async loop.
+//! The Python schema is v8. v9 adds the seat tables and v10 the seats' Remote Control columns;
+//! v13 drops the retired keeper's tables. `social_accounts` stays, unread. Every query runs on the blocking pool, off the async loop.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
-pub const SCHEMA_VERSION: i64 = 12;
+pub const SCHEMA_VERSION: i64 = 13;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS social_accounts (
@@ -66,24 +66,6 @@ CREATE TABLE IF NOT EXISTS social_mounts (
     session_name TEXT NOT NULL DEFAULT '',
     mounted_at   TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (account, channel_id)
-);
-";
-
-const KEEPERS_V5: &str = "
-CREATE TABLE IF NOT EXISTS social_keepers (
-    seat         TEXT NOT NULL PRIMARY KEY,
-    node         TEXT NOT NULL,
-    job          TEXT NOT NULL,
-    spec_hash    TEXT NOT NULL DEFAULT '',
-    started_at   TEXT NOT NULL DEFAULT ''
-);
-";
-
-const KEEPER_STATE: &str = "
-CREATE TABLE IF NOT EXISTS social_keeper_state (
-    seat         TEXT NOT NULL PRIMARY KEY,
-    state        TEXT NOT NULL DEFAULT '{}',
-    updated_at   TEXT NOT NULL DEFAULT ''
 );
 ";
 
@@ -214,22 +196,20 @@ ALTER TABLE seat_registry ADD COLUMN remote_control INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE seat_registry ADD COLUMN rc_url TEXT NOT NULL DEFAULT '';
 ";
 
-/// The Python migrations, kept so a DB of any old version opens. Each is additive except
-/// 1 -> 2, which dropped a table v1 had and nothing since reads.
+/// The migrations, kept so a DB of any old version opens. Each is additive except 1 -> 2 and
+/// 12 -> 13, which drop tables nothing reads. The keeper's tables are no longer made on the way.
 fn migration(from: i64) -> String {
     match from {
         1 => "DROP INDEX IF EXISTS ux_social_messages_dedupe;\nDROP INDEX IF EXISTS ix_social_messages_channel;\nDROP TABLE IF EXISTS social_messages;\n".into(),
         2 => HISTORY.into(),
         3 => MOUNTS.into(),
-        4 => KEEPERS_V5.into(),
-        5 => "ALTER TABLE social_keepers ADD COLUMN seen_at TEXT NOT NULL DEFAULT '';\n".into(),
-        6 => KEEPER_STATE.into(),
         7 => QUIET.into(),
         // Every message the Python saw counts as routed, so the first resync replays none.
         8 => format!("{SEATS}INSERT OR IGNORE INTO seat_routed (account, channel_id, message_id, routed_at) SELECT account, channel_id, message_id, 0 FROM social_history;\n"),
         9 => SEATS_V10.into(),
         10 => SEATS_V11.into(),
-        11 => "ALTER TABLE social_mounts RENAME COLUMN job TO session_id;\nALTER TABLE social_keepers RENAME COLUMN job TO session_id;\nALTER TABLE seat_registry RENAME COLUMN job TO session_id;\nALTER TABLE seat_lines RENAME COLUMN job TO session_id;\n".into(),
+        11 => "ALTER TABLE social_mounts RENAME COLUMN job TO session_id;\nALTER TABLE seat_registry RENAME COLUMN job TO session_id;\nALTER TABLE seat_lines RENAME COLUMN job TO session_id;\n".into(),
+        12 => "DROP TABLE IF EXISTS social_keepers;\nDROP TABLE IF EXISTS social_keeper_state;\n".into(),
         _ => String::new(),
     }
 }
@@ -265,8 +245,7 @@ pub fn open_conn(path: &Path) -> anyhow::Result<Connection> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
     let from = match version(&conn)? {
         None if tables(&conn)? == 0 => {
-            conn.execute_batch(&format!("{SCHEMA}{HISTORY}{MOUNTS}{KEEPERS_V5}{KEEPER_STATE}{QUIET}{SEATS}{SEATS_V10}{SEATS_V11}"))?;
-            conn.execute_batch("ALTER TABLE social_keepers ADD COLUMN seen_at TEXT NOT NULL DEFAULT '';")?;
+            conn.execute_batch(&format!("{SCHEMA}{HISTORY}{MOUNTS}{QUIET}{SEATS}{SEATS_V10}{SEATS_V11}"))?;
             conn.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL);")?;
             conn.execute("INSERT INTO schema_version (version) VALUES (11)", [])?;
             11
@@ -626,8 +605,11 @@ impl History {
 mod tests {
     use super::*;
 
+    /// The retired keeper's tables, as a DB before v13 holds them.
+    const KEEPERS: &str = "CREATE TABLE social_keepers (seat TEXT NOT NULL PRIMARY KEY, job TEXT NOT NULL);\nCREATE TABLE social_keeper_state (seat TEXT NOT NULL PRIMARY KEY);\n";
+
     #[test]
-    fn a_fresh_db_is_current_and_a_v8_db_gains_only_the_seat_tables() {
+    fn a_fresh_db_is_current_and_a_v8_db_gains_the_seat_tables_and_loses_the_keepers() {
         let tmp = tempfile::tempdir().unwrap();
         let fresh = tmp.path().join("fresh.db");
         let c = open_conn(&fresh).unwrap();
@@ -639,8 +621,8 @@ mod tests {
         let old = tmp.path().join("old.db");
         {
             let c = Connection::open(&old).unwrap();
-            c.execute_batch(&format!("{SCHEMA}{HISTORY}{MOUNTS}{KEEPERS_V5}{KEEPER_STATE}{QUIET}")).unwrap();
-            c.execute_batch("ALTER TABLE social_keepers ADD COLUMN seen_at TEXT NOT NULL DEFAULT '';CREATE TABLE schema_version (version INTEGER NOT NULL);INSERT INTO schema_version VALUES (8);").unwrap();
+            c.execute_batch(&format!("{SCHEMA}{HISTORY}{MOUNTS}{KEEPERS}{QUIET}")).unwrap();
+            c.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL);INSERT INTO schema_version VALUES (8);").unwrap();
             c.execute("INSERT INTO social_mounts (account, channel_id, node, job) VALUES ('a', 'c', 'n', 'cc0a1b2c3d111122223333444455556666')", []).unwrap();
             c.execute("INSERT INTO social_history (account, channel_id, message_id) VALUES ('a', 'c', 'm1')", []).unwrap();
         }
@@ -648,7 +630,8 @@ mod tests {
         let c = open_conn(&old).unwrap();
         assert_eq!(version(&c).unwrap(), Some(SCHEMA_VERSION));
         let after: Vec<String> = c.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
-        assert!(before.iter().all(|t| after.contains(t)), "no table dropped");
+        let gone: Vec<&String> = before.iter().filter(|t| !after.contains(t)).collect();
+        assert_eq!(gone, ["social_keepers", "social_keeper_state"], "only the keeper's tables dropped");
         assert_eq!(c.query_row("SELECT count(*) FROM social_mounts", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
         assert_eq!(c.query_row("SELECT count(*) FROM seat_routed WHERE message_id = 'm1'", [], |r| r.get::<_, i64>(0)).unwrap(), 1, "seen messages are routed");
         drop(c);
@@ -662,8 +645,8 @@ mod tests {
         let p = tmp.path().join("v10.db");
         {
             let c = Connection::open(&p).unwrap();
-            c.execute_batch(&format!("{SCHEMA}{HISTORY}{MOUNTS}{KEEPERS_V5}{KEEPER_STATE}{QUIET}{SEATS}{SEATS_V10}")).unwrap();
-            c.execute_batch("ALTER TABLE social_keepers ADD COLUMN seen_at TEXT NOT NULL DEFAULT '';CREATE TABLE schema_version (version INTEGER NOT NULL);INSERT INTO schema_version VALUES (10);").unwrap();
+            c.execute_batch(&format!("{SCHEMA}{HISTORY}{MOUNTS}{KEEPERS}{QUIET}{SEATS}{SEATS_V10}")).unwrap();
+            c.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL);INSERT INTO schema_version VALUES (10);").unwrap();
             c.execute_batch("INSERT INTO seat_registry (account, channel_id, node, state, job, job_node, adopted, remote_control, rc_url, previous, breaker, missed) VALUES ('a', 'live', 'altair', 'occupied', 'cc0a1b2c3d111122223333444455556666', 'altair', 1, 1, 'u', '{\"job\":\"old\",\"node\":\"altair\"}', '{\"hold_until\":5.0}', 3);").unwrap();
             c.execute_batch("INSERT INTO seat_queue (account, channel_id, message_id, line, queued_at) VALUES ('a', 'live', 'm1', 'waiting', 7.0), ('gone', 'x', 'm2', 'orphan', 7.0);").unwrap();
         }
@@ -688,8 +671,8 @@ mod tests {
         let p = tmp.path().join("v9.db");
         {
             let c = Connection::open(&p).unwrap();
-            c.execute_batch(&format!("{SCHEMA}{HISTORY}{MOUNTS}{KEEPERS_V5}{KEEPER_STATE}{QUIET}{SEATS}")).unwrap();
-            c.execute_batch("ALTER TABLE social_keepers ADD COLUMN seen_at TEXT NOT NULL DEFAULT '';CREATE TABLE schema_version (version INTEGER NOT NULL);INSERT INTO schema_version VALUES (9);").unwrap();
+            c.execute_batch(&format!("{SCHEMA}{HISTORY}{MOUNTS}{KEEPERS}{QUIET}{SEATS}")).unwrap();
+            c.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL);INSERT INTO schema_version VALUES (9);").unwrap();
             c.execute("INSERT INTO seat_registry (account, channel_id, state, job) VALUES ('a', 'c', 'occupied', '')", []).unwrap();
         }
         let c = open_conn(&p).unwrap();

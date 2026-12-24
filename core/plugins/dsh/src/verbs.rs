@@ -58,21 +58,21 @@ const DSH: [(&str, &str, Option<u64>); 8] = [
     ("stop", "Stop the harness web server, ending live GUI connections. Sessions are persisted, so this loses no conversation. Idempotent. The supervision loop will not respawn it until start is called again.", Some(60)),
     ("restart", "Stop the harness and start it again \u{2014} e.g. to pick up an edited settings.yaml, which is read at startup.", Some(180)),
     ("url", "The mesh URL that opens the harness GUI. Behind awm's edge session, so it is usable only by someone who could log into awm.", None),
-    ("model", "The default model new sessions start on. With no arguments, report the current selection and the route's catalog. Given a model id, select it \u{2014} the harness watches its settings document, so this takes effect without a restart. This exists because the harness's own Settings UI is loopback-only: a browser on the mesh gets an in-memory settings mirror and the Models page reports that settings are unavailable.", Some(60)),
+    ("model", "The default model of a session made in the harness's own page, which each session's model change also moves. harness-ds default_model sets what a start gets. With no arguments, report the current selection and the route's catalog. Given a model id, select it \u{2014} the harness watches its settings document, so this takes effect without a restart. This exists because the harness's own Settings UI is loopback-only: a browser on the mesh gets an in-memory settings mirror and the Models page reports that settings are unavailable.", Some(60)),
     ("logs", "Tail the harness's stdout/stderr log.", None),
     ("respond", "Answer what a session waits on: allow or reject an approval, or pick the answer to a question. The harness's own page answers the same asks.", Some(30)),
 ];
 
-pub const CONTRACT_VERBS: [&str; 26] = [
+pub const CONTRACT_VERBS: [&str; 29] = [
     "platform", "resolve", "find", "status", "list", "send", "interrupt", "start", "stop", "resume", "set", "compact", "models",
     "allowance", "pending", "revive_pinned", "revive_report", "live_session_ids", "mcp", "read", "plan", "plan_answer", "plan_mode", "work",
-    "work_output", "work_stop",
+    "work_output", "work_stop", "take_back", "account", "default_model",
 ];
 
 /// The optional parts of harness@1 dsh serves.
 /// `work_output` is left out: the fork shows a client no output of a background command.
-pub const CAPABILITIES: [&str; 14] =
-    ["models", "allowance", "shared_process", "pending", "revive_pinned", "revive_report", "live_session_ids", "mcp", "read", "plan", "plan_answer", "plan_mode", "work", "work_stop"];
+pub const CAPABILITIES: [&str; 17] =
+    ["models", "allowance", "shared_process", "pending", "revive_pinned", "revive_report", "live_session_ids", "mcp", "read", "plan", "plan_answer", "plan_mode", "work", "work_stop", "take_back", "account", "default_model"];
 
 /// Every argument `start` honours. reflection refuses any other by name.
 pub const START_OPTIONS: [&str; 15] = [
@@ -115,7 +115,11 @@ fn contract_params(verb: &str) -> Value {
         ),
         "resume" => target_plus(&[("prompt", "string")]),
         "set" => target_plus(&[("model", "string"), ("effort", "string"), ("name", "string"), ("cwd", "string"), ("brief", "string")]),
-        "models" | "allowance" | "pending" | "revive_pinned" | "revive_report" | "live_session_ids" => json!([]),
+        "default_model" => json!([
+            {"name": "model", "type": "string", "required": true, "description": "An id from `models`."},
+            pd("effort", "string", "A level the model takes. Left out, the saved one stays when the model takes it."),
+        ]),
+        "models" | "allowance" | "account" | "pending" | "revive_pinned" | "revive_report" | "live_session_ids" => json!([]),
         "mcp" => target_plus(&[("action", "string"), ("server", "string")]),
         "read" => json!([
             {"name": "session_id", "type": "string", "required": true, "description": "The session to read, live or stopped."},
@@ -146,6 +150,7 @@ fn contract_params(verb: &str) -> Value {
             {"name": "session_id", "type": "string", "required": true, "description": "The session."},
             {"name": "id", "type": "string", "required": true, "description": "The id of the work to stop, from `work`."},
         ]),
+        "take_back" => json!([{"name": "session_id", "type": "string", "required": true, "description": "The session."}]),
         "compact" => target_plus(&[("followup", "string"), ("delay_ms", "integer")]),
         _ => unreachable!("{verb} is no contract verb"),
     }
@@ -181,6 +186,9 @@ pub fn specs() -> Vec<Spec> {
             "work" => "The session's todos, its subagents and its background commands. Never writes.".into(),
             "work_output" => "A background command's output. The fork shows a client none, so it answers unsupported.".into(),
             "work_stop" => "Interrupt a continuable subagent. Only the plugin houston may call it. A background command cannot be stopped.".into(),
+            "take_back" => "Take a person's waiting messages out of the session's queue, and give their `texts`. An agent's stay. Only the plugin houston may call it.".into(),
+            "account" => "Whether OpenRouter takes this node's key, the credit left, the default model, and what the local model's engine does. For a plugin.".into(),
+            "default_model" => "Set the model and effort a start gets when it names none. Only the plugin houston may call it.".into(),
             _ => format!("Harness contract verb `{verb}` for DeepSeek harness sessions."),
         },
         params: contract_params(verb),
@@ -364,6 +372,14 @@ impl App {
             }
             "models" => Ok(json!({"ok": true, "models": s.catalogue.models(s.paths.openrouter_key()).await})),
             "allowance" => Ok(json!({"ok": true, "allowance": s.catalogue.allowance(s.paths.openrouter_key()).await})),
+            "account" => Ok(s.catalogue.account(s.paths.openrouter_key()).await),
+            "default_model" => {
+                let Some(model) = text(args.get("model")) else { return Ok(contract::refusal("default_model needs a model")) };
+                Ok(match s.catalogue.set_default_model(&model, text(args.get("effort")).as_deref()) {
+                    Ok(now) => json!({"ok": true, "default_model": now.model, "default_effort": now.effort}),
+                    Err(why) => contract::refusal(why),
+                })
+            }
             "pending" => Ok(s.pending()),
             "live_session_ids" => s.live_session_ids().await,
             "mcp" => Ok(s.mcp(args, fork_pid)),
@@ -374,6 +390,7 @@ impl App {
             "work" => s.work(args, who).await,
             "work_output" => Ok(Sessions::work_output()),
             "work_stop" => s.work_stop(args, who).await,
+            "take_back" => s.take_back(args, who).await,
             "revive_pinned" => Ok(self.revive().await),
             "revive_report" => Ok(self.revive_report()),
             other => Ok(contract::refusal(format!("harness-ds has no verb {other}"))),

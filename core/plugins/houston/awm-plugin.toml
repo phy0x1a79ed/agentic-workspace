@@ -20,9 +20,12 @@ verbs = ["status"]
 name = "basic"
 major = 1
 level = "public"
-verbs = ["ask", "edit", "file", "mine", "show", "withdraw"]
+verbs = ["ask", "continue", "edit", "file", "mine", "show", "withdraw"]
 
 [tool.verb.ask]
+identity = true
+
+[tool.verb.continue]
 identity = true
 
 [tool.verb.edit]
@@ -48,7 +51,7 @@ platform = ["linux"]
 
 [[calls]]
 contract = "harness@1"
-verbs = ["list", "read", "send", "interrupt", "resume", "plan", "plan_answer", "plan_mode", "work", "work_output", "work_stop"]
+verbs = ["list", "read", "send", "interrupt", "resume", "plan", "plan_answer", "plan_mode", "work", "work_output", "work_stop", "take_back", "account", "default_model", "private"]
 soft = true
 
 [[calls]]
@@ -57,9 +60,15 @@ verbs = ["models", "start_other", "stop"]
 emits = ["sessions"]
 soft = true
 
+# Channel's seats, which Houston lists, writes to, renames and puts to sleep. The seat engine alone starts and wakes their agents.
+[[calls]]
+tool = "channel"
+verbs = ["list", "post", "close", "get", "patch"]
+soft = true
+
 [[calls]]
 tool = "journal"
-verbs = ["fetch", "lineage", "reads"]
+verbs = ["fetch", "lineage", "reads", "session_parent", "vectors"]
 soft = true
 
 # alcor's open approval requests, for the Events list.
@@ -68,17 +77,23 @@ tool = "operations"
 verbs = ["open_requests"]
 soft = true
 
-# alcor's machine samples and roster, for the Machines page. The verbs answer this plugin and the plugins of alcor only.
+# alcor's machine samples and roster, for the Systems page. The verbs answer this plugin and the plugins of alcor only.
 [[calls]]
 tool = "telemetry"
-verbs = ["fleet", "metrics"]
+verbs = ["fleet", "history"]
+soft = true
+
+# The outsourced jobs that each node's own market holds.
+[[calls]]
+tool = "outsource"
+verbs = ["jobs"]
 soft = true
 
 # Each node's files and terminal, with no one else to call them. Soft: a node without it only
 # shows no Files module.
 [[calls]]
 tool = "houston-node"
-verbs = ["list", "text", "raw", "changes", "diff", "write", "mkdir", "rename", "delete", "upload"]
+verbs = ["list", "text", "raw", "upload", "shell"]
 sessions = ["terminal"]
 soft = true
 

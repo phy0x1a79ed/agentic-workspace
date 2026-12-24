@@ -22,11 +22,12 @@ Send a job to `outsource` when you expect it to take over about 10 minutes or ov
 5. Write every output inside the work dir, never inside a material. A material is a shared copy that later jobs reuse, and the provider looks for `produces` only in the work dir. Point build output there, for example `cargo build --manifest-path release/src/x/Cargo.toml --target-dir $PWD/target`.
 6. List in `produces` only the files you need back. A folder brings its files.
 7. Set `est` to the job's runtime alone on one mizar core, for example `"6h"`. The default is `40m`. Estimate it from what you know. Never run or time the job to find it.
-8. Set `resources` to the size the job needs, for example `{"cpus":{"min":4,"max":16},"mem_mb":32000}`. A cpu range lets the provider grant what it can spare, and the job reads the grant from `$OUTSOURCE_CPUS`. A missing field takes its default.
-9. Set `clearance` to what the work may use: 0 (default) any job on Tony's own machines, 1 research that may also use altair and sockeye, 2 the lab's academic research that may also use the DRAC clusters fir, nibi and trillium.
-10. Set `internet: true` only when the protocol itself downloads. Image pulls need no flag.
-11. Post every job of a batch with no `to`. The market spreads a batch on its own. Use `to` only to name the one provider a job must run on, and `omit` or `place` to filter providers by property.
-12. Poll `status` with the promise id. A settled status carries the run stats and the time of each leg.
+8. Leave `bottleneck` out for a job limited by its cores. Set it to `["memory"]` or `["disk"]` only when memory bandwidth or disk speed is what limits the job.
+9. Set `resources` to the size the job needs, for example `{"cpus":{"min":4,"max":16},"mem_mb":32000}`. A cpu range lets the provider grant what it can spare, and the job reads the grant from `$OUTSOURCE_CPUS`. A missing field takes its default.
+10. Set `clearance` to what the work may use: 0 (default) any job on Tony's own machines, 1 research that may also use altair and sockeye, 2 the lab's academic research that may also use the DRAC clusters fir, nibi and trillium.
+11. Set `internet: true` only when the protocol itself downloads. Image pulls need no flag.
+12. Post every job of a batch with no `to`. The market spreads a batch on its own. Use `to` only to name the one provider a job must run on, and `omit` or `place` to filter providers by property.
+13. Poll `status` with the promise id. A settled status carries the run stats and the time of each leg.
 
 ## Shared reference data
 
@@ -38,7 +39,7 @@ Send a job to `outsource` when you expect it to take over about 10 minutes or ov
 
 ## Scoring
 
-`scoring` takes a preset name or weights over `time`, `reliability`, `utilization` and `time.spread`. `balanced` is the default. `fast`, `safe` and `frugal` are the other seeds. `properties` lists every preset. Add one with `preset_add` only when none fits, and give it a description.
+`scoring` takes a preset name or weights over `time`, `utilization` and `time.spread`. `balanced` is the default. `fast` and `frugal` are the other seeds. `properties` lists every preset. Add one with `preset_add` only when none fits, and give it a description.
 
 ## Many similar jobs
 

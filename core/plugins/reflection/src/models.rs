@@ -149,6 +149,16 @@ pub fn refuse_options(p: &Provider, args: &Map<String, Value>) -> Option<String>
     (!over.is_empty()).then(|| format!("{} cannot honour {}. Nothing was started", p.name, over.join(", ")))
 }
 
+/// The session's page in Houston. A spare of the warm pool has none.
+pub fn houston_of(row: &Value) -> Value {
+    match (text(row, "node"), text(row, "session_id")) {
+        (Some(node), Some(id)) if text(row, "pool").as_deref() != Some("spare") => {
+            json!({"kind": "url", "value": format!("https://houston.tony-xy-liu.com/#/s/{node}/{id}")})
+        }
+        _ => Value::Null,
+    }
+}
+
 /// The session's own way in, for an answer that names one.
 pub fn open_of(row: &Value) -> Value {
     match (row.get("open"), text(row, "link")) {

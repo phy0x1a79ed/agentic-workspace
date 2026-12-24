@@ -69,6 +69,13 @@ impl Mkt {
         .await
     }
 
+    async fn run_to_start(&mut self, to: &str, promise: &str, set: &OfferSet) {
+        self.bid(to, promise, set).await;
+        self.award(to, promise, set);
+        let promise = promise.to_string();
+        self.wait(move |_, m| matches!(m, Msg::Started(a) if a.promise == promise).then_some(())).await
+    }
+
     async fn run(&mut self, to: &str, promise: &str, set: &OfferSet) -> Outcome {
         self.bid(to, promise, set).await;
         self.award(to, promise, set);
@@ -91,7 +98,9 @@ impl Mkt {
 
 /// One core at 240 times mizar's speed: the default 40-minute `est` runs 10 s.
 fn cfg(dir: &Path, id: &str) -> ProviderConfig {
-    ProviderConfig { slots: 1, speed: 240.0, cpus: Some(4), state_dir: dir.join(id), ..ProviderConfig::new(id) }
+    let fast = crate::speed::Profile { core: 240.0, parallel: 240.0, cores: 4, memory: 240.0, disk: 240.0 };
+    crate::backend::write_json(&dir.join(id).join("speed.json"), &fast).unwrap();
+    ProviderConfig { slots: 1, cpus: Some(4), state_dir: dir.join(id), ..ProviderConfig::new(id) }
 }
 
 /// A bid's time: the sum of its legs.
@@ -223,7 +232,7 @@ async fn the_summary_shows_a_providers_capacity_and_its_running_jobs() {
     let mut c = cfg(d.path(), "p1");
     (c.cpus, c.mem_mb, c.ssh) = (Some(8), Some(16_000), Some("user@far".into()));
     let hosted = Hosted::new(vec![Provider::local(c)], Default::default());
-    assert_eq!(hosted.summary(), vec![json!({"id": "p1", "ssh": "user@far", "slots": 1, "cpus": 8, "mem_mb": 16_000, "running": 0})]);
+    assert_eq!(hosted.summary(), vec![json!({"id": "p1", "ssh": "user@far", "slots": 1, "cpus": 8, "mem_mb": 16_000, "running": 0, "load": null})]);
 }
 
 #[tokio::test]
@@ -413,6 +422,64 @@ async fn a11_price_follows_won_jobs_and_cpu_grants() {
     let mut exact = one("e");
     exact.resources = Resources::of([("cpus", 8)]);
     assert_eq!((t(m.bid("c8", "6", &exact).await), t(m.bid("c16", "6", &exact).await)), (1.25, 1.25));
+}
+
+/// A bid runs at the profile's speed for the axes the job is bottlenecked by, and its cpu speed
+/// falls from one core alone toward all cores busy as the grant fills the machine.
+#[tokio::test]
+async fn a_bid_prices_the_profile_of_its_bottleneck_and_cores_in_use() {
+    let d = tempfile::tempdir().unwrap();
+    let c = cfg(d.path(), "q");
+    let profile = crate::speed::Profile { core: 480.0, parallel: 240.0, cores: 4, memory: 60.0, disk: 240.0 };
+    crate::backend::write_json(&d.path().join("q").join("speed.json"), &profile).unwrap();
+    let mut m = Mkt::start(vec![Provider::local(c)]);
+    let mut job = set_of(vec![task(&[("contract", "s")], "true", vec![])]);
+    assert_eq!(time(&m.bid("q", "1", &job).await), 5.0, "one core alone");
+    job.bottleneck = vec![Axis::Memory];
+    assert_eq!(time(&m.bid("q", "2", &job).await), 40.0);
+    job.bottleneck = vec![];
+    job.resources = Resources::of([("cpus", 4)]);
+    assert_eq!(time(&m.bid("q", "3", &job).await), 2.5, "four cores, all busy");
+}
+
+/// A shared host counts memory as well as cores: an award that does not fit is held, priced
+/// with the wait, and starts when the job before it ends; a held award can be released, and a
+/// host left with free cores says so. A set that runs nothing takes no room and waits for none.
+#[tokio::test]
+async fn an_award_that_does_not_fit_is_held_until_room_frees() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = Mkt::start(vec![Provider::local(ProviderConfig { mem_mb: Some(4096), ..cfg(d.path(), "p") })]);
+    let big = |tag: &str, script: String| {
+        let mut s = set_of(vec![task(&[("contract", tag)], &script, vec![])]);
+        s.resources = Resources::of([("mem_mb", 3000)]);
+        s
+    };
+    let first = big("a", gate_script(d.path(), "begun", "gate", "count"));
+    m.run_to_start("p", "1", &first).await;
+    until(&d.path().join("begun")).await;
+    let second = big("b", "echo b > out.txt".into());
+    let bid = m.bid("p", "2", &second).await;
+    assert!(bid.values.as_ref().unwrap()[WAIT] > 9.0, "the bid waits out the first job: {bid:?}");
+    m.award("p", "2", &second);
+    let third = big("c", "echo c > out.txt".into());
+    m.bid("p", "3", &third).await;
+    m.award("p", "3", &third);
+    let life = m.status("p", "2").await.unwrap().life.unwrap();
+    assert_eq!((life["backend"].as_str(), life["ahead"].as_u64()), (Some("held"), Some(0)));
+    assert_eq!(m.ask("p", Msg::Release(PromiseRef { promise: "3".into() })).await, Msg::Return(json!(true)));
+    assert_eq!(m.ask("p", Msg::Release(PromiseRef { promise: "1".into() })).await, Msg::Return(json!(false)), "a started job stays");
+    let db = d.path().join("db");
+    std::fs::write(&db, "DB").unwrap();
+    let (prep, _) = prep_of(&[("db", "here")], vec![Fact::at_path(&instance_id(&ty(&[("db", "here")])), "p", &db.to_string_lossy())]);
+    assert_eq!(error_of(&m.run("p", "4", &prep).await), None, "a prep passes the held job");
+    std::fs::write(d.path().join("gate"), "").unwrap();
+    m.settle("1").await;
+    let room = m.wait(|_, msg| if let Msg::Room(r) = msg { Some(r) } else { None }).await;
+    assert_eq!((room.cpus, room.mem_mb), (3, 1096), "the held job took its room first");
+    m.settle("2").await;
+    let room = m.wait(|_, msg| if let Msg::Room(r) = msg { Some(r) } else { None }).await;
+    assert_eq!((room.cpus, room.mem_mb), (4, 4096));
+    assert!(m.status("p", "3").await.unwrap().phase.is_final(), "the released award never runs here");
 }
 
 /// The job gets its granted cores in the thread variables and runs under the provider's prelude
@@ -827,49 +894,97 @@ async fn prep_stages_and_pulls_the_image_without_running_anything() {
     assert_eq!(m.bid("p2", "warm", &set).await.hit, Some(Hit::Done));
 }
 
+/// A copy in flight is shared: a prep and two jobs that name the same material wait on the one
+/// transfer, typed or not, and when the copier is cancelled one of the waiters takes over.
 #[tokio::test]
 async fn a_second_prep_of_a_typed_material_waits_on_the_transfer_in_flight() {
     let d = tempfile::tempdir().unwrap();
-    let (log, fake) = fake_apptainer(d.path());
-    let mut c2 = cfg(d.path(), "p2");
-    c2.routes = [("p1".into(), "local".into())].into();
-    c2.apptainer = Some(fake);
-    let mut m = Mkt::start(vec![Provider::local(cfg(d.path(), "p1")), Provider::local(c2)]);
-
-    // The first prep copies the material, then stalls pulling the image: the transfer is in flight.
+    // `p2` has no route to the holder, so each copy is a transfer asked of this test.
+    let mut m = Mkt::start(vec![Provider::local(cfg(d.path(), "p2"))]);
     let db = d.path().join("u.dmnd");
     std::fs::write(&db, "DB").unwrap();
     let t = [("db", "uniref50"), ("release", "1")];
-    let (mut first, id) = prep_of(&t, vec![Fact::at_path(&instance_id(&ty(&t)), "p1", &db.to_string_lossy())]);
-    first.steps[0].spec["stage"]["e.env"] = json!({"id": "env1"});
-    first.steps[0].spec["env"] = json!({"stage": "e.env", "container": "docker://x/y:1"});
-    first.steps[0].inputs.push("env1".into());
-    first.start.push(Fact::at_path("env1", "p1", &db.to_string_lossy()));
-    std::fs::write(d.path().join("hold"), "").unwrap();
-    m.bid("p2", "one", &first).await;
-    m.award("p2", "one", &first);
-    until(&log).await;
-
-    // A second prep of the same type, with no source to fetch from, bids done at T and starts nothing.
-    let (second, _) = prep_of(&t, vec![]);
-    let bid = m.bid("p2", "two", &second).await;
-    assert_eq!(bid.hit, Some(Hit::InFlight));
-    m.award("p2", "two", &second);
-    std::fs::remove_file(d.path().join("hold")).unwrap();
-    let mut settled = std::collections::BTreeMap::new();
-    while settled.len() < 2 {
-        let (p, o) = m
-            .wait(|_, msg| match msg {
-                Msg::Settle(s) => Some((s.promise, s.outcome)),
-                _ => None,
-            })
-            .await;
-        settled.insert(p, o);
+    let typed = instance_id(&ty(&t));
+    for (round, id, item) in [("typed", typed.as_str(), json!({"id": typed, "type": ty(&t)})), ("plain", "plain-id", json!({"id": "plain-id"}))] {
+        let start = vec![Fact::at_path(id, "far", &db.to_string_lossy())];
+        let (mut prep, _) = prep_of(&t, start.clone());
+        prep.steps[0].inputs = vec![id.into()];
+        prep.steps[0].spec["stage"]["m"] = item.clone();
+        let job = |tag: &str| {
+            let mut s = task(&[("job", tag), ("round", round)], "cat m > out.txt", vec![id.into()]);
+            s.spec["stage"] = json!({"m": item.clone()});
+            OfferSet { start: start.clone(), ..set_of(vec![s]) }
+        };
+        let name = |n: &str| format!("{round}-{n}");
+        m.bid("p2", &name("prep"), &prep).await;
+        m.award("p2", &name("prep"), &prep);
+        let is_transfer = |e: &Envelope, msg: Msg| if let Msg::Transfer(a) = msg { Some((e.clone(), a)) } else { None };
+        m.wait(is_transfer).await;
+        for n in ["a", "b"] {
+            let set = job(n);
+            assert!(m.bid("p2", &name(n), &set).await.values.is_some());
+            m.award("p2", &name(n), &set);
+        }
+        // Both jobs reached the provider and neither asked for a transfer of its own.
+        assert!(m.status("p2", &name("b")).await.is_ok());
+        m.ask("p2", Msg::Cancel(PromiseRef { promise: name("prep") })).await;
+        let (ask, copy) = m.wait(is_transfer).await;
+        std::fs::create_dir_all(&copy.dest).unwrap();
+        std::fs::copy(&db, Path::new(&copy.dest).join("u.dmnd")).unwrap();
+        m.tx.send(ask.reply(&Msg::Return(Value::Null))).unwrap();
+        let mut left = vec![name("a"), name("b")];
+        while !left.is_empty() {
+            let (p, o) = m
+                .wait(|_, msg| match msg {
+                    Msg::Settle(s) => Some((s.promise, s.outcome)),
+                    Msg::Transfer(a) => panic!("a second copy: {a:?}"),
+                    _ => None,
+                })
+                .await;
+            assert_eq!(error_of(&o), None);
+            left.retain(|n| *n != p);
+        }
     }
-    assert!(kept_ids(&settled["one"]).contains(&id) && kept_ids(&settled["two"]) == [id]);
-    let work = d.path().join("p2/work");
-    assert!(work.join("one-0").exists() && !work.join("two-0").exists(), "the second prep ran no transfer");
-    assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1, "one image pull");
+}
+
+/// Every `Host` of one destination shares one cap on sessions, and transfers over one route
+/// share a lower one, counted by a fake `ssh` that notes how many of it run at once.
+#[tokio::test]
+async fn ssh_sessions_and_transfers_are_capped_per_destination() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let (bin, live) = (d.path().join("bin"), d.path().join("live"));
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&live).unwrap();
+    let ssh = format!(
+        "#!/bin/sh\nwhile [ \"${{1#-}}\" != \"$1\" ]; do [ \"$1\" = -o ] && shift; shift; done\nh=$1; shift\ntouch {l}/$h.$$; ls {l} | grep -c \"^$h\\.\" >> {d}/$h.log; sleep 0.3\nsh -c \"$*\"; r=$?; rm {l}/$h.$$; exit $r\n",
+        l = live.display(),
+        d = d.path().display()
+    );
+    std::fs::write(bin.join("ssh"), ssh).unwrap();
+    std::fs::set_permissions(bin.join("ssh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()));
+    let most = |h: &str| std::fs::read_to_string(d.path().join(format!("{h}.log"))).unwrap().lines().map(|l| l.trim().parse::<usize>().unwrap()).max().unwrap();
+
+    let runs: Vec<_> = (0..10).map(|_| tokio::spawn(async { crate::Host::new(Some("capped".into())).sh("echo hi").await.unwrap() })).collect();
+    for r in runs {
+        assert_eq!(r.await.unwrap(), "hi\n");
+    }
+    assert_eq!(most("capped"), 4);
+
+    let c = ProviderConfig { routes: [("far".into(), "farhost".into())].into(), ..cfg(d.path(), "p") };
+    let mut m = Mkt::start(vec![Provider::local(c)]);
+    let src = d.path().join("f");
+    std::fs::write(&src, "x").unwrap();
+    for i in 0..5 {
+        let dest = d.path().join(format!("to{i}"));
+        m.send("p", Msg::Transfer(TransferArgs { from: "p".into(), to: "far".into(), src: src.to_string_lossy().into(), dest: dest.to_string_lossy().into(), files: vec![], via: None }));
+    }
+    for _ in 0..5 {
+        let reply = m.wait(|e, msg| e.reply_to.is_some().then_some(msg)).await;
+        assert_eq!(reply, Msg::Return(Value::Null));
+    }
+    assert_eq!(most("farhost"), 2);
 }
 
 /// An image staged as one of the job's materials runs as it is: no pull, the staged file is the image.
@@ -896,7 +1011,8 @@ async fn a_staged_image_runs_without_a_pull() {
 }
 
 /// A promise that ended more than 7 days ago leaves state with its work dir; a newer one stays,
-/// and so does a record stored before scoring replaced `axes` and `picker`.
+/// and so does a record stored before scoring replaced `axes` and `picker`
+/// or before awards were held.
 #[tokio::test]
 async fn finished_promises_are_pruned_after_seven_days_and_old_records_still_load() {
     let d = tempfile::tempdir().unwrap();
@@ -911,10 +1027,13 @@ async fn finished_promises_are_pruned_after_seven_days_and_old_records_still_loa
     let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     saved["promises"]["old"]["ended"] = json!(1);
     let mut legacy = saved["promises"]["new"].clone();
-    legacy.as_object_mut().unwrap().remove("ended");
+    for new in ["ended", "load"] {
+        legacy.as_object_mut().unwrap().remove(new);
+    }
     legacy["set"]["axes"] = json!([{"name": "time", "weight": 1.0}]);
     legacy["set"]["picker"] = json!("robust-z");
     saved["promises"]["legacy"] = legacy;
+    saved.as_object_mut().unwrap().remove("held");
     std::fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
     let old_dir = d.path().join("p/work/old-0");
     assert!(old_dir.exists());
