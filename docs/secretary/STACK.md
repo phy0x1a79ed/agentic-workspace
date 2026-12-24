@@ -32,7 +32,8 @@ order
 
 - order: how it ships beside the Houston build.
   - Tony, 2026-12-23: "houston needs to support seats / the secretary is implemented as a seat". A seat today is social's persistent agent bound to one chat (`core/plugins/social/src/seats/`): a message starts or resumes its agent, it stops after 4 h idle and resumes with its conversation. His two Discord DMs are trusted seats (altair and mizar). Houston has no seats yet.
-    - Asked 2026-12-23: is the secretary one seat reached from both Houston and his Discord DM, Houston only, or one seat per front?
+    - He chose A on 2026-12-23: one seat, reached from both Houston and his Discord DM, one agent and one conversation.
+    - Asked 2026-12-23: which Discord DM becomes the secretary.
   - Found on 2026-12-21: an agent in the gateway's account can ask the authenticator for codes in the browser plugin's name, with `keys/plugins/browser.key` or with `keys/node.key`. Real logins stay at confirm or never until awm closes both. That takes two changes: the browser plugin gets an account of its own, and the SDK admits callers of `authenticator-codes` only against a pinned browser key. The same hole applies to the `secrets` plugin's design.
   - Found on 2026-12-23: the gateway's account on alcor has passwordless sudo, so any agent there can read the plugin's `pairing.json`, whatever account the plugin runs under. Closing this is Tony's call.
   - alcor-service-box: Tony, 2026-12-23: "lets make alcor a service only box and prevent agents from running there." No agent works on alcor now. Agents on mizar, capella, lyra and rtmac log in there as tony, with passwordless sudo, and awm's rollout uses the same path. He chose C on 2026-12-23: agents lose their logins on alcor, and one locked-down account can only install awm releases.
