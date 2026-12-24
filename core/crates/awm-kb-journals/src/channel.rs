@@ -54,6 +54,8 @@ pub struct Query {
     pub order: Option<String>,
     pub sight: Sight,
     pub tags: Option<Value>,
+    /// Only the posts that cover this session.
+    pub session: Option<String>,
 }
 
 impl Query {
@@ -287,6 +289,9 @@ impl Journals {
         if let Some(a) = q.author.as_deref().filter(|a| !a.is_empty()) {
             let stored = if a.starts_with("peer:") { a.to_string() } else { author_stored(a) };
             conds.push(eq("author", &stored));
+        }
+        if let Some(s) = &q.session {
+            conds.push(eq("session", s));
         }
         if let Some(bms) = q.before_ts.as_deref().and_then(iso_to_ms) {
             conds.push(format!("ms < {bms}"));

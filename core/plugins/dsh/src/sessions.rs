@@ -412,7 +412,7 @@ impl Sessions {
     async fn prompt(&self, row: &Value, text: &str) -> Result<(), ForkError> {
         self.note_model(row).await;
         let id = text_of(row, "fork_session_id");
-        let send = || self.fork.rpc("session.prompt", json!({"sessionId": id, "mode": "queue", "content": [{"type": "text", "text": text}]}));
+        let send = || self.fork.rpc("session.prompt", json!({"sessionId": id, "mode": "steer", "content": [{"type": "text", "text": text}]}));
         // A prompt that arrives as the session unloads or moves is refused once with "send it again".
         match send().await {
             Err(e) if e.0.contains("agent-busy") && e.0.contains("send it again") => send().await.map(|_| ()),
@@ -485,10 +485,7 @@ impl Sessions {
                 return Ok(unsupported("hold a follow-up behind plain text; only a command has an end"));
             }
             let _one = self.lifecycle.feed.sending.lock().await;
-            // A queue held by an interrupt starts only with a new prompt.
-            if row["state"] == "idle" || !self.join_waiting(&fork_id, text).await {
-                self.prompt(row, text).await?;
-            }
+            self.prompt(row, text).await?;
             return Ok(json!({"ok": true, "submitted": true, "confirmed": "enqueued", "session": row["session_id"], "text": text}));
         }
         if text == "/compact" || followup.is_some() {
@@ -496,21 +493,6 @@ impl Sessions {
         }
         let answer = self.fork.command(&fork_id, text).await?;
         Ok(json!({"ok": true, "submitted": true, "confirmed": "executed", "session": row["session_id"], "text": text, "output": answer}))
-    }
-
-    /// Add a person's message to the person's message that waits last. The fork starts one turn per
-    /// waiting message, so joined ones go in together. False when none waits.
-    async fn join_waiting(&self, fork_id: &str, text: &str) -> bool {
-        let feed = &self.lifecycle.feed;
-        let Some((item, waiting)) = feed.last(fork_id).filter(|(_, w)| from_person(w) && from_person(text)) else { return false };
-        let joined = format!("{waiting}\n\n{text}");
-        let edit = json!({"sessionId": fork_id, "itemId": item, "action": {"kind": "edit", "content": [{"type": "text", "text": joined}]}});
-        // A refusal means that its turn started meanwhile.
-        let done = self.fork.rpc("session.updateQueue", edit).await.is_ok();
-        if done {
-            feed.edited(fork_id, &item, &joined);
-        }
-        done
     }
 
     /// Take a person's waiting messages out of the fork's queue.
@@ -795,7 +777,14 @@ impl Sessions {
                 return Err(format!("a live session is already named {n}"));
             }
         }
-        let wanted = text_arg(given("model"), "model")?.unwrap_or_else(|| crate::catalogue::HOSTED_MODEL.to_string());
+        let (model, effort) = (text_arg(given("model"), "model")?, text_arg(given("effort"), "effort")?);
+        let (wanted, effort) = match model {
+            Some(model) => (model, effort),
+            None => {
+                let default = self.catalogue.default_model();
+                (default.model, effort.or(default.effort))
+            }
+        };
         let offered = self.catalogue.models(self.paths.openrouter_key()).await;
         let Some(provider) = self.catalogue.provider_of(&wanted) else {
             let known: Vec<String> = offered.into_iter().map(|m| m.id).collect();
@@ -805,7 +794,7 @@ impl Sessions {
             return Err(format!("{wanted} is not available: {}", row.reason.unwrap_or_default()));
         }
         let model = (wanted, provider);
-        let effort = self.catalogue.effort_for(&model.0, text_arg(given("effort"), "effort")?.as_deref())?;
+        let effort = self.catalogue.effort_for(&model.0, effort.as_deref())?;
         let replaces = match text_arg(given("replaces"), "replaces")? {
             None => None,
             Some(r) if SessionId::parse(&r).is_ok_and(|id| id.platform() == Platform::DeepSeek) => Some(r),
@@ -1419,27 +1408,14 @@ pub mod tests {
         assert_eq!(w.s.records.get(R9).and_then(|r| r.cwd), before);
     }
 
+    /// The fork puts a steered message in when a step ends, and a queued one only when the turn does.
     #[tokio::test]
-    async fn a_persons_waiting_messages_go_in_as_one_and_an_agents_apart() {
+    async fn a_message_to_a_busy_session_does_not_wait_for_its_turn_to_end() {
         let w = world(vec![item("list_idle")]).await;
         let mut row = w.s.target(&json!({"session_id": R9}), &Who::default()).await.unwrap();
         row["state"] = json!("busy");
-        let fork_id = text_of(&row, "fork_session_id");
-        let held = |text: &str| json!({"method": "session/queue", "payload": {"sessionId": fork_id, "items": [{"id": "m1", "placement": "queued", "message": {"content": [{"type": "text", "text": text}]}}]}});
-        w.s.lifecycle.feed.apply(&held("one"));
-        w.s.send(&row, "two", None).await.unwrap();
-        w.s.send(&row, "three", None).await.unwrap();
-        assert_eq!(w.stub.last().1["action"]["content"][0]["text"], "one\n\ntwo\n\nthree");
-        assert_eq!(w.stub.count("session.prompt"), 0);
-        w.s.send(&row, "from sam@mizar [cx0a]: hi", None).await.unwrap();
-        assert_eq!(w.stub.count("session.prompt"), 1, "an agent's message waits apart");
-        w.stub.with(|g| g.refuse.push("session.updateQueue".into()));
-        w.s.send(&row, "four", None).await.unwrap();
-        assert_eq!(w.stub.count("session.prompt"), 2, "its turn started, so the message waits on its own");
-        let edits = w.stub.count("session.updateQueue");
-        row["state"] = json!("idle");
-        w.s.send(&row, "five", None).await.unwrap();
-        assert_eq!((w.stub.count("session.updateQueue"), w.stub.count("session.prompt")), (edits, 3), "a held queue starts with a prompt");
+        w.s.send(&row, "one", None).await.unwrap();
+        assert_eq!((w.stub.last().0, w.stub.last().1["mode"].clone()), ("session.prompt".into(), json!("steer")));
     }
 
     #[tokio::test]

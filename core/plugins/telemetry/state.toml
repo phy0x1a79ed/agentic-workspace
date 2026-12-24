@@ -1,2 +1,3 @@
-# The roster telemetry keeps: <state_dir>/roster.json, rewritten whole on each change.
+# The roster telemetry keeps: <state_dir>/roster.json, rewritten whole on each change, and the last
+# hour of each machine in <state_dir>/history, appended to.
 dirs = ["${AWM_DIR}/services/telemetry"]

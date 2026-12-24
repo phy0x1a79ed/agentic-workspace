@@ -1058,3 +1058,34 @@ async fn a_settled_batch_teaches_speed() {
     let g = m.lock();
     assert!(g.ledger.slowdown("b", &[Axis::Cpu]) > 1.0 && g.ledger.slowdown("a", &[Axis::Cpu]) < 1.0);
 }
+
+#[tokio::test(start_paused = true)]
+async fn jobs_list_what_is_open_and_what_just_ended() {
+    let m = Market::new("n1");
+    let (mut c, mut p) = (Peer::new(&m, "c"), Peer::new(&m, "far"));
+    p.reg_as(Facts { apptainer: true, ..Facts::default() }, &[], Some("n2")).await;
+    let caller = Caller { node: "n1".into(), session: Some("s".into()), project: Some("proj".into()), scope: None };
+    let spec = json!({"script": "TOKEN=hush make", "stage": {"a.tsv": {}, "e.env": {}}, "env": {"stage": "e.env"}, "outputs": ["out/fit.rds", "out/fit.rds/**"]});
+    let id = c.offer_as(set(json!({"steps": [{"op": "task", "props": {"contract": "c"}, "spec": spec}]})), Some(caller)).await;
+    assert_eq!(p.expect_offer().await, id);
+    let open = m.jobs().remove(0);
+    assert_eq!((&open["phase"], &open["provider"], &open["estimate_s"], &open["started_at"]), (&json!("open"), &Value::Null, &Value::Null, &Value::Null));
+    p.bid(&id, Some(vals(&[("stage", 50.0), ("exec", 90.0), ("return", 10.0)]))).await;
+    assert_eq!(p.expect_award().await, id);
+    p.started(&id).await;
+    let mut run = m.jobs().remove(0);
+    assert!(run["asked_at"].is_u64() && run["started_at"].is_u64());
+    for at in ["asked_at", "started_at"] {
+        run.as_object_mut().unwrap().remove(at);
+    }
+    assert_eq!(
+        run,
+        json!({"id": id, "title": "fit.rds from a.tsv", "node": "n1", "caller": {"node": "n1", "session": "s"}, "provider": "far",
+               "provider_node": "n2", "phase": "started", "ended_at": null, "estimate_s": 100.0})
+    );
+    p.settle(&id, kept("o", "far", 1)).await;
+    let ended = m.jobs().remove(0);
+    assert!(ended["phase"] == "settled" && ended["provider"] == "far" && ended["ended_at"].is_u64() && ended["started_at"].is_u64());
+    m.lock().promises.get_mut(&id).unwrap().ended_ms = Some(now_ms() - 3_700_000);
+    assert_eq!(m.jobs(), Vec::<Value>::new());
+}

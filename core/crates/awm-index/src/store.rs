@@ -485,6 +485,21 @@ impl Index {
         Ok(held)
     }
 
+    /// The vector of every chunk of `ids`, each with its entry's id.
+    pub async fn vectors(&self, ids: &[String]) -> Result<Vec<(String, Vec<f32>)>> {
+        let mut out = vec![];
+        for sec in self.sections() {
+            for batch in ids.chunks(BATCH) {
+                for mut r in collect(sec.chunks.query().only_if(id_list(batch)).select(Select::columns(&["id", "vector"]))).await? {
+                    if let Some(Cell::Vector(v)) = r.swap_remove("vector") {
+                        out.push((cells::text(&r, "id"), v));
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
     async fn delete_in(table: &Table, ids: &[String]) -> Result<()> {
         for batch in ids.chunks(BATCH) {
             table.delete(id_list(batch).as_str()).await?;

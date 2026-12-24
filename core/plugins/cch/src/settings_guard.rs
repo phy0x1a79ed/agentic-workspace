@@ -6,6 +6,9 @@
 //! Putting back is safe for the running session, which prefers its own state over the file. Only
 //! the keys the commands write are touched. Anything else, including edits made while the verb was
 //! waiting, is left as it is, and the file keeps its own formatting.
+//!
+//! [`set_default`] is the one deliberate change of those keys. A guard that waits across it keeps
+//! the new default, not the one its snapshot holds.
 
 use std::future::Future;
 use std::io;
@@ -81,6 +84,73 @@ pub struct Restored {
     pub changed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// A default that a person chose.
+#[derive(Debug, Clone)]
+struct Choice {
+    model: String,
+    effort: Option<String>,
+}
+
+/// The last choice, with its file and that file's mtime once written. Read and written under [`SETTINGS_LOCK`].
+static CHOSEN: std::sync::Mutex<Option<(PathBuf, i128, Choice)>> = std::sync::Mutex::new(None);
+
+/// Whether the model id `id` is of `model`, an alias such as `opus` or a full id.
+fn is_of(model: &str, id: &str) -> bool {
+    let model = model.split('[').next().unwrap_or(model);
+    id == model || id.split('-').any(|part| part == model)
+}
+
+impl Choice {
+    /// `/effort` saves a model's level under its id, so an entry of the model takes the level too.
+    fn apply(&self, doc: &mut Map<String, Value>) {
+        doc.insert("model".into(), Value::from(self.model.as_str()));
+        let Some(level) = &self.effort else { return };
+        doc.insert(EFFORT_LEVEL.into(), Value::from(level.as_str()));
+        for (id, entry) in doc.get_mut(MODEL_SETTINGS).and_then(Value::as_object_mut).into_iter().flatten() {
+            if let Some(own) = entry.get_mut(EFFORT_LEVEL).filter(|_| is_of(&self.model, id)) {
+                *own = Value::from(level.as_str());
+            }
+        }
+    }
+}
+
+/// `snap` with the default a person chose since it was taken.
+fn with_choice(snap: &Snapshot) -> Snapshot {
+    let mut snap = snap.clone();
+    if let Some((path, at, choice)) = &*CHOSEN.lock().unwrap_or_else(|p| p.into_inner()) {
+        if *path == snap.path && *at > snap.stamp.0 {
+            choice.apply(&mut snap.keys);
+        }
+    }
+    snap
+}
+
+/// Save `model`, and `effort` when given, as the default of every new session.
+pub async fn set_default(path: &Path, model: &str, effort: Option<&str>) -> io::Result<()> {
+    let _held = SETTINGS_LOCK.lock().await;
+    let (text, mut doc) = read(path).await.ok_or_else(|| io::Error::other(format!("{} is missing or not plain JSON", path.display())))?;
+    let choice = Choice { model: model.into(), effort: effort.map(str::to_string) };
+    choice.apply(&mut doc);
+    write(path, &text, &doc).await?;
+    let at = stamp(path).await.0;
+    *CHOSEN.lock().unwrap_or_else(|p| p.into_inner()) = Some((path.to_path_buf(), at, choice));
+    Ok(())
+}
+
+/// The saved default model and its effort: the newest version's own level, else the general one.
+pub async fn default(path: &Path) -> (Option<String>, Option<String>) {
+    let _held = SETTINGS_LOCK.lock().await;
+    let Some((_, doc)) = read(path).await else { return (None, None) };
+    let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::to_string);
+    let model = text(doc.get("model"));
+    let version = |id: &str| id.split('-').filter_map(|p| p.parse().ok()).collect::<Vec<u32>>();
+    let own = model.as_deref().and_then(|model| {
+        let levels = model_efforts(doc.get(MODEL_SETTINGS));
+        levels.into_iter().filter(|(id, _)| is_of(model, id)).max_by_key(|(id, _)| version(id)).map(|(_, level)| level)
+    });
+    (model, text(own.as_ref()).or_else(|| text(doc.get(EFFORT_LEVEL))))
 }
 
 async fn stamp(path: &Path) -> (i128, u64) {
@@ -249,7 +319,7 @@ async fn write(path: &Path, text: &str, doc: &Map<String, Value>) -> io::Result<
 async fn restore_once(snap: &Snapshot) -> io::Result<Vec<String>> {
     let _held = SETTINGS_LOCK.lock().await;
     let Some((text, mut doc)) = read(&snap.path).await else { return Ok(Vec::new()) };
-    let moved = revert(snap, &mut doc);
+    let moved = revert(&with_choice(snap), &mut doc);
     if !moved.is_empty() {
         write(&snap.path, &text, &doc).await?;
     }
@@ -259,7 +329,7 @@ async fn restore_once(snap: &Snapshot) -> io::Result<Vec<String>> {
 async fn keys_differ(snap: &Snapshot) -> bool {
     let _held = SETTINGS_LOCK.lock().await;
     match read(&snap.path).await {
-        Some((_, mut doc)) => !revert(snap, &mut doc).is_empty(),
+        Some((_, mut doc)) => !revert(&with_choice(snap), &mut doc).is_empty(),
         None => false,
     }
 }
@@ -461,6 +531,25 @@ mod tests {
             doc["modelSettings"]["claude-opus-5-5"],
             json!({"effortLevel": "high", "autoCompactWindow": 300000})
         );
+    }
+
+    #[tokio::test]
+    async fn a_default_a_person_sets_while_a_guard_waits_stays() {
+        let f = file();
+        assert_eq!(default(&f.path).await, (Some("opus".into()), Some("high".into())), "the model's own level comes first");
+        let snap = snapshot(&f.path).await;
+        cli_write(&f.path, |d| set(d, &["modelSettings", "claude-opus-5-5", "effortLevel"], json!("low")));
+        set_default(&f.path, "sonnet", Some("low")).await.unwrap();
+        let out = restore(snap.as_ref(), WRITE_WAIT, &Clock::default()).await;
+        assert_eq!(out.restored, ["modelSettings.claude-opus-5-5.effortLevel"], "only the command's own change");
+        assert_eq!(default(&f.path).await, (Some("sonnet".into()), Some("low".into())));
+        let doc = doc_of(&f.path);
+        assert_eq!((&doc["modelSettings"]["claude-sonnet-5"]["effortLevel"], &doc["theme"]), (&json!("low"), &json!("dark")));
+        run(&f.path, |d| {
+            d.insert("model".into(), json!("haiku"));
+        })
+        .await;
+        assert_eq!(default(&f.path).await.0.as_deref(), Some("sonnet"), "a later command is still undone");
     }
 
     #[tokio::test]

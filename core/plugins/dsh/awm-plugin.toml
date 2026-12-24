@@ -23,7 +23,7 @@ major = 1
 implements = ["harness@1"]
 level = "public"
 verbs = [
-    "allowance", "compact", "find", "interrupt", "list", "live_session_ids", "mcp", "models", "pending",
+    "account", "allowance", "compact", "default_model", "find", "interrupt", "list", "live_session_ids", "mcp", "models", "pending",
     "plan", "plan_answer", "plan_mode", "platform", "read", "resolve", "resume", "revive_pinned", "revive_report", "send", "set", "start", "status",
     "stop", "take_back", "work", "work_output", "work_stop",
 ]

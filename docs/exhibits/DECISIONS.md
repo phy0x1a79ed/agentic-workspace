@@ -1,0 +1,96 @@
+# Houston Exhibits decisions
+
+## Purpose & Contents
+
+Record each topic Tony closes, the question it answers, his words, the design and where it landed. Keep open questions in `docs/exhibits/STACK.md`.
+
+## bug-fix — 2026-12-23
+
+**Question.** How does Houston collect the information for a bug fix's symptom, diagnosis, plan and fix?
+
+**Tony's words.** “there should be a protocol, and maybe a lot of that already exists now. And then the protocol should probably be sufficient to build the data structure.” On the record written when investigation ends: “this is basically plan mode... I guess that works. if no plan mode we get a debrief at the end. if nothing, then well, nothing is recorded except for the transcript”
+
+**Design.** Houston builds the exhibit from records the existing protocol already writes. Three levels:
+
+1. Plan mode ran: the plan file is the decision record at the end of investigation (symptom as issues, diagnosis, the chosen action), and the debrief journal records what was done. The plan is a node that opens the plan doc.
+2. No plan mode: the debrief journal alone.
+3. Neither: only the transcript exists.
+
+The layout question (one document or objects on a canvas) moves to the **layout** topic. The mock showed the document form in an Exhibit row. Tony dropped that row when the gallery closed (**gallery**, 2026-12-24): “We can drop the bug fix and bug fix gallery views.”
+
+**Landed.** Design only. Mock in https://claude.ai/artifact/NeHAfwzAVUzaByfCXRpGEp, version 1798063637-b924.
+
+## feedback — 2026-12-24
+
+**Question.** What does Houston capture when Tony taps a spot in an exhibit and comments?
+
+**Tony's words.** “yes. for visual assets, the agent should also be able to request an image patch of that area”
+
+**Design.** A tap captures the exhibit and the spot: in text, the sentence with a little before and after; in a figure, the mark and its data row; in HTML, the element and its text. The comment posts to the chat as a quote with a link back to the spot, and the agent gets the same spot as data. For a visual exhibit the agent can also ask for an image of the area around the spot.
+
+On an HTML page a tap must still work the page, so a button in the header switches commenting on. A comment made while a plan waits is held until the plan has its answer, because a message would reject the plan.
+
+**Landed.** `core/plugins/houston/src/comments.rs`, `src/sealed.js` and `pages/app/src/lib/spots.js`. `docs/harness-chat/API.md` § Comments has the form.
+
+## gallery — 2026-12-24
+
+**Question.** How is the Exhibits page laid out? This replaces the circular tree from **overview**.
+
+**Tony's words.** “the tree view is maybe an exhibit of itself that we add later … something more like a gallery view would be better … at least 2 levels here, one for general groupings, and then a gallery view within each group that the agent can push new items onto or update existing ones. So the order within a group matters.” On switching groups: “groups are like a hidden panel … tied to the zoom … two levels of zoom … If we zoom in, the cells of the gallery kind of grow a little, and then the group view on the left disappear.” The bar “is linear up and down, but looping … only when there's enough groups … the selected group is like the one in the middle … when I touch the slide, the names of the groups expand.” Accepted: “This looks good. Let's implement it this way.”
+
+**Design.**
+
+- Two levels: groups, and in each group a gallery in the agent's order. The agent pushes a new item or updates one in place. Questions and approvals are the first group.
+- Two zoom levels. Zoomed out, a narrow bar of group icons stands on the left and the gallery has three columns. Zoomed in, the bar goes and the cells grow to two columns. A pinch moves between them.
+- The bar shows icons only. A touch widens it over the gallery to show the full names.
+- The bar scrolls up and down and loops when the groups more than fill it. The group in the middle is the selected one: its icon grows, and a mark sits at the middle.
+- Each group has an icon and a name, both chosen by the agent. The icons are Tabler's (**first-version**).
+- The circular tree becomes an exhibit of its own, later (**tree-exhibit**).
+
+**Landed.** `core/plugins/houston/pages/app/src/panel/Exhibits.svelte` and `Cell.svelte`. Mock: the Exhibits card of the Pull-down row in https://claude.ai/artifact/NeHAfwzAVUzaByfCXRpGEp, version 1798099096-c939.
+
+## first-version, 2026-12-24
+
+**Question.** What remains to settle before planning the build?
+
+**Tony's words.** On icons: “The agent can use semantic search, but it must choose an explicit icon each time.” On scope: “I think we can make a pass at all of that in one go. I don't see a point in delaying the implementation. At worst, it gives us or exposes issues that we can work on in the next session. It doesn't have to be perfect.” On an exhibit from another scope: “I'd like to go for live.”
+
+**Design.**
+
+- Icons are Tabler outline icons: 5,654, MIT, each with a category and tags in `icons.json` of the npm package `@tabler/icons`. The agent searches them by meaning, then names one explicitly for each group. awm never picks for it.
+- The gallery holds the project's exhibits that the scope's mask exposes. Every session in the scope shares it.
+- The first group, Questions and approvals, holds only the open session's own. It is the one group that differs between sessions of a scope.
+- A new item goes to the top of its group unless the agent gives a position. An updated item keeps its place and carries a dot until Tony opens it.
+- Tony cannot rearrange or hide items. The agent keeps the order.
+- Cells show real previews: the image, the top of a document, and the HTML page itself, live and in small.
+- An exhibit from another scope follows the live file. When that scope merges or goes, the exhibit follows the merged copy.
+- One build covers all of it: gallery, agent tool, full screen, comments on text, images, figure marks and HTML elements, exhibit links in questions and approvals, exhibits from other projects, and the wide desktop layout. A rough first pass is fine.
+
+**Landed.** All of it, in one build on 2026-12-24. The parts are named under **present**.
+
+## present, 2026-12-24
+
+**Question.** How does an agent show things beyond the chat, and who owns them?
+
+**Tony's words.** “the tree should be a project level data structure. And scopes kind of just mask that.” “within a project, you can't add the same thing twice. You can only move it … a scope within a project is really like a version of the project.” “nothing gets through the mask until the agent explicitly exposes something”, and “the mask should be discarded when the scope is merged in.” On links everywhere: “a pretty encompassing change with unknown edge cases.”
+
+**Design.**
+
+- An exhibit is a link to a live file. A move or a removal never touches the file.
+- A project's exhibits are groups of ordered items (**gallery**), kept as tracked files in its repo. A scope's branch holds its version, and a merge carries it. The agent commits the files, so awm never disturbs a commit in progress.
+- Each scope has a mask that starts blank, kept in awm's scope record. It ends when the scope completes or is deleted. A scope that merges and carries on keeps it.
+- An exhibit of another project is a `project:group/title` reference.
+- A link `[text](x:group/title)` works in questions and reports, and in what an agent writes in the chat. Houston stores the hidden id for questions and reports, so a rename does not break them.
+- A file that an agent only mentions in the chat opens from the chat, and is no exhibit.
+
+**Landed.** The tool `exhibits` in `core/plugins/houston/src/exhibits_tool.rs`, the files through `core/plugins/houston-node/src/exhibits.rs`, the mask in `core/plugins/scopes/src/exhibits.rs`, and the icons in `core/crates/awm-icons` with their search in `core/plugins/kb/src/icons.rs`. `docs/harness-chat/API.md` § Exhibits has the interfaces.
+
+## desk-layout, 2026-12-24
+
+**Question.** How does an exhibit show on a wide screen?
+
+**Tony's words.** The chat is a side column “like Twitch chat”.
+
+**Design.** An open exhibit, plan, report or review takes the middle, and the chat moves to the right column. A round button at the bottom right opens the message box over the page. Closing it gives the three columns back. Questions, approvals and background work stay in the right column.
+
+**Landed.** `core/plugins/houston/pages/app/src/App.svelte` and the end of `app.css`.

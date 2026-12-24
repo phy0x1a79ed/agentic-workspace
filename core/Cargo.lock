@@ -762,6 +762,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "awm-icons"
+version = "0.1.0"
+
+[[package]]
 name = "awm-index"
 version = "0.1.0"
 dependencies = [
@@ -817,6 +821,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "toml",
  "tracing",
  "uuid",
 ]
@@ -1013,6 +1018,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite 0.26.2",
  "tracing",
+ "url",
  "urlencoding",
  "uuid",
 ]
@@ -1025,6 +1031,7 @@ dependencies = [
  "awm-harness 0.4.0",
  "awm-plan",
  "awm-plugin-sdk 0.4.0",
+ "awm-procs",
  "awm-projects",
  "awm-proto 0.4.0",
  "awm-sight",
@@ -1204,6 +1211,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "awm-icons",
  "awm-plugin-sdk 0.4.0",
  "awm-trust 0.4.0",
  "axum",
@@ -1214,6 +1222,7 @@ dependencies = [
  "hex",
  "mime_guess",
  "rand 0.8.8",
+ "regex",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1222,6 +1231,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite 0.26.2",
  "tower",
+ "tower-http",
  "tracing",
  "url",
 ]
@@ -1250,6 +1260,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "awm-embed",
+ "awm-icons",
  "awm-kb-guide",
  "awm-kb-journals",
  "awm-kb-papers",
@@ -1258,9 +1269,12 @@ dependencies = [
  "awm-kb-transcripts",
  "awm-kb-trilium",
  "awm-plugin-sdk 0.4.0",
+ "awm-sight",
  "awm-statecheck",
+ "base64 0.22.1",
  "clap",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
 ]
@@ -1448,6 +1462,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "awm-plugin-secrets"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "awm-plugin-sdk 0.4.0",
+ "awm-trust 0.4.0",
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "futures-util",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "awm-plugin-social"
 version = "0.1.0"
 dependencies = [
@@ -1505,7 +1538,9 @@ name = "awm-plugin-telemetry"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "awm-harness 0.4.0",
  "awm-plugin-sdk 0.4.0",
+ "awm-procs",
  "chrono",
  "futures-util",
  "libc",
@@ -1525,6 +1560,17 @@ dependencies = [
  "awm-plugin-sdk 0.4.0",
  "awm-plugin-telemetry",
  "tokio",
+]
+
+[[package]]
+name = "awm-procs"
+version = "0.1.0"
+dependencies = [
+ "awm-harness 0.4.0",
+ "awm-plugin-sdk 0.4.0",
+ "libc",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

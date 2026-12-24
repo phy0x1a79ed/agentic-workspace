@@ -109,6 +109,12 @@ pub trait Bucket: Send + Sync {
     async fn cp(&self, src: &str, dst: &str, overwrite: bool, parents: bool) -> Result<Entry>;
     async fn search(&self, query: &str, limit: usize, path: &str) -> Result<Vec<Entry>>;
 
+    /// Sign in to the store again: a page for Tony without `answer`, and the address it returned
+    /// to as `answer`.
+    async fn reconnect(&self, _answer: Option<&str>) -> Result<serde_json::Value> {
+        Err(awm_chat::unsupported("this drive signs in through its tab in alcor's browser: ask Tony there with the browser's signin"))
+    }
+
     /// Fail unless the store answers for this identity now.
     async fn probe(&self) -> Result<()> {
         self.stat("").await.map(|_| ())

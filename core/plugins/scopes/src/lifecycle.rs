@@ -837,7 +837,7 @@ impl Op {
                 if let Some(id) = db::agent_id(c, project, scope, true)? {
                     db::retire_agent(c, &id)?;
                 }
-                Ok(())
+                crate::exhibits::forget(c, project, scope)
             })?;
             let mut cleanup_msg = String::new();
             let mut discarded = None;
@@ -1049,7 +1049,7 @@ impl Op {
             let branch_msg = self.settle_branch(&bare, &branch, delete_branch)?;
             self.write(|c| {
                 c.execute("UPDATE agents SET status='retired', retired_at=? WHERE id=?", awm_store::rusqlite::params![db::now_ms(), id])?;
-                Ok(())
+                crate::exhibits::forget(c, project, scope)
             })?;
             self.drop_tags(project, scope)?;
             let mut out = Action::new(project, scope, "deleted", format!("Scope deleted, worktree removed, {branch_msg}"));

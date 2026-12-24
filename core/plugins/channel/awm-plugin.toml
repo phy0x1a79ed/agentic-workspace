@@ -32,7 +32,7 @@ major = 1
 service = "channel"
 level = "public"
 node = true
-verbs = ["attach", "close", "deliver", "get", "list", "open", "patch", "post"]
+verbs = ["attach", "close", "deliver", "get", "holds_seat", "list", "open", "patch", "post"]
 
 [tool.verb.open]
 identity = true
@@ -60,6 +60,9 @@ level = "local"
 user = false
 
 [tool.verb.deliver]
+user = false
+
+[tool.verb.holds_seat]
 user = false
 
 # channel's room backend on the public host: it has no user verbs. Callers name the singleton
@@ -127,13 +130,19 @@ tool = "scope"
 verbs = ["resolve"]
 soft = true
 
+# Tony's words from Houston reach a Houston seat's agent through its harness's own `send`, with no sender before them.
+[[calls]]
+contract = "harness@1"
+verbs = ["send"]
+soft = true
+
 # A bot chat and Tony's buckets are social's: it holds the accounts, enforces each chat's level
 # and admits each caller to Tony's own.
 [[calls]]
 tool = "social"
 verbs = [
     "accounts", "bucket_cp", "bucket_get", "bucket_ls", "bucket_mkdir", "bucket_mv", "bucket_put",
-    "bucket_rm", "bucket_search", "bucket_stat", "buckets", "chat_patch", "download_attachments",
+    "bucket_reconnect", "bucket_rm", "bucket_search", "bucket_stat", "buckets", "chat_patch", "download_attachments",
     "fetch", "forward", "history", "mount", "react", "seat_act", "seat_pull", "seat_report",
     "seats", "send", "tony_accounts", "tony_channels", "tony_chat_download", "tony_chat_read",
     "tony_chat_stage", "tony_download", "tony_draft", "tony_fetch", "tony_search", "unmount",

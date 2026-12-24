@@ -26,9 +26,9 @@ const DOC_MAX_BYTES: u64 = 131072;
 /// Each read of the allowance is a server call, so one answer serves this long.
 const USAGE_TTL_MS: i64 = 5 * 60 * 1000;
 
-pub const CAPABILITIES: [&str; 16] = [
+pub const CAPABILITIES: [&str; 18] = [
     "models", "allowance", "shared_process", "mcp", "pending", "revive_pinned", "revive_report", "live_session_ids", "read", "plan",
-    "plan_answer", "plan_mode", "work", "work_output", "work_stop", "take_back",
+    "plan_answer", "plan_mode", "work", "work_output", "work_stop", "take_back", "account", "default_model",
 ];
 /// Every argument `start` honours. A start that sets another is refused by name before it begins.
 pub const START_OPTIONS: [&str; 14] = [
@@ -79,6 +79,8 @@ pub struct Who {
     pub remote: bool,
     /// The plugin `houston` made the call: the one caller that may answer a plan or stop work.
     pub houston: bool,
+    /// Some plugin made the call, not an agent or a person's shell.
+    pub plugin: bool,
 }
 
 pub struct App {
@@ -282,7 +284,7 @@ impl App {
     }
 
     /// The allowance, read once the server holds the sign-in on disk. A plan the sign-in does not know yet renews it.
-    async fn read_usage(&self) -> Done<Allowance> {
+    pub(crate) async fn read_usage(&self) -> Done<Allowance> {
         let mut held = self.usage.lock().await;
         let rpc = self.rpc().await?;
         // A signed-in Codex rereads `auth.json` for this request alone. The bad cursor ends it before the apps load.

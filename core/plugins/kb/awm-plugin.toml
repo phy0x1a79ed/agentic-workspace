@@ -23,7 +23,7 @@ verbs = [
     "note_read", "post", "precedent_import", "reads", "render", "retag", "session_parent",
     "tag_add", "tag_edit", "tag_list", "tag_receive", "transcript_prune", "transcript_query",
     "transcript_restore", "transcript_runs", "transcript_search", "transcript_status",
-    "transcript_sweep",
+    "transcript_sweep", "vectors",
 ]
 
 # The standby node's copies of other journals face the other nodes' kb, never an agent.
@@ -59,12 +59,20 @@ level = "local"
 user = false
 level = "local"
 
+# Session vectors face Houston, which places alike sessions side by side.
+[tool.verb.vectors]
+user = false
+
 [[tool]]
 name = "search"
 major = 1
 implements = ["search@1"]
 level = "public"
-verbs = ["get", "judge", "judgements", "query", "sources", "status"]
+verbs = ["get", "icons", "judge", "judgements", "query", "sources", "status"]
+
+# The icon search faces Houston, whose tool `exhibits` offers it to agents.
+[tool.verb.icons]
+user = false
 
 # A private search asks Tony in the calling session's name.
 [tool.verb.get]
@@ -120,6 +128,12 @@ soft = true
 [[calls]]
 tool = "search"
 verbs = ["get", "query", "sources"]
+soft = true
+
+# The seats' occupants, for `AWM_KB_STANDING_REVEAL`.
+[[calls]]
+tool = "channel"
+verbs = ["list"]
 soft = true
 
 # The guide's plugin list.

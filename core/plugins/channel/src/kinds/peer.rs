@@ -35,16 +35,25 @@ pub fn log_name(session: &str) -> String {
     format!("peer-{}", session.replace(['/', '@'], "_"))
 }
 
+/// The line with the session that sent it in front. A slash command stays as it is, because a
+/// prefix would turn it into chat.
+fn signed(text: &str, from: &Value) -> String {
+    match (from["session"].as_str(), from["name"].as_str().filter(|n| !n.is_empty())) {
+        (Some(id), name) if !text.starts_with('/') => format!("from {}@{} [{id}]: {text}", name.unwrap_or(id), from["node"].as_str().unwrap_or("")),
+        _ => text.to_string(),
+    }
+}
+
 impl Peer {
     /// Type one line into a session on this node, or hand it to `node`'s channel. reflection
-    /// starts the line with who sent it. The answer says whether it was delivered.
+    /// starts the line with channel's name, so the peer's own name goes after it. The answer says whether it was delivered.
     pub async fn deliver(ch: &Channels, call: &Call, to: &str, node: Option<&str>, text: &str, from: &Value) -> Result<Value, VerbError> {
         if let Some(node) = node.filter(|n| *n != ch.here) {
             let opts = CallOpts { node: Some(node.to_string()), timeout: Duration::from_secs(90) };
             return call.hub().call_with("channel", "deliver", json!({"to": to, "text": text, "from": from}), &opts).await.map_err(super::backend_error);
         }
         let to_arg = if awm_plugin_sdk::ids::SessionId::parse(to).is_ok() { json!({"id": to}) } else { json!({"name": to}) };
-        let answer = backend(call, "reflection", "message", json!({"to": to_arg, "text": text}), None, 60).await?;
+        let answer = backend(call, "reflection", "message", json!({"to": to_arg, "text": signed(text, from)}), None, 60).await?;
         let delivered = answer.get("ok").and_then(Value::as_bool) == Some(true);
         if delivered {
             let who = from["session"].as_str().unwrap_or("?");
@@ -112,5 +121,18 @@ impl Kind for Peer {
             }
             verb => Err(refuse(format!("a peer takes no {verb}; a peer is never seated"))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_names_the_session_that_sent_it() {
+        let from = json!({"session": "cc0a", "name": "lead/x", "node": "mizar"});
+        assert_eq!(signed("hi", &from), "from lead/x@mizar [cc0a]: hi");
+        assert_eq!(signed("/compact", &from), "/compact");
+        assert_eq!(signed("a grant", &json!({"name": "operations", "node": "mizar"})), "a grant");
     }
 }

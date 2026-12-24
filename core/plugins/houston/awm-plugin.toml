@@ -20,9 +20,12 @@ verbs = ["status"]
 name = "basic"
 major = 1
 level = "public"
-verbs = ["ask", "edit", "file", "mine", "show", "withdraw"]
+verbs = ["ask", "continue", "edit", "file", "mine", "show", "withdraw"]
 
 [tool.verb.ask]
+identity = true
+
+[tool.verb.continue]
 identity = true
 
 [tool.verb.edit]
@@ -40,6 +43,46 @@ identity = true
 [tool.verb.withdraw]
 identity = true
 
+# How an agent arranges its project's exhibits.
+[[tool]]
+name = "exhibits"
+major = 1
+level = "public"
+verbs = ["expose", "find", "grep", "group", "hide", "icons", "ls", "mv", "patch", "present", "rm"]
+
+[tool.verb.expose]
+identity = true
+
+[tool.verb.find]
+identity = true
+
+[tool.verb.grep]
+identity = true
+
+[tool.verb.group]
+identity = true
+
+[tool.verb.hide]
+identity = true
+
+[tool.verb.icons]
+identity = true
+
+[tool.verb.ls]
+identity = true
+
+[tool.verb.mv]
+identity = true
+
+[tool.verb.patch]
+identity = true
+
+[tool.verb.present]
+identity = true
+
+[tool.verb.rm]
+identity = true
+
 [needs]
 # alcor's grant key, for portal sign-in.
 secrets = ["AWM_APPROVER_GRANT_PUBKEY"]
@@ -48,7 +91,7 @@ platform = ["linux"]
 
 [[calls]]
 contract = "harness@1"
-verbs = ["list", "read", "send", "interrupt", "resume", "plan", "plan_answer", "plan_mode", "work", "work_output", "work_stop", "take_back"]
+verbs = ["list", "read", "send", "interrupt", "resume", "plan", "plan_answer", "plan_mode", "work", "work_output", "work_stop", "take_back", "account", "default_model", "private"]
 soft = true
 
 [[calls]]
@@ -57,29 +100,53 @@ verbs = ["models", "start_other", "stop"]
 emits = ["sessions"]
 soft = true
 
+# Channel's seats, which Houston lists, writes to, renames and puts to sleep. The seat engine alone starts and wakes their agents.
+[[calls]]
+tool = "channel"
+verbs = ["list", "post", "close", "get", "patch"]
+soft = true
+
 [[calls]]
 tool = "journal"
-verbs = ["fetch", "lineage", "reads"]
+verbs = ["fetch", "lineage", "reads", "session_parent", "vectors"]
 soft = true
 
 # alcor's open approval requests, for the Events list.
 [[calls]]
 tool = "operations"
-verbs = ["open_requests"]
+verbs = ["open_requests", "approval_request"]
 soft = true
 
-# alcor's machine samples and roster, for the Machines page. The verbs answer this plugin and the plugins of alcor only.
+# alcor's machine samples and roster, for the Systems page. The verbs answer this plugin and the plugins of alcor only.
 [[calls]]
 tool = "telemetry"
-verbs = ["fleet", "metrics"]
+verbs = ["fleet", "history"]
+soft = true
+
+# The outsourced jobs that each node's own market holds.
+[[calls]]
+tool = "outsource"
+verbs = ["jobs"]
 soft = true
 
 # Each node's files and terminal, with no one else to call them. Soft: a node without it only
 # shows no Files module.
 [[calls]]
 tool = "houston-node"
-verbs = ["list", "text", "raw", "changes", "diff", "write", "mkdir", "rename", "delete", "upload"]
+verbs = ["list", "text", "raw", "upload", "shell", "folder", "stat"]
 sessions = ["terminal"]
+soft = true
+
+# Where a project's checkouts are, and which exhibits a scope shows.
+[[calls]]
+tool = "scope"
+verbs = ["exhibits"]
+soft = true
+
+# The search through the icons by meaning.
+[[calls]]
+tool = "search"
+verbs = ["icons"]
 soft = true
 
 # The dictation on alcor: voice.rs opens its direct session `listen` for a browser's microphone.

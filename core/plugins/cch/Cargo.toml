@@ -16,6 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 awm-plugin-sdk = { path = "../../sdk/0.4.0/awm-plugin-sdk" }
+awm-procs = { path = "../../crates/awm-procs" }
 awm-projects = { path = "../../crates/awm-projects" }
 awm-sight = { path = "../../crates/awm-sight" }
 awm-proto = { path = "../../sdk/0.4.0/awm-proto" }

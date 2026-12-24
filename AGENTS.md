@@ -51,12 +51,13 @@ Discover the catalog. Do not memorize it.
 
 Check for a tool before you hand a task to the user. Sending a message, approving a login, capturing audio and restarting a VPN each look like human jobs, and each has a domain. A restricted session's mode limits which verbs it may call, and the server rejects the rest.
 
-Five tools change how you work:
+Six tools change how you work:
 
 - `search` — one ranked search over journals, precedent posts, papers, transcripts and the awm tools, on this node and across its edges. Query it before you ask what the swarm already knows. Read a whole hit with `get`.
 - `journal` precedents — past user decisions on preferences, as journal posts tagged `precedent`. Search them before you ask the user a preference question. Post one when the user makes or overrides such a decision.
 - `reflection` — acts on your own session, and starts and retires other sessions. `start_other` takes the model of any harness on the node, and `reflection(verb="models")` lists them. `reflection(verb="compact", args={followup:"<next task>"})` queues a compaction after this turn, then sends the follow-up prompt. A full context is a seam to cross, not a reason to stop.
 - `operations` — reaches Tony. When you need him in a background session, call `operations(verb="request_human", args={kind:"blocked", reason:<why>})` instead of `AskUserQuestion`, because nobody watches that terminal. Call it with `kind:"review"` when the work is ready to look at.
+- `exhibits` — your project's gallery in Houston. `present` a figure, page or document there when Tony should be able to come back to it, and commit the files it writes in `exhibits/`.
 - `outsource` — the compute market. Send a job expected to take over about 10 minutes or 4 cores there instead of running it locally. Load the `outsource` skill first.
 
 The CLI (`awm <tool> <verb>`) and HTTP (`POST /invoke`) surfaces keep one command per verb, hidden verbs included. Only the MCP surface collapses.
@@ -66,7 +67,7 @@ The CLI (`awm <tool> <verb>`) and HTTP (`POST /invoke`) surfaces keep one comman
 - A scope's branch is `feat/<scope>` by default. A legacy or nested scope has its own branch name. Ask `scope(verb="search")` instead of guessing.
 - Take finished awm work live with the `release-train` skill. It merges `feat → dev`, then runs the release train `dev → release-candidate → release → nodes`. There is no `main`. For awm:
   - Run it on mizar. The `dev` worktree is `projects/awm/dev`, and the backup remote is `github`.
-  - Build: `scripts/refresh-pins.sh`, with `AWM_DIR` set to `<workspace>/.awm`. Smoke tests: `scripts/run-tests.sh --smoke --changed release`. Rollout: `scripts/rollout.sh --restart <list> <sha>`.
+  - Build: `scripts/remote-pins.sh`, with `AWM_DIR` set to `<workspace>/.awm`. It builds on capella, or on the node `AWM_BUILD_NODE` names. Never build on mizar. Smoke tests: `scripts/run-tests.sh --smoke --changed release`. Rollout: `scripts/rollout.sh --restart <list> <sha>`.
 - Do not open pull requests. Open one only when Tony asks for it.
 - **WARNING** Never commit in the workspace root checkout. On a node that deploys awm, each deploy resets `<workspace>/` onto upstream `release` and discards local commits without a warning. Work in a scope worktree and push the branch. A `reset: moving to …` entry in `git -C <workspace> reflog` shows a deploy ran.
 - A push to mizar fails with *branch is currently checked out* when a worktree there holds the branch. This is not a permissions fault. See `PROTOCOLS.md` § *Pushing to mizar*.

@@ -1,5 +1,5 @@
 # The mic core plugin binary (static musl) that a deploy places at <AWM_DIR>/bin/mic.
 # Written by the deploy on mizar (scripts/refresh-pins.sh). Do not edit.
-version=mic-b7aca3d82882
-file=awm-plugin-mic-b7aca3d82882-linux-x86_64-musl
-sha256=6917bc21899952c20bd8726bd13e3d80d14293aa32e291cf0e99b1d5a8881d95
+version=mic-55440d413547
+file=awm-plugin-mic-55440d413547-linux-x86_64-musl
+sha256=b70242f99df25e0011fc4f63a9e0bdcedef11fc5205f58492a7b1bfebdd350ac

@@ -520,11 +520,31 @@ async fn test_start_other_defaults_to_opus_at_medium_effort() {
 
 #[tokio::test]
 async fn test_effort_above_high_is_refused_on_start_and_on_the_effort_verb() {
-    for level in ["xhigh", "max"] {
+    for (level, why) in [("xhigh", "upper limit for any model."), ("max", "upper limit for any model."), ("ultra", "one of low, medium, high")] {
         let fx = Fx::new();
         let out = fx.run_me("start_other", json!({"project": "awm", "scope": "x", "model": "opus", "effort": level})).await;
-        assert!(refused(&out) && reason(&out).contains("upper limit"), "{level}: {out}");
-        assert!(reason(&fx.run("effort", json!({"level": level})).await).ends_with("upper limit for any model."), "{level}");
+        assert!(refused(&out) && reason(&out).ends_with(why), "{level}: {out}");
+        assert!(reason(&fx.run("effort", json!({"level": level})).await).ends_with(why), "{level}");
+    }
+}
+
+#[tokio::test]
+async fn only_houstons_own_start_carries_plain_words_and_any_effort() {
+    let args = |effort: &str| json!({"model": "opus", "effort": effort, "prompt": "hello", "_person": true});
+    let houston = || Frame { plugin: Some("houston".into()), plugin_node: Some("far".into()), remote: true, ..Frame::default() };
+    let fx = Fx::new();
+    let out = fx.app.handle("start_other", &houston(), &args("max")).await;
+    assert!(ok(&out), "{out}");
+    let start = fx.cc().calls_of("start").pop().unwrap();
+    assert_eq!((&start["prompt"], &start["effort"], &start["_person"]), (&json!("hello"), &json!("max"), &json!(true)));
+    let others = [me(), Frame { session_id: Some(my_id()), ..houston() }, Frame::service("houston-node"), Frame::default()];
+    for (i, frame) in others.iter().enumerate() {
+        let fx = Fx::new();
+        assert!(refused(&fx.app.handle("start_other", frame, &args("max")).await), "caller {i}");
+        fx.app.handle("start_other", frame, &args("high")).await;
+        let start = fx.cc().calls_of("start").pop().unwrap();
+        assert!(start["prompt"].as_str().unwrap().starts_with("from ") && start.get("_person").is_none(), "caller {i}: {start}");
+        fx.app.settle().await;
     }
 }
 
@@ -572,9 +592,11 @@ async fn a_session_that_appears_while_a_lowered_start_runs_has_the_lowered_level
 #[tokio::test]
 async fn only_a_trusted_caller_learns_how_to_open_a_session() {
     let fx = Fx::new();
-    let open = json!({"kind": "url", "value": "http://x"});
-    fx.cc().answer("list", json!({"ok": true, "sessions": [{"session_id": other(), "open": open}]}));
-    assert_eq!(fx.run_me("list_other", json!({})).await["sessions"][0]["open"], open);
+    fx.cc().answer("list", json!({"ok": true, "sessions": [{"session_id": other(), "open": {"kind": "url", "value": "http://x"}, "link": "https://claude.ai/code/x"}]}));
+    let row = &fx.run_me("list_other", json!({})).await["sessions"][0];
+    let node = row["node"].as_str().unwrap();
+    assert_eq!(row["open"], json!({"kind": "url", "value": format!("https://houston.tony-xy-liu.com/#/s/{node}/{}", other())}));
+    assert_eq!(row["rc_url"], "https://claude.ai/code/x", "the Remote Control link stays apart");
     fx.app.record_trust(&my_id(), "untrusted", "test").await;
     assert_eq!(fx.run_me("list_other", json!({})).await["sessions"][0]["open"], Value::Null);
 }
@@ -609,4 +631,48 @@ async fn a_key_nobody_claims_reads_as_a_harness_that_may_be_restarting() {
     }
     assert_eq!(fx.run("session_of", json!({"key": "cx1.00"})).await["mode"], "unknown");
     assert_eq!(fx.run("session_of", json!({"pid": 99, "key": "cx1.00"})).await["mode"], Value::Null);
+}
+
+#[tokio::test]
+async fn test_a_start_continues_from_the_session_it_names_and_still_belongs_to_its_starter() {
+    let ask = |from: &str| json!({"project": "awm", "scope": "x", "continues_from": from});
+    let started = (new_id(), my_id(), "start".to_string());
+    for named in [other(), "other".to_string()] {
+        let fx = Fx::new();
+        fx.cc().set("j2", peer_row());
+        let out = fx.run_me("start_other", ask(&named)).await;
+        assert!(ok(&out) && out["continues_from"] == json!(other()), "{out}");
+        assert_eq!(fx.links(), [started.clone(), (new_id(), other(), "follows".into())]);
+        assert!(fx.cc().calls_of("start")[0].get("continues_from").is_none(), "no harness takes it");
+    }
+
+    let fx = Fx::new();
+    fx.cc().answer("read", json!({"ok": false}));
+    for named in [other(), "nobody".to_string()] {
+        let out = fx.run_me("start_other", ask(&named)).await;
+        assert!(refused(&out) && reason(&out).contains(&named), "{out}");
+    }
+    assert!(fx.cc().calls_of("start").is_empty() && fx.links().is_empty(), "nothing starts on a wrong name");
+    fx.run_me("start_other", json!({"project": "awm", "scope": "x"})).await;
+    assert_eq!(fx.links(), [started]);
+}
+
+#[tokio::test]
+async fn test_the_link_is_set_changed_and_cleared_on_a_session_that_ended() {
+    let fx = Fx::new();
+    let follows = |child: String, parent: &str| (child, parent.to_string(), "follows".to_string());
+    // Neither runs: the harness holds their transcripts alone.
+    let set = json!({"from": third(), "to": {"id": other()}});
+    let out = fx.run_me("continues_from", set.clone()).await;
+    assert!(ok(&out) && out["session_id"] == json!(other()) && out["continues_from"] == json!(third()), "{out}");
+    assert!(ok(&fx.run_me("continues_from", json!({"clear": true})).await));
+    let done = [follows(other(), &third()), follows(my_id(), "")];
+    assert_eq!(fx.links(), done);
+
+    for wrong in [json!({}), json!({"from": third(), "clear": true}), json!({"from": my_id()})] {
+        assert!(refused(&fx.run_me("continues_from", wrong.clone()).await), "{wrong}");
+    }
+    fx.deny_steers("above you");
+    assert!(error(&fx.run_me("continues_from", set).await).contains("above you"));
+    assert_eq!(fx.links(), done, "a refusal records nothing");
 }

@@ -1,32 +1,33 @@
 //! The file routes (docs/harness-chat/API.md): each asks the `houston-node` of a node, which does the work.
 //!
-//! Reading needs the sign-in, and a change needs the page's own origin. A file leaves as an image the page may show, or
-//! as a download that no browser runs: the page's origin holds the sign-in, so no served file may run there.
+//! Reading needs the sign-in, and a change needs the page's own origin. The page's
+//! origin holds the sign-in, so no served file may run there: a file leaves as an image the page may show, as a download
+//! that no browser runs, or as a sealed page, which runs in an origin of its own.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, MethodRouter};
 use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
+use futures_util::future::BoxFuture;
 use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::fleet::CallError;
-use crate::http::{json_body, ApiError, App};
+use crate::http::{ApiError, App};
 
 const TOOL: &str = "houston-node";
 const CALL: Duration = Duration::from_secs(30);
-const PIECE: usize = 512 * 1024;
+pub const PIECE: usize = 512 * 1024;
 const RAW_PIECE: u64 = 1 << 20;
 const UPLOAD_MAX: usize = 64 << 20;
-const WRITE_BODY: usize = 3 << 20;
 const PATH_MAX: usize = 4096;
 
 type Reply = Result<Json<Value>, ApiError>;
@@ -36,25 +37,19 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/files/{node}/list", read_route("list", true))
         .route("/api/files/{node}/text", read_route("text", false))
         .route("/api/files/{node}/raw", get(raw))
-        .route("/api/files/{node}/changes", read_route("changes", true))
-        .route("/api/files/{node}/diff", read_route("diff", false))
-        .route("/api/files/{node}/write", post(write).layer(DefaultBodyLimit::max(WRITE_BODY)))
-        .route("/api/files/{node}/mkdir", post(mkdir))
-        .route("/api/files/{node}/rename", post(rename))
-        .route("/api/files/{node}/delete", post(delete))
+        .route("/api/files/{node}/sealed", get(sealed))
         .route("/api/files/{node}/upload", post(upload))
 }
 
 fn status_of(code: &str) -> u16 {
     match code {
-        "not_found" | "not_repo" => 404,
+        "not_found" => 404,
         "denied" => 403,
         "bad_path" | "bad_name" | "bad_piece" | "not_file" => 400,
         "not_text" => 415,
         "too_big" => 413,
-        "changed" | "exists" => 409,
+        "exists" => 409,
         "busy" => 429,
-        "git" => 502,
         _ => 500,
     }
 }
@@ -70,7 +65,7 @@ fn serving(app: &App, node: &str) -> Result<(), ApiError> {
     app.fleet.serving(TOOL).iter().any(|n| n == node).then_some(()).ok_or_else(|| ApiError::new(404, "no_node", "that node has no files service"))
 }
 
-async fn ask(app: &App, node: &str, verb: &str, args: Value) -> Result<Value, ApiError> {
+pub async fn ask(app: &App, node: &str, verb: &str, args: Value) -> Result<Value, ApiError> {
     let answer = app.fleet.call(TOOL, verb, args, node, CALL).await.map_err(|e| match e {
         CallError::Unsupported => ApiError::new(404, "no_node", "that node has no files service"),
         CallError::Failed(why) => ApiError::new(502, "node", &why),
@@ -100,8 +95,13 @@ fn read_route(verb: &'static str, home: bool) -> MethodRouter<Arc<App>> {
     })
 }
 
+/// One piece of an upload, as the node takes it.
+pub fn piece_args(id: &Option<String>, dir: &str, name: &str, offset: usize, bytes: &[u8], last: bool) -> Value {
+    json!({"id": id, "dir": dir, "name": name, "offset": offset, "b64": B64.encode(bytes), "last": last})
+}
+
 /// The raster image type a file's first bytes show, which is all a page may display. Its name and its type say nothing.
-fn image_type(head: &[u8]) -> Option<&'static str> {
+pub fn image_type(head: &[u8]) -> Option<&'static str> {
     let at = |from: usize, want: &[u8]| head.get(from..from + want.len()) == Some(want);
     match () {
         _ if at(0, b"\x89PNG\r\n\x1a\n") => Some("image/png"),
@@ -131,40 +131,53 @@ struct RawQuery {
     download: Option<String>,
 }
 
-/// The bytes of a file, fetched in pieces as the browser takes them.
-async fn raw(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<String>, Query(q): Query<RawQuery>) -> Result<Response, ApiError> {
-    app.reader(&headers)?;
-    serving(&app, &node)?;
-    let path = path_arg(q.path)?;
-    let piece = move |offset: u64| {
+type Piece = Box<dyn Fn(u64) -> BoxFuture<'static, Result<(Value, Vec<u8>), ApiError>> + Send + Sync>;
+
+/// Reads a file's pieces from its node, each while the sign-in holds.
+fn pieces(app: Arc<App>, headers: HeaderMap, node: String, path: String) -> Piece {
+    Box::new(move |offset| {
         let (app, node, path, headers) = (app.clone(), node.clone(), path.clone(), headers.clone());
-        async move {
+        Box::pin(async move {
             app.reader(&headers)?;
             let got = ask(&app, &node, "raw", json!({"path": path, "offset": offset, "len": RAW_PIECE})).await?;
             let bytes = B64.decode(got["b64"].as_str().unwrap_or_default()).map_err(|_| ApiError::new(502, "node", "a piece that is not base64"))?;
-            Ok::<_, ApiError>((got, bytes))
+            Ok((got, bytes))
+        })
+    })
+}
+
+/// `head`, which stands for the first `sent` bytes of the file, and then the rest as the browser takes it.
+fn whole(head: Vec<u8>, sent: u64, size: u64, piece: Piece) -> Response {
+    let length = head.len() as u64 + size.saturating_sub(sent);
+    let mut res = Body::from_stream(futures_util::stream::unfold((Some(head), sent, piece), move |(held, offset, piece)| async move {
+        if let Some(head) = held {
+            return Some((Ok(Bytes::from(head)), (None, offset, piece)));
         }
-    };
+        if offset >= size {
+            return None;
+        }
+        match piece(offset).await {
+            Ok((_, bytes)) if !bytes.is_empty() => { let next = offset + bytes.len() as u64; Some((Ok(Bytes::from(bytes)), (None, next, piece))) }
+            _ => Some((Err(std::io::Error::other("the file changed while it was sent")), (None, size, piece))),
+        }
+    }))
+    .into_response();
+    res.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from(length));
+    res
+}
+
+async fn raw(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<String>, Query(q): Query<RawQuery>) -> Result<Response, ApiError> {
+    app.reader(&headers)?;
+    serving(&app, &node)?;
+    let piece = pieces(app, headers, node, path_arg(q.path)?);
     let (first, bytes) = piece(0).await?;
     let size = first["size"].as_u64().unwrap_or(bytes.len() as u64);
     let image = image_type(&bytes).filter(|_| !matches!(q.download.as_deref(), Some("1" | "true")));
-    let mut res = Body::from_stream(futures_util::stream::unfold((Some(bytes), 0u64, piece), move |(held, mut offset, piece)| async move {
-        let bytes = match held {
-            Some(bytes) => bytes,
-            None if offset >= size => return None,
-            None => match piece(offset).await {
-                Ok((_, bytes)) if !bytes.is_empty() => bytes,
-                _ => return Some((Err(std::io::Error::other("the file changed while it was sent")), (None, size, piece))),
-            },
-        };
-        offset += bytes.len() as u64;
-        Some((Ok::<_, std::io::Error>(Bytes::from(bytes)), (None, offset, piece)))
-    }))
-    .into_response();
+    let sent = bytes.len() as u64;
+    let mut res = whole(bytes, sent, size, piece);
     let name = first["name"].as_str().unwrap_or("file");
     let h = res.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(image.unwrap_or("application/octet-stream")));
-    h.insert(header::CONTENT_LENGTH, HeaderValue::from(size));
     if let Ok(v) = HeaderValue::from_str(&disposition(image.is_some(), name)) {
         h.insert(header::CONTENT_DISPOSITION, v);
     }
@@ -173,43 +186,46 @@ async fn raw(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<S
     Ok(res)
 }
 
-#[derive(Deserialize)]
-struct PathBody {
-    path: String,
-    to: Option<String>,
-    text: Option<String>,
-    hash: Option<String>,
-}
+/// The policy of a sealed page. `sandbox` with no `allow-same-origin` gives it an origin of its own wherever it opens, so it
+/// holds none of Houston's cookies or storage, and it reaches no network.
+const SEAL: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: data:; \
+style-src 'unsafe-inline' data: blob:; img-src data: blob:; font-src data:; media-src data: blob:; worker-src blob:; \
+connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
+/// Houston's part of a sealed page: it tells the page around it which spot the person picked. Houston's own page imports
+/// the first file as a module.
+const SPOTS: &str = include_str!("../pages/app/src/lib/spots.js");
+const SEALED: &str = include_str!("sealed.js");
 
-/// A change route: needs the page's own origin and a JSON body naming a path.
-async fn change(app: &App, node: &str, headers: &HeaderMap, body: &Bytes, verb: &str) -> Reply {
-    app.own_page(headers)?;
-    let PathBody { path, to, text, hash } = json_body(headers, body)?;
-    serving(app, node)?;
-    let mut args = json!({"path": path_arg(Some(path))?});
-    match verb {
-        "rename" => args["to"] = json!(path_arg(to)?),
-        "write" => (args["text"], args["hash"]) = (json!(text.ok_or_else(|| ApiError::new(400, "bad_json", "the body is not the JSON this call takes"))?), json!(hash)),
-        _ => {}
+/// The head of a sealed page: Houston's script goes right after the doctype, which must stay first. An SVG becomes a page.
+fn sealed_head(bytes: Vec<u8>, svg: bool) -> Vec<u8> {
+    let script = format!("<script>(() => {{'use strict';\n{}{SEALED}}})();</script>", SPOTS.replace("export ", ""));
+    let start = bytes.iter().position(|b| !b.is_ascii_whitespace() && ![0xef, 0xbb, 0xbf].contains(b)).unwrap_or(0);
+    let starts = |at: usize, tag: &str| bytes.get(at..at + tag.len()).is_some_and(|b| b.eq_ignore_ascii_case(tag.as_bytes()));
+    let past = |at: usize| bytes[at..].iter().position(|b| *b == b'>').map_or(at, |n| at + n + 1);
+    if svg {
+        let at = (start..bytes.len()).find(|i| starts(*i, "<svg")).unwrap_or(start);
+        let page = "<!doctype html><meta charset=utf-8><style>html,body{margin:0;height:100%;background:#fff}svg{display:block;width:100%;height:100%}</style>";
+        return [page.as_bytes(), script.as_bytes(), &bytes[at..]].concat();
     }
-    let answer = ask(app, node, verb, args).await?;
-    Ok(Json(if verb == "write" { answer } else { json!({}) }))
+    let at = if starts(start, "<!doctype") { past(start) } else { start };
+    [&bytes[..at], script.as_bytes(), &bytes[at..]].concat()
 }
 
-async fn write(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<String>, body: Bytes) -> Reply {
-    change(&app, &node, &headers, &body, "write").await
-}
-
-async fn mkdir(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<String>, body: Bytes) -> Reply {
-    change(&app, &node, &headers, &body, "mkdir").await
-}
-
-async fn rename(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<String>, body: Bytes) -> Reply {
-    change(&app, &node, &headers, &body, "rename").await
-}
-
-async fn delete(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<String>, body: Bytes) -> Reply {
-    change(&app, &node, &headers, &body, "delete").await
+/// An HTML or SVG file as a page that runs, sealed off from Houston.
+async fn sealed(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<String>, Query(q): Query<PathQuery>) -> Result<Response, ApiError> {
+    app.reader(&headers)?;
+    serving(&app, &node)?;
+    let path = path_arg(q.path)?;
+    let svg = path.to_ascii_lowercase().ends_with(".svg");
+    let piece = pieces(app, headers, node, path);
+    let (first, bytes) = piece(0).await?;
+    let (sent, size) = (bytes.len() as u64, first["size"].as_u64().unwrap_or(bytes.len() as u64));
+    let mut res = whole(sealed_head(bytes, svg), sent, size, piece);
+    let h = res.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(SEAL));
+    h.insert("cross-origin-resource-policy", HeaderValue::from_static("same-origin"));
+    Ok(res)
 }
 
 #[derive(Deserialize)]
@@ -232,20 +248,13 @@ async fn upload(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Pat
         return Err(too_big());
     }
     let send = |args: Value| {
-        let (app, node, dir, headers) = (app.clone(), node.clone(), dir.clone(), &headers);
+        let (app, node, headers) = (app.clone(), node.clone(), &headers);
         async move {
             app.reader(headers)?;
-            match ask(&app, &node, "upload", args.clone()).await {
-                Err(e) if e.status == 404 && args["id"].is_null() => {
-                    ask(&app, &node, "mkdir", json!({"path": dir, "parents": true})).await?;
-                    ask(&app, &node, "upload", args).await
-                }
-                other => other,
-            }
+            ask(&app, &node, "upload", args).await
         }
     };
     let (mut sent, mut id) = (0usize, None::<String>);
-    let args = |id: &Option<String>, offset: usize, bytes: &[u8], last: bool| json!({"id": id, "dir": dir, "name": name, "offset": offset, "b64": B64.encode(bytes), "last": last});
     let (mut stream, mut buf) = (body.into_data_stream(), Vec::<u8>::new());
     while let Some(chunk) = stream.next().await {
         buf.extend_from_slice(&chunk.map_err(|_| ApiError::new(400, "bad_body", "the upload broke off"))?);
@@ -254,11 +263,11 @@ async fn upload(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Pat
         }
         while buf.len() >= PIECE {
             let bytes: Vec<u8> = buf.drain(..PIECE).collect();
-            let got = send(args(&id, sent, &bytes, false)).await?;
+            let got = send(piece_args(&id, &dir, &name, sent, &bytes, false)).await?;
             (id, sent) = (got["id"].as_str().map(str::to_string), sent + bytes.len());
         }
     }
-    let done = send(args(&id, sent, &buf, true)).await?;
+    let done = send(piece_args(&id, &dir, &name, sent, &buf, true)).await?;
     Ok(Json(json!({"path": done["path"]})))
 }
 
@@ -292,23 +301,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn every_route_wants_the_sign_in_and_each_change_wants_the_pages_origin() {
+    async fn every_route_wants_the_sign_in_and_an_upload_wants_the_pages_origin() {
         let site = site();
         let none = HeaderMap::new();
-        for uri in ["list", "text?path=~/a", "raw?path=~/a", "changes", "diff?path=~/a"] {
+        for uri in ["list", "text?path=~/a", "raw?path=~/a", "sealed?path=~/a"] {
             let uri = format!("/api/files/mizar/{uri}");
             assert_eq!(ask(&site, Method::GET, &uri, &none, HOST, "").await.0, StatusCode::UNAUTHORIZED, "{uri}");
         }
-        let body = r#"{"path": "~/a", "to": "~/b", "text": "x", "hash": null}"#;
-        for verb in ["write", "mkdir", "rename", "delete"] {
-            let uri = format!("/api/files/mizar/{verb}");
-            assert_eq!(ask(&site, Method::POST, &uri, &json_headers(&none), HOST, body).await.0, StatusCode::UNAUTHORIZED, "{verb} with no sign-in");
-            let mut foreign = json_headers(&site.signed_in);
-            foreign.insert(header::ORIGIN, HeaderValue::from_static("https://evil.test"));
-            assert_eq!(ask(&site, Method::POST, &uri, &foreign, HOST, body).await.0, StatusCode::FORBIDDEN, "{verb} from another page");
-        }
         let up = "/api/files/mizar/upload?dir=~/d&name=n";
         assert_eq!(post_octets(&site, up, &none, vec![1]).await.0, StatusCode::UNAUTHORIZED);
+        let mut foreign = site.signed_in.clone();
+        foreign.insert(header::ORIGIN, HeaderValue::from_static("https://evil.test"));
+        assert_eq!(post_octets(&site, up, &foreign, vec![1]).await.0, StatusCode::FORBIDDEN);
         assert!(site.fake.calls.lock().unwrap().iter().all(|c| c.1 != TOOL), "nothing reached a node");
     }
 
@@ -322,18 +326,11 @@ mod tests {
     #[tokio::test]
     async fn a_node_refusal_keeps_its_meaning() {
         let site = site();
-        let uri = "/api/files/mizar/write";
-        let body = r#"{"path": "~/a", "text": "x", "hash": "old"}"#;
-        for (code, status) in [("changed", 409), ("denied", 403), ("not_found", 404), ("too_big", 413), ("exists", 409)] {
-            say(&site, "write", json!({"ok": false, "code": code, "detail": "d"}));
-            let (got, _, body) = ask(&site, Method::POST, uri, &json_headers(&site.signed_in), HOST, body).await;
+        for (code, status) in [("not_text", 415), ("denied", 403), ("not_found", 404), ("too_big", 413)] {
+            say(&site, "text", json!({"ok": false, "code": code, "detail": "d"}));
+            let (got, _, body) = ask(&site, Method::GET, "/api/files/mizar/text?path=~/a", &site.signed_in, HOST, "").await;
             assert_eq!((got.as_u16(), body["error"].as_str()), (status, Some(code)));
         }
-        say(&site, "write", json!({"hash": "h2", "mtime": 5}));
-        let (got, _, body) = ask(&site, Method::POST, uri, &json_headers(&site.signed_in), HOST, body).await;
-        assert_eq!((got, body["hash"].as_str()), (StatusCode::OK, Some("h2")));
-        let sent = site.fake.calls.lock().unwrap().last().cloned().unwrap();
-        assert_eq!((sent.1.as_str(), sent.3["hash"].as_str()), (TOOL, Some("old")));
     }
 
     fn piece(bytes: &[u8], size: usize, name: &str) -> Value {
@@ -371,6 +368,29 @@ mod tests {
         let (_, h, _) = get_raw(&site, "/api/files/mizar/raw?path=~/n", &site.signed_in).await;
         let line = h[header::CONTENT_DISPOSITION].to_str().unwrap();
         assert!(line.starts_with("attachment; filename=\"a_b__Set-Cookie_ x.txt\"") && !line.contains('\n'), "{line}");
+    }
+
+    /// The page's origin holds the sign-in. Without the seal, any HTML an agent writes could act as Tony.
+    #[tokio::test]
+    async fn a_sealed_page_runs_in_an_origin_of_its_own_and_reaches_no_network() {
+        let site = site();
+        let html = b"<!DOCTYPE html><script>go()</script>";
+        for (name, bytes, starts) in [("a.html", html.as_slice(), "<!DOCTYPE html><script>"), ("b.html", b"<p>x</p>", "<script>"), ("c.svg", b"<?xml version='1.0'?><svg></svg>", "<!doctype html>")] {
+            site.fake.script("mizar", "raw", vec![Ok(piece(bytes, bytes.len() + 3, name)), Ok(piece(b"end", bytes.len() + 3, name))]);
+            let (status, h, body) = get_raw(&site, &format!("/api/files/mizar/sealed?path=~/{name}"), &site.signed_in).await;
+            let body = String::from_utf8(body).unwrap();
+            assert!(status == StatusCode::OK && body.starts_with(starts) && body.ends_with("end") && !body.contains("<?xml"), "{name}");
+            assert_eq!(h[header::CONTENT_LENGTH].to_str().unwrap(), body.len().to_string());
+            let policy: Vec<&str> = h[header::CONTENT_SECURITY_POLICY].to_str().unwrap().split(';').map(str::trim).collect();
+            assert_eq!(policy[0], "sandbox allow-scripts", "no same origin, no popups, no top navigation");
+            for rule in ["default-src 'none'", "connect-src 'none'", "form-action 'none'", "base-uri 'none'", "frame-ancestors 'self'"] {
+                assert!(policy.contains(&rule), "{rule}");
+            }
+            assert!(!policy.iter().any(|r| r.contains("http") || (r.contains("'self'") && !r.starts_with("frame-ancestors"))), "{policy:?}");
+            assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        }
+        let (_, h, _) = ask(&site, Method::GET, "/api/me", &site.signed_in, HOST, "").await;
+        assert!(h[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains("frame-src 'self' https://auth.example.test;"), "the page may frame it");
     }
 
     #[tokio::test]

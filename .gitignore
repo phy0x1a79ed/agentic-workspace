@@ -84,5 +84,7 @@ __pycache__/
 Thumbs.db
 
 secrets
+# The plugin that reads the vault. It holds code, never a secret.
+!core/plugins/secrets/
 # Runtime artifacts from a locally-launched service, never part of a tree.
 *.pid

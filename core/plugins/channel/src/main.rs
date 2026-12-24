@@ -82,9 +82,11 @@ fn registry(ch: &Arc<Channels>, host: Option<Arc<seat::Host>>) -> frame::Registr
 const ATTACH: &str = r#"For a plugin service that holds a persistent room: its room, opened the first time, and the loopback `port` and one-use `token` of channel's direct socket. The service then holds that socket, and the room's messages and its writes cross it, never the gateway. The room outlives the socket. A service that holds several rooms names each with `key`."#;
 const DELIVER: &str = r#"Type one line into a session's prompt, on this node or on `node`, as a pushed line: a DM reply, a signed grant, a peer's message. `to` is the session's id or name. The answer says whether it was delivered."#;
 
+const HOLDS_SEAT: &str = r#"Whether `session` is the agent of `seat` on this node: `{holds}` and nothing else, so a plugin can check a private seat's holder without seeing the seat."#;
+
 /// The channel tool: its six verbs over every kind, and the service verbs plugins call.
 fn channel_service(svc: Service, ch: Arc<Channels>, host: Option<Arc<seat::Host>>) -> Service {
-    let (a, d) = (ch.clone(), ch.clone());
+    let (a, d, seats) = (ch.clone(), ch.clone(), host.clone());
     registry(&ch, host)
         .publish(svc)
         .verb("channel", "attach", ATTACH, json!([{"name": "key", "type": "string", "description": "Which of the service's rooms, for a service that holds one per key."}]), move |call| {
@@ -117,6 +119,25 @@ fn channel_service(svc: Service, ch: Arc<Channels>, host: Option<Arc<seat::Host>
             },
         )
         .timeout(Duration::from_secs(120))
+        .hidden()
+        .verb(
+            "channel",
+            "holds_seat",
+            HOLDS_SEAT,
+            json!([{"name": "seat", "type": "string", "required": true, "description": "The seat's name, such as `secretary/main`."},
+                   {"name": "session", "type": "string", "required": true, "description": "The session's `cc…` id."}]),
+            move |call| {
+                let host = seats.clone();
+                async move {
+                    let (seat, session) = (channel::text(&call.args, "seat"), channel::text(&call.args, "session"));
+                    let all = match &host {
+                        Some(h) => h.seats.store.all().await,
+                        None => vec![],
+                    };
+                    Ok(json!({"holds": !session.is_empty() && all.iter().any(|s| s.name() == seat && s.session_id == session)}))
+                }
+            },
+        )
         .hidden()
 }
 

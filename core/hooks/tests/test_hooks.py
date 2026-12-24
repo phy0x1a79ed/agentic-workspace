@@ -110,6 +110,66 @@ class Checks(unittest.TestCase):
             dialog = {**shell_call(platform, "pre"), "tool_name": entry["matcher"], "tool_input": {"questions": [{"question": "Which one?"}]}}
             self.blocked(home.run("ask-in-houston", platform, dialog), 'basic(verb="ask"')
 
+    def secretary_gate(self, platform, _entry):
+        channel = lambda verb, **args: {**shell_call(platform, "pre"), "tool_name": "mcp__awm__channel", "tool_input": {"verb": verb, "args": args}}
+        social = lambda verb: {**shell_call(platform, "pre"), "tool_name": "mcp__awm__social", "tool_input": {"verb": verb, "args": {}}}
+        edit = lambda path: {**shell_call(platform, "pre"), "tool_name": "Edit", "tool_input": {"file_path": path, "old_string": "a", "new_string": "b"}}
+        shell = lambda command: shell_call(platform, "pre", command=command)
+        jobs = "/home/t/.claude/jobs"
+        own = f"{jobs}/{shell_call(platform, 'pre')['session_id'][:8]}"
+        gated = [
+            (channel("post", kind="bot", name="slack-bot/rajan", text="hi"), "Make it a draft"),
+            (channel("post", name="metasmith/engine/macos-test", text="hi"), "Make it a draft"),
+            (channel("open", kind="bot", name="slack-bot/rajan"), "Make it a draft"),
+            (social("send"), "tony_draft"),
+            (edit("/ws/projects/awm/s/core/hooks/table.json"), "This is your gate"),
+            (edit("/ws/projects/secretary/main/.claude/settings.local.json"), "This is your gate"),
+            (shell_call(platform, "pre", command="sed -i s/a/b/ core/hooks/secretary-gate-hook.py"), "This is your gate"),
+            (shell_call(platform, "pre", command="awm channel post --kind bot --name slack-bot/rajan"), "Make it a draft"),
+            (shell("awm channel post --kind bot --name b --text '--kind browser'"), "Make it a draft"),
+            (shell("awm channel post --kind browser --action click --ref e1; awm channel post --kind bot --name b"), "Make it a draft"),
+            (shell("awm channel post --kind browser --action click --ref e1\nawm social send --to b"), "Make it a draft"),
+            (shell("awm channel post --kind bot --name b & echo --help"), "Make it a draft"),
+            (shell("bash -c 'awm social send --to b' --help"), "Make it a draft"),
+            (shell("echo x > core/hooks/table.json 2>/dev/null"), "This is your gate"),
+            (shell(f"echo x > {own}/state.json"), "This is your gate"),
+            (shell(f"cp a {own}/tmp/../state.json"), "This is your gate"),
+            (shell(f"cp {own}/tmp/a ~/.claude/settings.json"), "This is your gate"),
+            (edit(f"{jobs}/00000000/tmp/a"), "This is your gate"),
+        ]
+        free = [
+            channel("post", text="on it"),
+            channel("post", kind="seat", name="secretary/main", text="on it"),
+            channel("post", kind="inbox", action="draft", subject="s", text="t"),
+            channel("get", kind="bot", name="slack-bot/rajan"),
+            social("tony_draft"),
+            edit("/ws/projects/secretary/main/AGENTS.md"),
+            shell_call(platform, "pre", command="cat core/hooks/table.json"),
+            shell("cat core/hooks/table.json 2>/dev/null"),
+            channel("post", kind="browser", action="click", name="alcor", ref="e1"),
+            shell("awm channel post --kind browser --action type --ref e1 --text 'a; b' 2>&1 | head"),
+            shell("awm channel post --action click --kind=browser && awm channel get --kind browser"),
+            shell("awm channel post --help"),
+            shell("awm social send --help 2>&1 | head -40"),
+            shell(f"echo x > {own}/tmp/notes.txt"),
+            edit(f"{own}/tmp/notes.txt"),
+        ]
+        with Home() as home:
+            run = lambda payload: home.run("secretary-gate", platform, payload)
+            for payload, _ in gated:
+                self.passed(run(payload))
+            sessions = home.path / ".claude/sessions"
+            sessions.mkdir(parents=True)
+            (sessions / f"{os.getpid()}.json").write_text(json.dumps({"pid": os.getpid(), "name": "secretary", "formerNames": [{"name": "seat:room/secretary/main"}], "cwd": "/tmp/t10/work"}))
+            for payload, words in gated:
+                self.blocked(run(payload), words)
+            for payload in free:
+                self.passed(run(payload))
+        with Home() as home:
+            seat_dir = {**gated[0][0], "cwd": "/ws/projects/secretary/main"}
+            self.blocked(home.run("secretary-gate", platform, seat_dir), "Make it a draft")
+            self.passed(home.run("secretary-gate", platform, {**gated[0][0], "cwd": "/ws/projects/secretary/main-two"}))
+
     # Claude Code only.
 
     def no_fork(self, platform, _entry):
@@ -210,6 +270,7 @@ class Checks(unittest.TestCase):
         ("rm-var-guard", "PermissionRequest"): rm_var_guard,
         ("no-fork", "PreToolUse"): no_fork,
         ("ask-in-houston", "PreToolUse"): ask_in_houston,
+        ("secretary-gate", "PreToolUse"): secretary_gate,
     }
 
     def test_every_entry_of_the_table_blocks_what_it_should_and_passes_the_rest(self):
@@ -228,7 +289,7 @@ class Checks(unittest.TestCase):
 
     def test_the_table_leaves_each_hook_off_the_harnesses_that_cannot_use_it(self):
         where = {row["name"]: set(row.get("entries", {})) for row in TABLE}
-        self.assertEqual(where["no-fork"] | where["rm-var-guard"] | where["plan-exit-hold"], {"cc"})
+        self.assertEqual(where["no-fork"] | where["rm-var-guard"] | where["plan-exit-hold"] | where["secretary-gate"], {"cc"})
         self.assertEqual({e["event"] for e in next(r for r in TABLE if r["name"] == "compute-watchdog")["entries"]["ds"]}, {"PostToolUse"}, "the fork drops a warning that comes before a command")
         retired = [r["name"] for r in TABLE if not r.get("entries")]
         self.assertEqual(retired, ["retired-reporting", "retired-admin-gate", "retired-operations"])

@@ -16,6 +16,8 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 . "$root/scripts/pins.sh"
 awm_dir="${AWM_DIR:-$root/.awm}"
 store="$awm_dir/artifacts"
+# Root owns this folder. Each plugin in it runs from there (scripts/protected-install.sh).
+protected="${AWM_PROTECTED_DIR:-/opt/awm}"
 
 dry=""
 for arg in "$@"; do [ "$arg" != "--dry-run" ] || dry=1; done
@@ -58,6 +60,11 @@ fi
 restart=()
 for i in "${!plugins[@]}"; do
     name="${plugins[$i]}" src="${sources[$i]}" dest="$awm_dir/bin/${plugins[$i]}"
+    if [ -d "$protected/$name" ]; then
+        [ "$(cat "$protected/$name/version" 2>/dev/null)" = "$(pin_field "$(plugin_pin "$root" "$name")" version)" ] ||
+            echo "plugin $name: BEHIND. Its copy in $protected takes an admin grant (scripts/protected-install.sh on mizar)"
+        continue
+    fi
     if [ -f "$dest" ] && [ "$(sha256sum < "$dest" | cut -d' ' -f1)" = "$(pin_field "$(plugin_pin "$root" "$name")" sha256)" ]; then
         if [ -e "$awm_dir/bin/.$name.restart" ]; then
             echo "plugin $name: $dest is current, and its restart is pending"

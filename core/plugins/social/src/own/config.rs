@@ -37,6 +37,8 @@ pub struct BucketConfig {
     pub client_id: String,
     pub client_secret: String,
     pub refresh_token: String,
+    /// Where the refresh token is kept, for a reconnect to replace. None when it stands in the config.
+    pub token_file: Option<std::path::PathBuf>,
     /// A lab drive: a cooperative session reads and adds to it with no grant.
     pub cooperative: bool,
 }
@@ -144,6 +146,7 @@ fn bucket(name: &str, s: &Table, cfg: &Path) -> R<BucketConfig> {
         client_id,
         client_secret: secret(s, "client_secret", cfg, &format!("{label}.client_secret"), true)?.unwrap_or_default(),
         refresh_token: secret(s, "refresh_token", cfg, &format!("{label}.refresh_token"), true)?.unwrap_or_default(),
+        token_file: opt_str(s, "refresh_token_file", cfg, &label)?.filter(|_| !s.contains_key("refresh_token")).map(|f| cfg.parent().unwrap_or(Path::new(".")).join(f)),
         cooperative,
     })
 }

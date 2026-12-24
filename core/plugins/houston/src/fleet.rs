@@ -7,6 +7,8 @@ use awm_plugin_sdk::{CallOpts, Hub, HubError, WsMsg};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
+use crate::util::refusal;
+
 /// Why a call did not return a result.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CallError {
@@ -24,6 +26,15 @@ impl From<HubError> for CallError {
             other => CallError::Failed(other.to_string()),
         }
     }
+}
+
+/// Which terminal to open: the name of its tmux session, the folder that a new one starts in, and the size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TermSpec {
+    pub name: String,
+    pub cwd: String,
+    pub cols: u16,
+    pub rows: u16,
 }
 
 /// A terminal on a node: what the browser types goes in, and the terminal's bytes and its end come out.
@@ -62,8 +73,8 @@ pub trait Fleet: Send + Sync + 'static {
     /// The nodes that serve `tool` now.
     fn serving(&self, tool: &str) -> Vec<String>;
 
-    /// Open the terminal of `node`'s `houston-node`, in a folder and at a size.
-    async fn terminal(&self, node: &str, cwd: &str, cols: u16, rows: u16) -> Result<TermLink, CallError>;
+    /// Open a terminal of `node`'s `houston-node`.
+    async fn terminal(&self, node: &str, spec: &TermSpec) -> Result<TermLink, CallError>;
     /// Open a dictation: `stt`'s direct session `listen`.
     async fn open_voice(&self) -> Result<Voice, CallError>;
 }
@@ -76,6 +87,13 @@ pub struct Harness {
     pub node: String,
     pub tool: String,
     pub up: bool,
+}
+
+impl Harness {
+    /// `cc`, `cx` or `ds`.
+    pub fn platform(&self) -> &str {
+        self.tool.strip_prefix("harness-").unwrap_or(&self.tool)
+    }
 }
 
 /// The real mesh, through this plugin's [`Hub`].
@@ -104,10 +122,10 @@ impl Fleet for Mesh {
     }
 
     /// A terminal is two sessions, one that reads and one that writes: a session's socket cannot do both at once.
-    async fn terminal(&self, node: &str, cwd: &str, cols: u16, rows: u16) -> Result<TermLink, CallError> {
+    async fn terminal(&self, node: &str, spec: &TermSpec) -> Result<TermLink, CallError> {
         let id = format!("{:032x}", rand::random::<u128>());
         let open = |half: &str| {
-            let init = json!({"id": id, "half": half, "cwd": cwd, "cols": cols, "rows": rows});
+            let init = json!({"id": id, "half": half, "name": spec.name, "cwd": spec.cwd, "cols": spec.cols, "rows": spec.rows});
             let hub = self.0.clone();
             let node = node.to_string();
             let half = half.to_string();
@@ -193,6 +211,16 @@ fn write_half(mut bridge: awm_plugin_sdk::Bridge, mut from: mpsc::Receiver<WsMsg
     });
 }
 
+/// What `node` answers to a verb within `timeout`, or why there is no answer.
+pub async fn ask(fleet: &dyn Fleet, tool: &str, verb: &str, args: Value, node: &str, timeout: Duration) -> Result<Value, String> {
+    let call = fleet.call(tool, verb, args, node, timeout);
+    let answer = tokio::time::timeout(timeout, call).await.map_err(|_| "no answer in time".to_string())?.map_err(|e| e.to_string())?;
+    if answer.get("ok") == Some(&Value::Bool(false)) || !answer.is_object() {
+        return Err(refusal(&answer, "it refused"));
+    }
+    Ok(answer)
+}
+
 #[cfg(test)]
 pub mod tests {
     use std::collections::{HashMap, VecDeque};
@@ -215,12 +243,16 @@ pub mod tests {
         pub calls: Mutex<Vec<(String, String, String, Value)>>,
         /// The far ends of the terminals opened: what the browser typed comes out of `.0`, and `.1` sends bytes back.
         pub terminals: Mutex<Vec<FarEnd>>,
+        /// Answers a tool's verb before the scripts do.
+        pub desk: Mutex<Option<Desk>>,
     }
+
+    pub type Desk = Box<dyn Fn(&str, &str, &Value) -> Option<Value> + Send>;
 
     impl Fake {
         pub fn new(nodes: &[(&str, bool)]) -> Arc<Fake> {
             let nodes = nodes.iter().map(|(n, up)| (n.to_string(), *up)).collect();
-            Arc::new(Fake { nodes, scripts: Mutex::default(), stalls: Mutex::default(), voice: Mutex::default(), calls: Mutex::default(), terminals: Mutex::default() })
+            Arc::new(Fake { nodes, scripts: Mutex::default(), stalls: Mutex::default(), voice: Mutex::default(), calls: Mutex::default(), terminals: Mutex::default(), desk: Mutex::default() })
         }
 
         pub fn say(&self, node: &str, verb: &str, answer: Value) {
@@ -244,6 +276,9 @@ pub mod tests {
         }
 
         async fn call(&self, tool: &str, verb: &str, args: Value, node: &str, _timeout: Duration) -> Result<Value, CallError> {
+            if let Some(answer) = self.desk.lock().unwrap().as_ref().and_then(|desk| desk(tool, verb, &args)) {
+                return Ok(answer);
+            }
             self.calls.lock().unwrap().push((node.into(), tool.into(), verb.into(), args));
             let stall = self.stalls.lock().unwrap().get(node).copied();
             if let Some(wait) = stall {
@@ -258,9 +293,9 @@ pub mod tests {
             self.nodes.iter().filter(|(_, up)| *up).map(|(n, _)| n.clone()).collect()
         }
 
-        async fn terminal(&self, node: &str, cwd: &str, _cols: u16, _rows: u16) -> Result<TermLink, CallError> {
+        async fn terminal(&self, node: &str, spec: &TermSpec) -> Result<TermLink, CallError> {
             let ((to_node, from_page), (to_page, from_node)) = (mpsc::channel(8), mpsc::channel(8));
-            self.terminals.lock().unwrap().push((format!("{node}:{cwd}"), from_page, to_page));
+            self.terminals.lock().unwrap().push((format!("{node}:{}:{}", spec.name, spec.cwd), from_page, to_page));
             Ok(TermLink { input: to_node, output: from_node })
         }
 

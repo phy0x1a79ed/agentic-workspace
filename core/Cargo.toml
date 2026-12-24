@@ -65,6 +65,7 @@ awm-edge = { path = "crates/awm-edge" }
 awm-pycompat = { path = "crates/awm-pycompat" }
 awm-store = { path = "crates/awm-store" }
 awm-embed = { path = "crates/awm-embed" }
+awm-icons = { path = "crates/awm-icons" }
 awm-index = { path = "crates/awm-index" }
 awm-plugin-telemetry = { path = "plugins/telemetry" }
 

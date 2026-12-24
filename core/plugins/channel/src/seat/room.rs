@@ -2,7 +2,7 @@
 //!
 //! The holder is `service:seats/<project>/<scope>`. A guest's message waits in the room's inbox file until the seat queued it as a
 //! line, and the ack cursor (`log_cursor`) moves only then, so a restart replays none and loses
-//! none. Only `open create`, and `open start` on a seat whose room ended, mint a room (F13).
+//! none. Only `open create`, and `open start` on a seat whose room ended, mint a room (F13). A Houston seat has no room.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -55,8 +55,11 @@ impl Rooms {
         self.ch.store.of_holder(&h.node, &h.session, true).into_iter().find(|r| r.kind == "room")
     }
 
-    /// Open the seat's room and follow it. Refused while it has one open.
+    /// Open the seat's room and follow it, and return its link: none for a Houston seat. Refused while it has one open.
     pub async fn mint(self: &Arc<Self>, seat: &Seat) -> Result<String, awm_plugin_sdk::VerbError> {
+        if !seat.has_room() {
+            return Ok(String::new());
+        }
         if let Some(row) = self.row(seat) {
             return Err(crate::frame::refuse(format!("the seat's room {} is open; a seat has one room", row.link)));
         }
@@ -84,7 +87,7 @@ impl Rooms {
         loop {
             let Some(row) = self.ch.store.get(&name) else { return };
             for (event, cursor) in self.ch.transcripts.read_inbox(&name, row.log_cursor.max(0) as u64) {
-                if !self.seats.take_line(&key, &line(&scope, &level, &event)).await {
+                if !self.seats.take_line(&key, &line(&scope, &level, &event), false).await {
                     return;
                 }
                 self.ch.store.set_log(&name, cursor as i64, None);

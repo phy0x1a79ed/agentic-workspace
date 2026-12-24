@@ -63,6 +63,26 @@ impl<G: Gateway> App<G> {
         found
     }
 
+    /// The ids of the sessions on the peers whose whole name is `name`, running or stopped.
+    pub async fn named_by_peers(&self, name: &str) -> Vec<String> {
+        let peers = self.peer_list();
+        let asks = peers.iter().map(|peer| self.ask_peer(peer, "list_other", json!({"include_stopped": true}), LIST_TIMEOUT));
+        join_all(asks)
+            .await
+            .into_iter()
+            .flatten()
+            .flat_map(|reply| reply.get("sessions").and_then(Value::as_array).cloned().unwrap_or_default())
+            .filter(|row| names(row, name))
+            .filter_map(|row| text(&row, "session_id").map(str::to_string))
+            .collect()
+    }
+
+    /// Whether some peer holds the session, or saw it retire.
+    pub async fn held_by_peer(&self, session_id: &str) -> bool {
+        let holds = |r: &Value| ["known", "retired"].iter().any(|key| r.get(key).and_then(Value::as_array).is_some_and(|ids| ids.iter().any(|s| s.as_str() == Some(session_id))));
+        self.ask_peers(&[session_id.to_string()]).await.iter().any(holds)
+    }
+
     /// Tell every peer that `session_id` retired, so a wait there wakes. A peer that misses it
     /// checks again at its start.
     pub async fn tell_peers(&self, session_id: &str) {

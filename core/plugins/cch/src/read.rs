@@ -49,13 +49,18 @@ const LARGE_WINDOW: u64 = 1_000_000;
 const AUTO_COMPACT: u64 = 400_000;
 
 static CROSS_SESSION: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?s)\A<cross-session-message([^>]*)>(.*?)</cross-session-message>").expect("valid regex"));
+    LazyLock::new(|| Regex::new(r"(?s)\A<(?:cross-session|agent)-message([^>]*)>(.*?)</(?:cross-session|agent)-message>").expect("valid regex"));
 static FROM_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"from-name="([^"]*)""#).expect("valid regex"));
 static FROM_ADDR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\bfrom="([^"]*)""#).expect("valid regex"));
+/// Who a line is from. A peer's line comes through channel, which names the peer after itself.
 static SENDER_LINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\Afrom ([^\n@]+)@[A-Za-z0-9_.-]+(?: \[[^\]]*\])?: ").expect("valid regex"));
+    LazyLock::new(|| Regex::new(r"\A(?:from channel@[A-Za-z0-9_.-]+(?: \([a-z]+\))?: )?from ([^\n@]+)@[A-Za-z0-9_.-]+(?: \[[^\]]*\])?(?: \([a-z]+\))?: ").expect("valid regex"));
 static TASK_HEADER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\AYour task, from the session (\S+)(?: \([^)]*\))?:\n\n").expect("valid regex"));
+/// How a background agent ended, in the notice of its end. An agent that only waits on its own work has not ended.
+static AGENT_ENDED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?s)<summary>(Agent "(.*?)" (finished|failed|was stopped)\b.*?)</summary>"#).expect("valid regex"));
+static AGENT_REPORT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<result>(.*)</result>").expect("valid regex"));
 static DELIVERED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A\d+ files? delivered to user").expect("valid regex"));
 
 // --- the request ------------------------------------------------------------
@@ -163,12 +168,14 @@ fn agent(sender: &str, text: &str) -> Said {
     Said::User { text: text.into(), from: "agent", sender: Some(sender.into()) }
 }
 
-/// A message from another session, as the CLI wraps one.
+/// A message from another session or from this session's own subagent, as the CLI wraps one.
 fn cross_session(text: &str) -> Option<Said> {
     let rest = text.strip_prefix("Another Claude session sent a message:").unwrap_or(text).trim_start();
     let found = CROSS_SESSION.captures(rest)?;
     let attr = |re: &Regex| re.captures(&found[1]).map(|c| c[1].to_string());
-    let sender = attr(&FROM_NAME).or_else(|| attr(&FROM_ADDR)).unwrap_or_default();
+    // A subagent gives only an id, which means nothing to a reader.
+    let own = rest.starts_with("<agent-message");
+    let sender = attr(&FROM_NAME).or_else(|| if own { Some("a subagent".into()) } else { attr(&FROM_ADDR) }).unwrap_or_default();
     let body = found[2].trim();
     let body = body.strip_prefix(&format!("From {sender}: ")).unwrap_or(body);
     Some(agent(&sender, body))
@@ -214,12 +221,38 @@ fn classify(raw: &str, origin: &Origin) -> Said {
     }
 }
 
+/// A waiting message and who sent it; None for the harness's own, such as the notice that a background task ended.
+fn queued_item(raw: &str, at: i64) -> Option<Value> {
+    match classify(raw, &Origin { kind: "", meta: false, summary: false }) {
+        Said::User { from: "system", .. } => None,
+        Said::User { text, from: "agent", sender } => Some(json!({"text": text, "at": at, "from": "agent", "sender": sender})),
+        _ => Some(json!({"text": raw, "at": at, "from": "person"})),
+    }
+}
+
 /// Whether a waiting message is a person's own words.
 pub(crate) fn from_person(raw: &str) -> bool {
     matches!(classify(raw, &Origin { kind: "", meta: false, summary: false }), Said::User { from: "person", .. })
 }
 
+/// The end of a background agent, with its report or else the reason.
+fn agent_end(id: &str, at: i64, notice: &str) -> Option<Value> {
+    if !notice.starts_with("<task-notification>") {
+        return None;
+    }
+    let end = AGENT_ENDED.captures(notice)?;
+    let event = if &end[3] == "was stopped" { "stopped" } else { &end[3] };
+    let report = AGENT_REPORT.captures(notice).map(|r| r[1].trim().to_string());
+    let text = report.or_else(|| (event != "finished").then(|| end[1].to_string())).unwrap_or_default();
+    Some(item(id.into(), at, "agent", json!({"title": &end[2], "event": event, "text": text})))
+}
+
 fn user_item(id: &str, at: i64, said: Said, images: Vec<Value>) -> Option<Value> {
+    if let Said::User { text, from: "system", .. } = &said {
+        if let Some(end) = agent_end(id, at, text) {
+            return Some(end);
+        }
+    }
     let (text, from, sender) = match said {
         Said::User { text, from, sender } => (text, from, sender),
         Said::Notice(text) => return Some(item(id.into(), at, "notice", json!({"text": text}))),
@@ -317,7 +350,11 @@ fn tool_items(at: i64, block: &Value) -> Vec<Value> {
         _ => serde_json::to_string_pretty(input).unwrap_or_default(),
     };
     let (input_text, cut) = cut(&shown);
-    vec![item(id.into(), at, "tool", json!({"tool": tool, "title": title_of(tool, input), "input": input_text, "cut": cut}))]
+    let mut out = item(id.into(), at, "tool", json!({"tool": tool, "title": title_of(tool, input), "input": input_text, "cut": cut}));
+    if matches!(tool, "Agent" | "Task") {
+        out["agent"] = json!(true);
+    }
+    vec![out]
 }
 
 fn assistant_items(entry: &Map<String, Value>, uuid: &str, at: i64) -> Vec<Value> {
@@ -358,7 +395,13 @@ fn entry_items(entry: &Map<String, Value>, sidechain: bool) -> Vec<Value> {
     let (uuid, at) = (str_of(entry.get("uuid")), stamp_ms(entry));
     match str_of(entry.get("type")) {
         "assistant" => assistant_items(entry, uuid, at),
-        "user" => prompt_items(uuid, at, entry.get("message").and_then(|m| m.get("content")).unwrap_or(&Value::Null), &origin_of(entry)),
+        "user" => {
+            let mut out = prompt_items(uuid, at, entry.get("message").and_then(|m| m.get("content")).unwrap_or(&Value::Null), &origin_of(entry));
+            if entry.get("toolUseResult").is_some_and(|r| str_of(r.get("status")) == "async_launched") {
+                out.iter_mut().filter(|i| i["kind"] == "tool_result").for_each(|i| i["launched"] = json!(true));
+            }
+            out
+        }
         "attachment" => match entry.get("attachment").and_then(Value::as_object) {
             Some(a) if str_of(a.get("type")) == "queued_command" => {
                 prompt_items(uuid, at, a.get("prompt").unwrap_or(&Value::Null), &origin_of(a))
@@ -500,19 +543,76 @@ struct Waiting {
     at: i64,
 }
 
-fn apply_queue(waiting: &mut Vec<Waiting>, entry: &Map<String, Value>) {
-    let content = text(entry.get("content")).filter(|c| !c.is_empty()).map(|c| unwrapped(&c));
-    match str_of(entry.get("operation")) {
-        "enqueue" => waiting.push(Waiting { text: content, at: stamp_ms(entry) }),
-        "dequeue" if !waiting.is_empty() => drop(waiting.remove(0)),
-        "popAll" => waiting.clear(),
-        "remove" => {
-            let hit = waiting.iter().position(|w| w.text.is_some() && w.text == content).or_else(|| waiting.iter().position(|w| w.text.is_none()));
-            if let Some(i) = hit {
-                waiting.remove(i);
+/// The queue as the transcript's entries tell it. A `dequeue` does not say which message left, and it
+/// is not always the oldest, so the message is told by the prompt that follows.
+#[derive(Default)]
+struct Queue {
+    waiting: Vec<Waiting>,
+    /// Messages that left and are not told yet.
+    left: usize,
+}
+
+/// How much of a message's start tells it: the CLI may change what it delivers further in.
+const TOLD_BY: usize = 160;
+
+impl Waiting {
+    fn is_in(&self, prompt: &str) -> bool {
+        let Some(text) = self.text.as_deref().map(str::trim).filter(|t| !t.is_empty()) else { return false };
+        let start: String = text.chars().take(TOLD_BY).collect();
+        let command = text.split_whitespace().next().filter(|c| c.starts_with('/'));
+        prompt.contains(start.trim_end()) || command.is_some_and(|c| prompt.contains(&format!("<command-name>{c}</command-name>")))
+    }
+}
+
+impl Queue {
+    fn read(&mut self, line: &str) {
+        let entry = || serde_json::from_str::<Map<String, Value>>(line).ok();
+        if line.contains(r#""type":"queue-operation""#) {
+            entry().iter().for_each(|e| self.operation(e));
+        } else if self.left > 0 && line.contains(r#""type":"user""#) {
+            entry().iter().filter(|e| !truthy(e.get("isSidechain"))).for_each(|e| self.prompt(e));
+        } else if self.left > 0 && line.contains(r#""type":"assistant""#) && !line.contains(r#""isSidechain":true"#) {
+            self.settle();
+        }
+    }
+
+    fn operation(&mut self, entry: &Map<String, Value>) {
+        let waiting = &mut self.waiting;
+        let content = text(entry.get("content")).filter(|c| !c.is_empty()).map(|c| unwrapped(&c));
+        match str_of(entry.get("operation")) {
+            "enqueue" => waiting.push(Waiting { text: content, at: stamp_ms(entry) }),
+            "dequeue" => self.left += 1,
+            "popAll" => *self = Self::default(),
+            "remove" => {
+                let hit = waiting.iter().position(|w| w.text.is_some() && w.text == content).or_else(|| waiting.iter().position(|w| w.text.is_none()));
+                if let Some(i) = hit {
+                    waiting.remove(i);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn prompt(&mut self, entry: &Map<String, Value>) {
+        let content = entry.get("message").and_then(|m| m.get("content"));
+        let said = match content {
+            Some(Value::String(s)) => s.clone(),
+            _ => content.and_then(Value::as_array).into_iter().flatten().map(|b| str_of(b.get("text"))).collect::<Vec<_>>().join("\n"),
+        };
+        while let Some(i) = self.waiting.iter().position(|w| self.left > 0 && w.is_in(&said)) {
+            self.waiting.remove(i);
+            self.left -= 1;
+        }
+    }
+
+    /// No prompt told what left. A slash command can leave no trace, so it goes first, then the oldest.
+    fn settle(&mut self) {
+        for _ in 0..std::mem::take(&mut self.left) {
+            let command = self.waiting.iter().position(|w| w.text.as_deref().is_some_and(|t| t.starts_with('/')));
+            if !self.waiting.is_empty() {
+                self.waiting.remove(command.unwrap_or(0));
             }
         }
-        _ => {}
     }
 }
 
@@ -541,6 +641,19 @@ fn assistant_facts(entry: &Map<String, Value>) -> Option<(String, Option<String>
     Some((model.into(), text(entry.get("effort")), used))
 }
 
+/// The size of the conversation a compaction kept, from its boundary entry. It leaves out the system prompt and the tools.
+fn kept_tokens(line: &str) -> Option<u64> {
+    let entry: Value = line.contains(r#""compact_boundary""#).then(|| serde_json::from_str(line).ok())??;
+    (entry["subtype"] == "compact_boundary").then(|| entry["compactMetadata"]["postTokens"].as_u64())?
+}
+
+/// The size of the first turn, which is mostly the system prompt and the tools.
+fn first_used(file: &mut File, size: u64) -> Option<u64> {
+    let head = read_range(file, 0, size.min(TAIL_WINDOW)).ok()?;
+    let mut entries = head.split(|b| *b == b'\n').filter_map(|l| serde_json::from_slice::<Map<String, Value>>(l).ok());
+    entries.find_map(|e| (str_of(e.get("type")) == "assistant").then(|| assistant_facts(&e)).flatten()).map(|(_, _, used)| used)
+}
+
 /// What the end of the file says: the queue, and the model, effort and size of the last turn.
 fn tail_facts(path: &Path) -> io::Result<Facts> {
     let mut file = File::open(path)?;
@@ -560,14 +673,15 @@ fn tail_facts(path: &Path) -> io::Result<Facts> {
             (str_of(entry.get("type")) == "assistant" && !truthy(entry.get("isSidechain"))).then(|| assistant_facts(&entry)).flatten()
         });
         if last.is_some() || from == 0 || window >= TAIL_REACH {
-            let mut waiting = Vec::new();
-            for line in lines.iter().filter(|l| l.contains(r#""type":"queue-operation""#)) {
-                if let Ok(Value::Object(entry)) = serde_json::from_str::<Value>(line) {
-                    apply_queue(&mut waiting, &entry);
-                }
-            }
-            let queued = waiting.iter().map(|w| json!({"text": w.text.as_deref().unwrap_or(""), "at": w.at})).collect();
+            let mut queue = Queue::default();
+            lines.iter().for_each(|l| queue.read(l));
+            queue.settle();
+            let queued = queue.waiting.iter().filter_map(|w| queued_item(w.text.as_deref().unwrap_or(""), w.at)).collect();
             let (model, effort, used) = last.map_or((None, None, None), |(m, e, u)| (Some(m), e, Some(u)));
+            let used = match lines.iter().rev().take_while(|l| !l.contains(r#""type":"assistant""#)).find_map(|l| kept_tokens(l)) {
+                Some(kept) => used.map(|u| u.min(kept + first_used(&mut file, size).unwrap_or(0))),
+                None => used,
+            };
             return Ok(Facts { queued, model, effort, used });
         }
         window *= 4;
@@ -720,13 +834,28 @@ impl Convo<'_> {
         }
     }
 
+    /// The task the terminal names while a turn runs: the first one in progress.
+    fn task(&self) -> Option<Value> {
+        let tasks = if self.sidechain() { vec![] } else { crate::hook_report::task_items(&self.home.root, &self.who.uuid) };
+        tasks.into_iter().find(|t| t["status"] == "in_progress").map(|t| t["subject"].clone())
+    }
+
+    /// The subagents that run now. One that is read itself starts none that anybody lists.
+    fn agents(&self) -> usize {
+        if self.sidechain() {
+            return 0;
+        }
+        let (uuid, transcript, job) = (&self.who.uuid, self.path.as_deref(), self.who.job.as_deref());
+        crate::work::running_agents(&crate::work::Session { home: self.home, uuid, transcript, job, pid: self.who.pid })
+    }
+
     async fn answer(&self, page: Page, state: String, facts: Facts) -> Value {
         let settings = records::read_json(&self.home.settings());
         let context = facts.model.as_deref().zip(facts.used).map(|(model, used)| json!({"used": used, "limit": window_of(model, used, &self.launch, &settings)}));
         json!({
             "ok": true, "items": page.items, "start": (page.start > 0).then(|| self.cursor(page.start)), "end": self.cursor(page.end),
             "state": state, "queued": if state == "stopped" { vec![] } else { facts.queued }, "live": [], "model": facts.model, "effort": facts.effort.or_else(|| self.launch.effort.clone()),
-            "context": context,
+            "context": context, "task": self.task(), "agents": self.agents(),
         })
     }
 
@@ -903,6 +1032,7 @@ mod tests {
             "tool" => format!("tool:{}|{}", s("tool"), s("title")),
             "tool_result" => format!("result:{}|{}|{}", s("for"), item["error"], s("text")),
             "file" => format!("file:{}|{}", s("path"), s("caption")),
+            "agent" => format!("agent:{}|{}|{}", s("event"), s("title"), s("text")),
             kind => format!("{kind}:{}", s("text")),
         }
     }
@@ -953,7 +1083,15 @@ mod tests {
         let pid = std::process::id();
         std::fs::write(fx.home.session_record(pid), json!({"status": "busy"}).to_string()).unwrap();
         fx.append(&[user("u1", json!("go")), queue("enqueue", Some("<pasted_content id=\"p1\">\nand then this\n</pasted_content id=\"p1\">")), queue("enqueue", None)]);
+        // The end of a background task waits in the same queue, and nobody sent it.
+        fx.append(&[queue("enqueue", Some("<task-notification>\n<status>completed</status>\n</task-notification>"))]);
+        let tasks = fx.home.root.join("tasks").join(UUID);
+        std::fs::create_dir_all(&tasks).unwrap();
+        for (id, status) in [("1", "completed"), ("10", "in_progress"), ("2", "in_progress")] {
+            std::fs::write(tasks.join(format!("{id}.json")), json!({"id": id, "subject": format!("task {id}"), "status": status}).to_string()).unwrap();
+        }
         let waiting = fx.read_as(Some(pid), json!({})).await;
+        assert_eq!(waiting["task"], "task 2");
         assert_eq!(waiting["queued"].as_array().unwrap().iter().map(|q| q["text"].as_str().unwrap()).collect::<Vec<_>>(), ["and then this", ""]);
         fx.append(&[queue("remove", Some("and then this")), queued_command("q1", "and then this"), queue("dequeue", None)]);
         let taken = fx.read_as(Some(pid), json!({})).await;
@@ -976,6 +1114,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_a_subagent_shows_when_it_starts_and_how_it_ends() {
+        let fx = fx();
+        let notice = |status: &str, summary: &str, rest: &str| format!("<task-notification>\n<task-id>x</task-id>\n<status>{status}</status>\n<summary>{summary}</summary>\n{rest}</task-notification>");
+        let mut launched = result("r1", "t1", "Async agent launched successfully.");
+        launched["toolUseResult"] = json!({"status": "async_launched", "agentId": "x"});
+        fx.append(&[
+            assistant("a1", json!([{"type": "tool_use", "id": "t1", "name": "Agent", "input": {"description": "Build the \"hip\"", "prompt": "do it"}}])),
+            launched,
+            queued_command("q1", &notice("completed", "Agent \"Build the \"hip\"\" finished", "<note>n</note>\n<result>All\ndone.</result>\n<usage>u</usage>\n")),
+            user("u1", json!(notice("failed", "Agent \"b\" failed: stalled", ""))),
+            user("u2", json!(notice("killed", "Agent \"c\" was stopped by Claude", ""))),
+            user("u3", json!(notice("completed", "Agent \"d\" is waiting on its own background work", ""))),
+            user("u4", json!(notice("completed", "Background command \"Agent \"e\" finished\" completed (exit code 0)", ""))),
+        ]);
+        let page = fx.read(json!({"limit": 100})).await;
+        let items = page["items"].as_array().unwrap();
+        assert_eq!((items[0]["agent"].clone(), items[1]["launched"].clone()), (json!(true), json!(true)));
+        assert_eq!(items[2..5].iter().map(brief).collect::<Vec<_>>(), [
+            "agent:finished|Build the \"hip\"|All\ndone.",
+            "agent:failed|b|Agent \"b\" failed: stalled",
+            "agent:stopped|c|Agent \"c\" was stopped by Claude",
+        ]);
+        assert_eq!(items[5..].iter().map(|i| i["from"].as_str().unwrap()).collect::<Vec<_>>(), ["system", "system"]);
+    }
+
+    #[tokio::test]
     async fn test_each_entry_maps_to_its_item() {
         let fx = fx();
         let call = |id: &str, name: &str, input: Value| json!({"type": "tool_use", "id": id, "name": name, "input": input});
@@ -986,7 +1150,7 @@ mod tests {
         fx.append(&[
             user("u1", json!("hello there")),
             user("u2", json!([{"type": "text", "text": "look"}, {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AA"}}])),
-            user("u3", json!("from sam jones@mizar [cc0a]: do it")),
+            user("u3", json!("from channel@mizar: from sam jones@mizar [cc0a] (untrusted): do it")),
             meta(user("u4", json!("Another Claude session sent a message:\n<cross-session-message from=\"uds:/x\" from-name=\"peer/one\">\nFrom peer/one: ping\n</cross-session-message>")), "origin", json!({"kind": "peer"})),
             meta(user("u5", json!("<task-notification>\n<status>completed</status>\n</task-notification>")), "origin", json!({"kind": "task-notification"})),
             meta(user("u6", json!("<system-reminder>\nnote\n</system-reminder>")), "isMeta", json!(true)),
@@ -1043,6 +1207,49 @@ mod tests {
         assert_eq!(ids(&page)[11..20], ["a1:1", "a1:2", "t1", "t2", "t3", "t4", "t5:0", "t5:1", "t6:0"]);
         assert_eq!(page["items"][1]["images"], json!([{"ref": "u2:1", "mime": "image/png"}]));
         assert_eq!(page["items"][13]["input"], "ls -la");
+    }
+
+    #[tokio::test]
+    async fn test_a_waiting_message_names_the_agent_that_sent_it() {
+        let fx = fx();
+        let pid = std::process::id();
+        std::fs::write(fx.home.session_record(pid), json!({"status": "busy"}).to_string()).unwrap();
+        fx.append(&[queue("enqueue", Some("from lead/x@mizar [cc0a]: ping")), queue("enqueue", Some("from channel@mizar: from lead/y@mizar [cc0b]: pong")), queue("enqueue", Some("mine"))]);
+        let queued = fx.read_as(Some(pid), json!({})).await["queued"].clone();
+        let said = queued.as_array().unwrap().iter().map(|q| json!([q["from"], q["sender"], q["text"]])).collect::<Vec<_>>();
+        assert_eq!(json!(said), json!([["agent", "lead/x", "ping"], ["agent", "lead/y", "pong"], ["person", null, "mine"]]));
+    }
+
+    /// Claude Code takes the end of a subagent before a notice that waited longer.
+    #[tokio::test]
+    async fn test_a_message_that_left_out_of_turn_does_not_stay_waiting() {
+        let fx = fx();
+        let pid = std::process::id();
+        std::fs::write(fx.home.session_record(pid), json!({"status": "busy"}).to_string()).unwrap();
+        let peer = "<agent-message from=\"a64a\">\nDo not merge yet.\n</agent-message>";
+        fx.append(&[queue("enqueue", Some("older")), queue("enqueue", Some(peer))]);
+        let queued = fx.read_as(Some(pid), json!({})).await["queued"].clone();
+        assert_eq!(json!([queued[1]["from"], queued[1]["sender"], queued[1]["text"]]), json!(["agent", "a subagent", "Do not merge yet."]));
+        fx.append(&[queue("dequeue", None), user("u1", json!(format!("Another Claude session sent a message:\n{peer}")))]);
+        let left = |page: Value| page["queued"].as_array().unwrap().iter().map(|q| q["text"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(left(fx.read_as(Some(pid), json!({})).await), ["older"]);
+        fx.append(&[queue("enqueue", Some("/cd /w")), queue("dequeue", None), assistant("a1", json!([{"type": "text", "text": "x"}]))]);
+        assert_eq!(left(fx.read_as(Some(pid), json!({})).await), ["older"], "a command that left no prompt");
+    }
+
+    #[tokio::test]
+    async fn test_a_compaction_sets_the_context_before_the_next_reply() {
+        let fx = fx();
+        let turn = |id: &str, used: u64| {
+            let mut a = assistant(id, json!([{"type": "text", "text": "x"}]));
+            a["message"]["usage"] = json!({"input_tokens": used});
+            a
+        };
+        let boundary = json!({"type": "system", "subtype": "compact_boundary", "uuid": "b1", "timestamp": stamp(3), "compactMetadata": {"postTokens": 14_000}});
+        fx.append(&[turn("a1", 47_000), turn("a2", 350_000), boundary]);
+        assert_eq!(fx.read(json!({})).await["context"]["used"], 61_000);
+        fx.append(&[turn("a3", 60_500)]);
+        assert_eq!(fx.read(json!({})).await["context"]["used"], 60_500);
     }
 
     #[tokio::test]

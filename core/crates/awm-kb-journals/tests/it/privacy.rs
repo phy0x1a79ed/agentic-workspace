@@ -1,7 +1,8 @@
 //! The private marks and the peer rules: what a caller outside a private project, or on another
 //! node, cannot read, write or learn.
 
-use awm_kb_journals::Who;
+use awm_kb_journals::{Opts, Who};
+use awm_kb_source::{Reader, Source};
 use serde_json::json;
 
 use crate::common::*;
@@ -161,6 +162,36 @@ async fn the_search_source_hides_marked_posts_outside_them() {
         assert!(get(&ids[2], who.clone()).await.is_ok());
         let found = r.call_as("journal_query", json!({"query": "entry"}), &who).await.unwrap().to_string();
         assert!(found.contains(&ids[2]) && found.contains(&ids[0]) == sees, "{who:?}: {found}");
+    }
+}
+
+/// The occupant of a seat that `AWM_KB_STANDING_REVEAL` names reads every private journal, through
+/// the journal and through search. A name is the session's own to choose, so it grants nothing
+/// without the seat engine's record on this node.
+#[tokio::test]
+async fn a_standing_seat_reads_every_private_journal() {
+    const SEAT: &str = "seat:room/secretary/main";
+    let _m = marks(&[("avatar", None), ("awm", Some("secret")), ("secretary", None)]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (j, out) = open_with(dir.path(), Opts { node: "home".into(), other_dbs: vec![], standing_reveal: vec![SEAT.into()] }).await.unwrap();
+    let r = Rig { dir, j, out };
+    let ids = seeded(&r).await;
+    let seat = |node: &str, occupant: &str| json!({"name": "room/secretary/main", "session_name": SEAT, "occupant": occupant, "node": node});
+    *r.out.seats.lock().unwrap() = json!({"channels": [seat("home", "cc0a"), seat("elsewhere", "cc0c")]});
+    let all = r.owners(json!({"tags": "journal"}), &Who::service()).await;
+    let as_ = |id: &str, name: Option<&str>| Who { session: Some(id.into()), name: name.map(str::to_string), ..session(Some("secretary/main")) };
+    for (who, w, sees) in [
+        ("the seat's occupant", as_("cc0a", Some(SEAT)), true),
+        ("an ordinary session", as_("cc0b", None), false),
+        ("a session that names itself the seat", as_("cc0b", Some(SEAT)), false),
+        ("the occupant of a seat on another node", as_("cc0c", Some(SEAT)), false),
+    ] {
+        assert_eq!(r.owners(json!({"tags": "journal"}), &w).await, if sees { all.clone() } else { open_channel() }, "{who}");
+        assert_eq!(r.call_as("inbox", json!({"project": "avatar", "scope": "Avatar"}), &w).await.is_ok(), sees, "{who}");
+        let render = r.call_as("render", json!({"project": "awm", "scope": "dev"}), &w).await.unwrap().to_string();
+        assert_eq!(render.contains("entry awm secret"), sees, "{who}");
+        let reader = Reader { node: None, session: w.session.clone(), name: w.name.clone(), sight: w.sight() };
+        assert_eq!(Source::get(&*r.j, &ids[0], &reader).await.unwrap().is_some(), sees, "search: {who}");
     }
 }
 

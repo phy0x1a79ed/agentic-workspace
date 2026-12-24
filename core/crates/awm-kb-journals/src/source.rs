@@ -172,6 +172,11 @@ impl Shelf<'_> {
 }
 
 impl Journals {
+    /// What a search's reader may see here: everything when it occupies a standing seat.
+    async fn reader_sight(&self, reader: &Reader) -> Sight {
+        if reader.node.is_none() && self.standing(reader.name.as_deref(), reader.session.as_deref()).await { Sight::service() } else { reader.sight.clone() }
+    }
+
     /// `{exact, related?}` for one ask of this node's journal.
     pub async fn answer(&self, text: Option<&Text>, source: &SourceFilter, sight: &Sight, max: usize, vector: Option<Vec<f32>>, scope: Scope) -> Result<Answer> {
         let (names, embedder) = (self.tag_names()?, self.embedder());
@@ -237,8 +242,9 @@ impl Source for Journals {
 
     fn query(&self, ask: SourceAsk) -> BoxFuture<'_, Result<Value, SourceError>> {
         Box::pin(async move {
+            let sight = self.reader_sight(&ask.reader).await;
             let answer = self
-                .answer(ask.text.as_ref(), &ask.source, &ask.reader.sight, ask.max, ask.vector, Scope::Threads)
+                .answer(ask.text.as_ref(), &ask.source, &sight, ask.max, ask.vector, Scope::Threads)
                 .await
                 .map_err(|e| SourceError(e.message))?;
             let mut out = answer.to_json();
@@ -248,7 +254,7 @@ impl Source for Journals {
     }
 
     fn get<'a>(&'a self, id: &'a str, reader: &'a Reader) -> BoxFuture<'a, Result<Option<Map<String, Value>>, SourceError>> {
-        Box::pin(async move { self.document(id, &reader.sight, reader.session.as_deref()).await.map_err(|e| SourceError(e.message)) })
+        Box::pin(async move { self.document(id, &self.reader_sight(reader).await, reader.session.as_deref()).await.map_err(|e| SourceError(e.message)) })
     }
 
     fn status(&self) -> BoxFuture<'_, Value> {

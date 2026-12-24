@@ -31,9 +31,15 @@ impl Tab {
     }
 
     /// Run the `prelude` script, then await `f(args)` in the page and return its result. A tab
-    /// still loading, as on its first use after Chrome starts, gets one more try.
+    /// still loading, as on its first use after Chrome starts, gets one more try. So does one that
+    /// shows Chrome's own error page, which stays until something reloads it.
     pub async fn eval(&self, prelude: &str, f: &str, args: &[Value]) -> R {
         match self.eval_once(prelude, f, args).await {
+            Err(e) if e.message.contains("chrome-error://") => {
+                self.cdp("Page.reload", json!({})).await?;
+                tokio::time::sleep(Duration::from_secs(8)).await;
+                self.eval_once(prelude, f, args).await
+            }
             Err(e) if ["about:blank", "context", "navigated"].iter().any(|m| e.message.contains(m)) => {
                 tokio::time::sleep(Duration::from_secs(4)).await;
                 self.eval_once(prelude, f, args).await

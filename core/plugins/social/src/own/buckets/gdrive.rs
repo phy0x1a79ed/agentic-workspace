@@ -24,7 +24,6 @@ use super::{exists, io_err, is_a_dir, not_a_dir, not_found, stream_to_file, Buck
 use crate::own::config::BucketConfig;
 
 mod auth;
-pub use auth::gdrive_auth;
 
 #[cfg(test)]
 mod tests;
@@ -96,6 +95,13 @@ struct Listing {
     next_page_token: Option<String>,
 }
 
+#[derive(Default)]
+struct Tokens {
+    refresh: String,
+    /// The access token the refresh token gave, and when it ends.
+    live: Option<(String, Instant)>,
+}
+
 /// One `[bucket.<name>]` of kind `google_drive`.
 pub struct GoogleDrive {
     cfg: BucketConfig,
@@ -104,8 +110,17 @@ pub struct GoogleDrive {
     http: reqwest::Client,
     /// Resumable uploads answer 308 with no Location, which must reach us unfollowed.
     upload_http: reqwest::Client,
-    token: Mutex<Option<(String, Instant)>>,
+    tokens: Mutex<Tokens>,
+    consent: Mutex<Option<auth::Consent>>,
     chunk: usize,
+}
+
+fn save_token(file: &Path, token: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let new = file.with_extension("new");
+    std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(&new)?.write_all(format!("{token}\n").as_bytes())?;
+    std::fs::rename(new, file)
 }
 
 fn split(path: &str) -> Vec<&str> {
@@ -151,60 +166,47 @@ impl GoogleDrive {
         Ok(Arc::new(Self::with_urls(cfg, Urls::from_env())?))
     }
 
-    fn with_urls(cfg: BucketConfig, urls: Urls) -> anyhow::Result<Self> {
+    fn with_urls(mut cfg: BucketConfig, urls: Urls) -> anyhow::Result<Self> {
         let root = if cfg.root.trim().is_empty() { "root".to_string() } else { cfg.root.trim().to_string() };
         Ok(Self {
+            tokens: Mutex::new(Tokens { refresh: std::mem::take(&mut cfg.refresh_token), live: None }),
+            consent: Mutex::default(),
             cfg,
             root,
             urls,
             http: reqwest::Client::builder().build()?,
             upload_http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
-            token: Mutex::new(None),
             chunk: CHUNK,
         })
     }
 
+    /// Use another refresh token, and give back the one it replaces.
+    async fn swap_refresh(&self, refresh: String) -> String {
+        std::mem::replace(&mut *self.tokens.lock().await, Tokens { refresh, live: None }).refresh
+    }
+
     /// A live access token. `stale` is one the API just refused, so it is never handed back.
     async fn token(&self, stale: Option<&str>) -> Result<String> {
-        let mut slot = self.token.lock().await;
-        if let Some((tok, until)) = slot.as_ref() {
+        let mut slot = self.tokens.lock().await;
+        if let Some((tok, until)) = slot.live.as_ref() {
             if Some(tok.as_str()) != stale && Instant::now() < *until {
                 return Ok(tok.clone());
             }
         }
         let c = &self.cfg;
-        if c.client_id.is_empty() || c.client_secret.is_empty() || c.refresh_token.is_empty() {
+        if c.client_id.is_empty() || c.client_secret.is_empty() || slot.refresh.is_empty() {
             return Err(VerbError::runtime(format!(
                 "bucket {:?} is missing client_id/client_secret/refresh_token for Google Drive",
                 c.name
             )));
         }
-        let resp = self
-            .http
-            .post(&self.urls.token)
-            .form(&[
-                ("grant_type", "refresh_token"),
-                ("client_id", &c.client_id),
-                ("client_secret", &c.client_secret),
-                ("refresh_token", &c.refresh_token),
-            ])
-            .send()
-            .await?;
-        let status = resp.status();
-        let body: Value = resp.json().await.unwrap_or(Value::Null);
-        if !status.is_success() {
-            let err = body["error"].as_str().unwrap_or("refresh failed");
-            let msg = match body["error_description"].as_str() {
-                Some(d) => format!("{err}: {d}"),
-                None => err.to_string(),
-            };
-            return Err(VerbError::new("RefreshError", msg));
-        }
+        let form = [("grant_type", "refresh_token"), ("client_id", &c.client_id), ("client_secret", &c.client_secret), ("refresh_token", &slot.refresh)];
+        let body = auth::grant(&self.http, &self.urls, &form).await?;
         let Some(tok) = body["access_token"].as_str() else {
             return Err(VerbError::new("RefreshError", "No access token in response."));
         };
         let ttl = Duration::from_secs(body["expires_in"].as_u64().unwrap_or(3600));
-        *slot = Some((tok.to_string(), Instant::now() + ttl.saturating_sub(TOKEN_MARGIN)));
+        slot.live = Some((tok.to_string(), Instant::now() + ttl.saturating_sub(TOKEN_MARGIN)));
         Ok(tok.to_string())
     }
 
@@ -466,6 +468,26 @@ impl GoogleDrive {
 
 #[async_trait]
 impl Bucket for GoogleDrive {
+    async fn reconnect(&self, answer: Option<&str>) -> Result<Value> {
+        let c = &self.cfg;
+        let file = c.token_file.as_ref().ok_or_else(|| VerbError::runtime(format!("bucket {:?} keeps its token inside social.toml, where nothing can replace it", c.name)))?;
+        let mut consent = self.consent.lock().await;
+        let Some(answer) = answer else {
+            let (url, new) = auth::begin(&self.urls, &c.client_id);
+            *consent = Some(new);
+            return Ok(json!({"url": url, "next": "Open `url` in Tony's browser on alcor, in the Google account that owns this drive. Go on only while Google asks for the access this drive already has, and leave the approval to Tony. The page then goes to an address that fails to load, which is expected. Call reconnect again with that whole address as `answer`."}));
+        };
+        let under_way = consent.as_ref().ok_or_else(|| awm_chat::value("no reconnect is under way: start one without `answer`"))?;
+        let token = auth::finish(&self.http, &self.urls, &c.client_id, &c.client_secret, under_way, answer).await?;
+        *consent = None;
+        let old = self.swap_refresh(token.clone()).await;
+        if let Err(e) = self.probe().await {
+            self.swap_refresh(old).await;
+            return Err(VerbError::runtime(format!("that sign-in does not open this drive, so the old one stays. Is it the right Google account? {}", e.message)));
+        }
+        save_token(file, &token).map_err(|e| VerbError::runtime(format!("the drive works until social restarts, and its new token was not saved to {}: {e}", file.display())))?;
+        Ok(json!({"ok": true, "connected": c.name}))
+    }
 
     async fn ls(&self, path: &str) -> Result<Vec<Entry>> {
         let folder = self.resolve(path).await?;

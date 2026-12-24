@@ -42,6 +42,28 @@ const ACTIONS: &[Action] = &[
     Action { verb: "post", name: "publish", about: "on capella or lyra, hand a tab to Tony: it leaves the group and stays open in his Chrome", params: &[TAB], default: false, level: C },
     Action {
         verb: "post",
+        name: "login",
+        about: "on alcor, sign in on the tab's page with the vault login `item`; you never see the password. Open the site's sign-in page first. It answers `wait` when Tony's passkey is due: send the same call again once he approves. A code comes from Tony's phone by itself. When the phone has none it answers `needs` code: call again with `code`",
+        params: &[TAB, param("item", "string", "The login's or card's name, from secrets list."), param("code", "string", "The code the site sent, for a sign-in that asked for one.")],
+        default: false,
+        level: C,
+    },
+    Action {
+        verb: "post",
+        name: "pay",
+        about: "on alcor, place the order on the tab's payment page with the vault card `item`, or with the card the shop holds when you name none; you never see the card. It fills the card and presses the order button in one step, so leave both alone. Tony approves `purchase` with his passkey: it answers `wait`, and you send the same call again once he approves. A total other than `purchase` says stops it",
+        params: &[
+            TAB,
+            param("item", "string", "The login's or card's name, from secrets list."),
+            param("purchase", "object", "What Tony reads and approves: {amount, currency, items, address?, renews?}, each a string. amount is the page's total. items names the shop too when a payment company's page takes the card. A subscription or a trial needs renews: the date and price."),
+            param("postcode", "string", "The billing postal code, when the card form asks."),
+            param("button", "string", "The order button's exact label, when pay asks for it."),
+        ],
+        default: false,
+        level: C,
+    },
+    Action {
+        verb: "post",
         name: "pick_login",
         about: "on alcor, fill field `selector` from the logins Chrome saved, as a person picks one from its list; you never see the password",
         params: &[TAB, param("selector", "string", "A CSS selector for the username or password field."), param("choice", "integer", "Which saved login, from 1 at the top.")],
@@ -75,7 +97,7 @@ const ACTIONS: &[Action] = &[
     },
 ];
 
-const POSTED: [&str; 13] = ["tab", "url", "ref", "text", "submit", "key", "method", "params", "selector", "choice", "site", "reason", "action"];
+const POSTED: [&str; 18] = ["item", "code", "purchase", "postcode", "button", "tab", "url", "ref", "text", "submit", "key", "method", "params", "selector", "choice", "site", "reason", "action"];
 const GOT: [&str; 7] = ["tab", "url", "filename", "id", "offset", "total", "action"];
 
 /// The browser channels each session opened through this node's channel, for a call that names none.
@@ -177,7 +199,7 @@ impl Kind for Browser {
                 let mut args = pick(call, keys);
                 args.insert("name".into(), json!(name));
                 args.insert("action".into(), json!(ask.action));
-                backend(call, "browser", verb, Value::Object(args), Some(&node), if verb == "get" { 300 } else { 90 }).await?
+                backend(call, "browser", verb, Value::Object(args), Some(&node), if verb == "get" || matches!(ask.action.as_str(), "login" | "pay") { 300 } else { 90 }).await?
             }
         };
         if out["error"].as_str().is_some_and(|e| e.contains("holds no browser channel") || e.contains("open a new one")) {

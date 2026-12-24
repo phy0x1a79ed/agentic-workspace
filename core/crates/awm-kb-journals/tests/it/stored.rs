@@ -104,5 +104,5 @@ async fn a_node_with_a_journal_elsewhere_refuses_to_grow_a_second_one() {
 }
 
 async fn state_open(dir: &std::path::Path, other_dbs: Vec<std::path::PathBuf>) -> awm_kb_journals::Result<()> {
-    Journals::open(dir, None, Opts { node: "home".into(), other_dbs }).await.map(|_| ())
+    Journals::open(dir, None, Opts { node: "home".into(), other_dbs, standing_reveal: vec![] }).await.map(|_| ())
 }

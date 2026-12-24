@@ -42,7 +42,7 @@ fn rig() -> Rig {
             "squeue",
             "echo \"squeue $*\" >> $D/calls.log\nfor f in $D/q/*; do [ -e \"$f\" ] || continue; p=$(cat $f); grep -q \"^State:.[RSD]\" /proc/$p/status 2>/dev/null && echo \"$(basename $f) RUNNING\"; done; true",
         ),
-        ("sshare", "echo \"sshare $*\" >> $D/calls.log\ncat $D/share.txt"),
+        ("sshare", "echo \"sshare $*\" >> $D/calls.log\ncase \"$*\" in *LevelFS*) printf '|12.5\\nme|0.03\\n'; exit;; esac\ncat $D/share.txt"),
         ("sacct", "echo \"sacct $*\" >> $D/calls.log\n[ -e $D/sacct.txt ] && echo \"101_0 $(cat $D/sacct.txt)\""),
         ("scancel", "echo \"scancel $*\" >> $D/calls.log"),
     ] {
@@ -123,6 +123,18 @@ async fn burst_makes_one_call_per_slot() {
     let slots: Vec<_> = r.be.calls().into_iter().filter(|c| c.1.starts_with("slot 3 sbatch")).collect();
     assert_eq!(slots.len(), 1, "{:?}", r.be.calls());
     assert_gated(&r.be.calls());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_groups_use_of_its_fair_share_is_read_once_an_hour() {
+    let r = rig();
+    until(|| r.be.load().is_some()).await;
+    assert_eq!(r.be.load().unwrap()["share_used"], 8.0);
+    until(|| r.be.load().is_some() && r.count("sshare") == 2).await;
+    let calls = r.be.calls();
+    assert!(calls[1].0 - calls[0].0 >= LOAD_EVERY);
+    let used = |rows: &[&str]| parse_load(&rows.iter().map(|r| r.to_string()).collect::<Vec<_>>()).map(|v| v["share_used"].as_f64().unwrap());
+    assert_eq!((used(&["|inf"]), used(&["|0.4"]), used(&["|0"]), used(&["|"]), used(&["me|2"])), (Some(0.0), Some(250.0), None, None, None));
 }
 
 #[tokio::test(start_paused = true)]

@@ -1466,7 +1466,8 @@ impl Gateway {
             let found = self.hub.services().into_iter().find(|s| awm_proto::mesh::instance_parts(&s.name).0 == service);
             found.map(|s| (s.sdk, self.hub.api_of(&s.name))).unwrap_or_default()
         };
-        self.catalogue.refresh(&self.read_load().plugins, &self.hub.services(), &self.hub.verbs(), &sdk_of);
+        let cfg = self.cfg();
+        self.catalogue.refresh(&self.read_load().plugins, &self.hub.services(), &self.hub.verbs(), &sdk_of, &|s| cfg.external(s).is_some());
         self.write_pages();
     }
 
