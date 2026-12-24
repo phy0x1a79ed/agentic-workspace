@@ -42,6 +42,8 @@ CREATE TABLE IF NOT EXISTS seat_registry (
     refresh      INTEGER NOT NULL DEFAULT 0,
     project      TEXT NOT NULL DEFAULT '',
     room_link    TEXT NOT NULL DEFAULT '',
+    title        TEXT NOT NULL DEFAULT '',
+    front        TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (account, channel_id)
 );
 CREATE TABLE IF NOT EXISTS seat_queue (
@@ -162,19 +164,17 @@ pub struct Previous {
     /// A session the seat took over rather than started, so no later start may replace it.
     #[serde(default)]
     pub adopted: bool,
-    /// The seat stopped it for idleness, so the next message resumes its conversation.
+    /// It went to sleep, stopped by the seat or gone on its own, so the next message resumes
+    /// its conversation.
     #[serde(default)]
     pub stopped: bool,
-    /// Its session went without the seat stopping it, so the seat takes it back if it returns.
-    #[serde(default)]
-    pub vanished: bool,
 }
 
 /// Why the seat's agent left it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Left {
-    Idle,
-    Vanished,
+    /// Idle, put to sleep, or gone without the seat stopping it: its conversation resumes.
+    Asleep,
     Other,
 }
 
@@ -207,6 +207,8 @@ pub struct Decl {
 
 /// The account of a room seat: a channel room this node's seats service holds for one scope.
 pub const ROOM: &str = "room";
+/// The front of a room seat whose people read its agent's own chat in Houston.
+pub const HOUSTON: &str = "houston";
 
 /// A seat's state as social's database held it before seats moved to their hosts.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -254,9 +256,13 @@ pub struct Seat {
     pub refresh: bool,
     /// A room seat's channel room link, the same across restarts of either side.
     pub room_link: String,
+    /// The seat's display name, which Houston shows.
+    pub title: String,
+    /// Where a room seat's people read its agent: `houston` in the agent's own chat, else the room.
+    pub front: String,
 }
 
-const COLS: &str = "account, channel_id, channel_name, kind, server, slug, node, scope, level, platform, server_label, chat_label, brief, name, state, session_id, adopted, last_message, deadline, previous, breaker, held, missed, remote_control, rc_url, model, effort, pick_model, pick_effort, refresh, project, room_link";
+const COLS: &str = "account, channel_id, channel_name, kind, server, slug, node, scope, level, platform, server_label, chat_label, brief, name, state, session_id, adopted, last_message, deadline, previous, breaker, held, missed, remote_control, rc_url, model, effort, pick_model, pick_effort, refresh, project, room_link, title, front";
 
 impl Seat {
     fn from_row(r: &Row) -> rusqlite::Result<Self> {
@@ -297,6 +303,8 @@ impl Seat {
             pick_effort: r.get(28)?,
             refresh: r.get::<_, i64>(29)? != 0,
             room_link: r.get(31)?,
+            title: r.get(32)?,
+            front: r.get(33)?,
         })
     }
 
@@ -323,7 +331,17 @@ impl Seat {
 
     /// The seat's current agent, as the next one's predecessor.
     pub fn as_previous(&self, left: Left) -> Previous {
-        Previous { session_id: self.session_id.clone(), node: self.decl.node.clone(), adopted: self.adopted, stopped: left == Left::Idle, vanished: left == Left::Vanished }
+        Previous { session_id: self.session_id.clone(), node: self.decl.node.clone(), adopted: self.adopted, stopped: left == Left::Asleep }
+    }
+
+    /// An empty seat whose agent sleeps here: its next message resumes that conversation.
+    pub fn asleep(&self) -> bool {
+        let p = &self.previous;
+        self.state == State::Empty && p.stopped && !p.adopted && !p.session_id.is_empty() && p.node == self.decl.node
+    }
+
+    pub fn houston(&self) -> bool {
+        self.front == HOUSTON
     }
 
     /// The seat runs a session it started or adopted.
@@ -388,13 +406,14 @@ impl Seat {
     /// What `channel list` and `social seats` show of the seat.
     pub fn public(&self, queued: i64) -> Value {
         json!({
-            "state": self.state.as_str(), "session_id": if self.session_id.is_empty() { Value::Null } else { json!(self.session_id) },
+            "state": if self.asleep() { "asleep" } else { self.state.as_str() }, "session_id": if self.session_id.is_empty() { Value::Null } else { json!(self.session_id) },
             "node": self.decl.node, "level": self.decl.level, "scope": self.decl.scope, "adopted": self.adopted,
             "queued": queued, "held": if self.held.is_empty() || self.held == "admitted" { Value::Null } else { json!(self.held) },
             "breaker": if self.breaker.hold_until > 0.0 { json!({"hold_until": self.breaker.hold_until}) } else { Value::Null },
             "id": self.id(), "remote_control": self.remote_control, "rc_url": self.rc_url,
             "refresh": self.refresh,
-            "project": self.decl.project, "room_link": self.room_link,
+            "project": self.decl.project, "room_link": self.room_link, "title": self.title,
+            "front": if !self.is_room() { Value::Null } else if self.houston() { json!(HOUSTON) } else { json!("room") },
         })
     }
 }
@@ -431,12 +450,12 @@ fn save(c: &Connection, s: &Seat) -> rusqlite::Result<bool> {
     let before = c.query_row(&format!("SELECT {COLS} FROM seat_registry WHERE account = ?1 AND channel_id = ?2"), params![s.decl.account, s.decl.channel_id], Seat::from_row).optional()?;
     let d = &s.decl;
     c.execute(
-        &format!("INSERT OR REPLACE INTO seat_registry ({COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)"),
+        &format!("INSERT OR REPLACE INTO seat_registry ({COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34)"),
         params![
             d.account, d.channel_id, d.channel_name, d.kind, d.server, d.slug, d.node, d.scope, d.level, d.platform, d.server_label, d.chat_label, d.brief, d.name,
             s.state.as_str(), s.session_id, s.adopted as i64, s.last_message, s.deadline,
             serde_json::to_string(&s.previous).unwrap_or_default(), serde_json::to_string(&s.breaker).unwrap_or_default(),
-            s.held, s.missed, s.remote_control as i64, s.rc_url, d.model, d.effort, s.pick_model, s.pick_effort, s.refresh as i64, d.project, s.room_link
+            s.held, s.missed, s.remote_control as i64, s.rc_url, d.model, d.effort, s.pick_model, s.pick_effort, s.refresh as i64, d.project, s.room_link, s.title, s.front
         ],
     )?;
     let pair = |s: &Seat| (s.decl.model.clone(), s.decl.effort.clone(), s.pick_model.clone(), s.pick_effort.clone());
@@ -464,6 +483,8 @@ impl Store {
             ("refresh", true, "ADD COLUMN refresh INTEGER NOT NULL DEFAULT 0"),
             ("project", true, "ADD COLUMN project TEXT NOT NULL DEFAULT ''"),
             ("room_link", true, "ADD COLUMN room_link TEXT NOT NULL DEFAULT ''"),
+            ("title", true, "ADD COLUMN title TEXT NOT NULL DEFAULT ''"),
+            ("front", true, "ADD COLUMN front TEXT NOT NULL DEFAULT ''"),
             ("done_at", false, "DROP COLUMN done_at"),
         ] {
             let has: bool = conn.query_row("SELECT COUNT(*) > 0 FROM pragma_table_info('seat_registry') WHERE name = ?1", [column], |r| r.get(0))?;
@@ -563,6 +584,17 @@ impl Store {
 
     pub async fn delivered(&self, id: i64, at: f64) {
         let _ = self.run(move |c| c.execute("UPDATE seat_queue SET delivered_at = ?1 WHERE id = ?2", params![at, id])).await;
+    }
+
+    /// The newest lines the seat got, newest first, each with when it was queued.
+    pub async fn recent(&self, account: &str, channel: &str, limit: i64) -> Vec<(String, f64)> {
+        let (a, ch) = (account.to_string(), channel.to_string());
+        self.run(move |c| {
+            c.prepare("SELECT line, queued_at FROM seat_queue WHERE account = ?1 AND channel_id = ?2 ORDER BY id DESC LIMIT ?3")
+                .and_then(|mut s| s.query_map(params![a, ch, limit], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+                .unwrap_or_default()
+        })
+        .await
     }
 
     pub async fn set_line(&self, session: &str, latest: &Latest, at: f64) {
