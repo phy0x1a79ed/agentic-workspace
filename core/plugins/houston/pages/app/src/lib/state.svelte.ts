@@ -61,6 +61,8 @@ class App {
   subs = $state.raw<Sub[]>([]);
   /** The page of a session that has no first message yet. */
   fresh = $state(false);
+  /** Counts the openings of the New page, which stays loaded behind Home on a phone. */
+  openings = $state(0);
   parent = $state.raw<{ node: string; id: string; name: string } | null>(null);
   choice = $state<Choice>(kept('houston.new', START));
   /** A first message on its way. */
@@ -288,6 +290,7 @@ class App {
     this.view = '';
     this.subs = [];
     this.fresh = true;
+    this.openings++;
     this.home = false;
   }
 
