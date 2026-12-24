@@ -52,7 +52,7 @@ const ACTIONS: &[Action] = &[
     Action {
         verb: "post",
         name: "message",
-        about: "answer in the seat's chat as its host: `text` and `files`, in your latest line's thread or `thread`; in a Houston seat, anyone but its agent writes `text` to the agent as a room line",
+        about: "answer in the seat's chat as its host: `text` and `files`, in your latest line's thread or `thread`; in a Houston seat, only Houston writes `text`, which reaches the agent as Tony's own words",
         params: &[param("text", "string", "The message."), param("files", "array", "Files on your node, by absolute path."), param("thread", "string", "Chat: the thread to answer in.")],
         default: true,
         level: Level::Untrusted,
@@ -186,6 +186,11 @@ impl SeatKind {
         }
         Ok(())
     }
+}
+
+/// Whether the call is Tony's through Houston: the plugin's own key says so, and no session stands behind it.
+fn from_houston(call: &Call) -> bool {
+    call.caller_plugin() == Some("houston") && call.caller_session().is_none()
 }
 
 /// Whether a caller at `level` may move another session, `target` (its `list_other` row), into
@@ -364,7 +369,7 @@ impl SeatKind {
         let who = awm_plugin_sdk::holders::caller(&ask.call, "a seat start").map(|h| format!("{}@{}, {}, session {}", h.name, h.node, ask.call.level().as_str(), h.session)).unwrap_or_else(|_| format!("{}@{}", ask.call.caller_plugin().unwrap_or("agent"), ask.call.caller_node()));
         let text = ask.opt("text").unwrap_or_else(|| "The seat was started. Read your scope's journals, then wait for the chat.".into());
         let (h, key, line) = (host.clone(), seat.key(), format!("[agent/{who}] {text}"));
-        detached(async move { h.seats.take_line(&key, &line).await }).await;
+        detached(async move { h.seats.take_line(&key, &line, false).await }).await;
         let seat = host.seats.store.get(seat.account(), seat.channel()).await.unwrap_or(seat);
         let public = host.seats.public(&seat).await;
         Ok(json!({"seat": self.row(host, &seat, public), "started": true}))
@@ -475,15 +480,16 @@ impl SeatKind {
         Ok(json!({"seat": self.row(host, &seat, public)}))
     }
 
-    /// A Houston seat's chat: a trusted caller's `text` goes to its agent, which answers in its own chat.
+    /// A Houston seat's chat: Tony's `text` from Houston goes to its agent as his own words, and the agent answers in its own chat.
     async fn houston_chat(&self, ask: &Ask, host: &Arc<Host>, seat: &Seat, verb: &str, action: &str) -> Result<Value, VerbError> {
-        let from_agent = ask.call.caller_session() == Some(seat.session_id.as_str());
-        if (verb, action) != ("post", "message") || from_agent || !super::room::paths(ask).is_empty() {
-            return Err(refuse(format!("seat {} is a Houston seat: it has no room, takes only `post` of `text` from Houston, and its agent answers in its own chat", seat.name())));
+        if (verb, action) != ("post", "message") || !from_houston(&ask.call) || !super::room::paths(ask).is_empty() {
+            return Err(refuse(format!(
+                "seat {0} is a Houston seat: it has no room, takes only `post` of `text` from Houston, and its agent answers in its own chat; `channel patch kind=seat name={0} action=wake text=<text>` hands its agent a line",
+                seat.name()
+            )));
         }
-        let who = awm_plugin_sdk::holders::caller(&ask.call, "a seat line").map(|h| h.name).unwrap_or_else(|_| ask.call.caller_plugin().unwrap_or("agent").to_string());
-        let (h, key, line) = (host.clone(), seat.key(), crate::seat::room::houston_line(&who, ask.call.level().as_str(), &ask.text("text")));
-        if !detached(async move { h.seats.take_line(&key, &line).await }).await {
+        let (h, key, text) = (host.clone(), seat.key(), ask.text("text"));
+        if !detached(async move { h.seats.take_line(&key, &text, true).await }).await {
             return Err(refuse(format!("seat {} is gone", seat.name())));
         }
         Ok(json!({"seat": seat.name(), "queued": true}))
@@ -560,7 +566,7 @@ async fn upkeep(host: &Arc<Host>, seat: Seat, ask: &Ask) -> Result<Value, VerbEr
             let who = awm_plugin_sdk::holders::caller(&ask.call, "a seat line").map(|c| format!("{}@{}, {}, session {}", c.name, c.node, ask.call.level().as_str(), c.session)).unwrap_or_else(|_| format!("{}@{}", ask.call.caller_plugin().unwrap_or("agent"), ask.call.caller_node()));
             let line = format!("[agent/{who}] {text}");
             detached(async move {
-                h.seats.take_line(&(account.clone(), channel.clone()), &line).await;
+                h.seats.take_line(&(account.clone(), channel.clone()), &line, false).await;
                 h.seats.store.get(&account, &channel).await
             })
             .await

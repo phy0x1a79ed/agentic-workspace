@@ -30,8 +30,10 @@ struct W {
     cannot_tell: bool,
     scope_missing: bool,
     specs: Vec<Value>,
-    /// Every line each session got, from its brief or a push.
+    /// Every line each session got, from its brief, a push or a harness `send`.
     got: HashMap<String, Vec<String>>,
+    /// Each harness `send` of Tony's words: session, text.
+    typed: Vec<(String, String)>,
     reacts: Vec<String>,
     said: Vec<(String, String)>,
     asked: Vec<(String, String)>,
@@ -161,6 +163,15 @@ impl World for Fake {
             return Outcome::Gone;
         }
         w.got.entry(session.into()).or_default().push(text_of(line));
+        Outcome::Delivered
+    }
+    async fn say(&self, session: &str, text: &str) -> Outcome {
+        let mut w = self.w();
+        if !w.up.contains(session) {
+            return Outcome::Gone;
+        }
+        w.typed.push((session.into(), text.into()));
+        w.got.entry(session.into()).or_default().push(text.into());
         Outcome::Delivered
     }
     async fn live(&self) -> Option<Agents> {
@@ -1025,7 +1036,7 @@ async fn a_room_seat_starts_in_its_own_project_and_tells_social_only_its_state()
     let seat = t.seats.upsert(&room_decl()).await;
     let line = super::room::line("engcyc-visualizer", &seat.decl.level, &json!({"seq": 7, "who": "scopeview", "text": "why two MAGs?", "file": null}));
     assert_eq!(line, "[room/engcyc-visualizer/scopeview, trusted, msg 7] why two MAGs?");
-    assert!(t.seats.take_line(&seat.key(), &line).await);
+    assert!(t.seats.take_line(&seat.key(), &line, false).await);
     t.settle().await;
     let spec = t.world.w().specs[0].clone();
     assert_eq!((spec["project"].as_str(), spec["scope"].as_str(), spec["remote_control"].as_bool()), (Some("cyanoverse"), Some("engcyc-visualizer"), Some(false)));
@@ -1045,24 +1056,57 @@ async fn a_room_seat_starts_in_its_own_project_and_tells_social_only_its_state()
     let houston = t.seats.update(&seat.key(), |s| (s.decl.front, s.title) = (store::HOUSTON.into(), "Secretary".into())).await.unwrap();
     let brief = t.seats.claim_brief(&houston);
     assert!(brief.starts_with("You are the agent of a Houston seat: cyanoverse/engcyc-visualizer") && brief.contains("AGENTS.md first"), "{brief}");
-    assert!(brief.contains("plain text in your reply, never with `channel post`") && brief.contains("\"[houston/<sender>, <level>] <text>\": such a line is Tony") && brief.contains("action=settings"), "{brief}");
+    assert!(brief.contains("plain text in your reply, never with `channel post`") && brief.contains("a plain turn of your conversation, his own words") && brief.contains("action=settings"), "{brief}");
+    assert!(!brief.contains("[houston/") && !brief.contains("waiting for you"), "no tag stands for Tony, and a brief with no lines lists none: {brief}");
     let tmp = tempfile::tempdir().unwrap();
     let node = crate::tests::MemberNode::new(tmp.path(), "testnode", Arc::new(|_, _, _| Box::pin(async { Err("no relay".to_string()) })), Default::default(), Default::default());
     let rooms = super::room::Rooms::new(node.ch.clone(), t.seats.clone());
     assert!(rooms.mint(&seat).await.is_err(), "a room seat's mint asks the relay for its room");
     assert_eq!(rooms.mint(&houston).await.unwrap(), "", "a Houston seat mints no room, so no link lets anyone speak as Tony");
     assert!(rooms.row(&houston).is_none() && houston.room_link.is_empty() && !houston.has_room() && houston.is_room());
-    let said = super::room::houston_line("houston", "trusted", "file the receipts");
-    assert_eq!(said, "[houston/houston, trusted] file the receipts");
-    assert!(t.seats.take_line(&houston.key(), &said).await);
+    let host = Arc::new(super::Host {
+        seats: t.seats.clone(),
+        link: attached(&t, &Social::default(), "e1"),
+        rooms,
+        here: "altair".into(),
+        hub: awm_plugin_sdk::Hub::new(tmp.path(), "altair", "channel", tmp.path().join("key")),
+        watch: Default::default(),
+    });
+    let mut env = awm_plugin_sdk::Env::new("http://127.0.0.1:1", "channel", "altair", tmp.path());
+    env.plugin = "channel".into();
+    let svc = crate::channel_service(awm_plugin_sdk::Service::new(env), node.ch.clone(), Some(host)).into_test().await.unwrap();
+    let post = |plugin: &'static str, session: Option<&str>| {
+        let args = json!({"kind": "seat", "name": houston.name(), "text": "file the receipts", "_caller_trust": "trusted"});
+        let caller = awm_plugin_sdk::Caller { node: "altair".into(), session: session.map(str::to_string), ..Default::default() };
+        let svc = &svc;
+        async move { svc.call_from(plugin, "post", args, caller, None).await }
+    };
+    let cc = format!("cc{}", "b".repeat(32));
+    for (plugin, session) in [("gateway", Some(cc.as_str())), ("social", None), ("houston", Some(cc.as_str()))] {
+        let refused = post(plugin, session).await.unwrap_err();
+        assert!(refused.message.contains("from Houston") && refused.message.contains("action=wake"), "{plugin}: {refused}");
+    }
+    post("houston", None).await.unwrap();
     t.settle().await;
     t.tick().await;
     assert_eq!(t.world.got("job-1"), ["why two MAGs?", "file the receipts"], "Houston's line reaches the agent with no room");
+    assert_eq!(t.world.w().typed, [("job-1".to_string(), "file the receipts".to_string())], "as Tony's own words, through the harness's send");
+    assert_eq!(t.seats.last_line(&houston).await["who"], "Tony");
+    for (asleep, woke) in [(true, "job-2"), (false, "job-3")] {
+        t.seats.stop_agent(&houston.key(), asleep).await.unwrap();
+        post("houston", None).await.unwrap();
+        t.settle().await;
+        t.tick().await;
+        assert_eq!(t.world.w().typed.last().unwrap(), &(woke.to_string(), "file the receipts".to_string()), "a {} agent gets Tony's words as its own turn", if asleep { "resumed" } else { "fresh" });
+    }
+    let fresh = t.world.w().specs.last().unwrap()["prompt"].as_str().unwrap().to_string();
+    assert!(fresh.starts_with("You are the agent of a Houston seat") && !fresh.contains("file the receipts"), "Tony's words follow the brief, never inside it: {fresh}");
+    assert_eq!(t.world.w().resumed.len(), 1);
     let public = t.seats.public(&t.store.get(store::ROOM, "cyanoverse:engcyc-visualizer").await.unwrap()).await;
     assert_eq!((public["front"].clone(), public["title"].clone()), (json!("houston"), json!("Secretary")), "both are kept");
     t.seats.keep(HashSet::new()).await;
     assert!(t.store.get(store::ROOM, "cyanoverse:engcyc-visualizer").await.is_some(), "social's roster never lists a room seat, so it never forgets one");
-    assert!(!t.seats.take_line(&("room".into(), "gone".into()), &line).await, "a line for no seat is refused");
+    assert!(!t.seats.take_line(&("room".into(), "gone".into()), &line, false).await, "a line for no seat is refused");
 }
 
 #[tokio::test]
@@ -1131,7 +1175,7 @@ async fn an_agent_line_resumes_an_idle_seat_like_a_chat_message_and_keeps_the_ch
     assert_eq!(t.seat().await.state, State::Empty, "idle-stopped");
 
     let key = t.seat().await.key();
-    assert!(t.seats.take_line(&key, "[agent/dfs@mizar, trusted, session s1] post the final reply").await);
+    assert!(t.seats.take_line(&key, "[agent/dfs@mizar, trusted, session s1] post the final reply", false).await);
     t.settle().await;
     assert_eq!(t.world.w().resumed.len(), 1, "the seat resumes its agent, as a chat message would");
     let s = t.seat().await;
@@ -1140,7 +1184,7 @@ async fn an_agent_line_resumes_an_idle_seat_like_a_chat_message_and_keeps_the_ch
     assert!(t.world.w().reacts.len() == 1, "no 👀: the line names no chat message");
     assert_eq!(t.store.line("job-2").await.unwrap().message_id, "1.0", "a seat post still answers the chat's latest message");
 
-    assert!(t.seats.take_line(&key, "[agent/dfs@mizar, trusted, session s1] and thanks").await);
+    assert!(t.seats.take_line(&key, "[agent/dfs@mizar, trusted, session s1] and thanks", false).await);
     t.settle().await;
     assert_eq!(t.world.got("job-2"), ["post the final reply", "and thanks"], "a live agent gets it pushed");
     assert_eq!(t.store.line("job-2").await.unwrap().message_id, "1.0");

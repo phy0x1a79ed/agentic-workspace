@@ -83,6 +83,17 @@ impl World for Live {
         push::reflect(&self.hub, &self.here, session, line).await
     }
 
+    async fn say(&self, session: &str, text: &str) -> Outcome {
+        let tool = format!("harness-{}", session.get(..2).unwrap_or_default());
+        let opts = CallOpts { node: Some(self.here.clone()), ..opts(60) };
+        match self.hub.call_with(&tool, "send", json!({"session_id": session, "text": text}), &opts).await {
+            Ok(v) if v.get("ok") != Some(&json!(false)) => Outcome::Delivered,
+            Ok(v) if v.get("code").and_then(Value::as_str) == Some("gone") || v.get("unknown_ref").is_some() => Outcome::Gone,
+            Ok(v) => Outcome::Retry(v.to_string()),
+            Err(e) => Outcome::Retry(e.to_string()),
+        }
+    }
+
     async fn live(&self) -> Option<Agents> {
         let rows = push::live_rows(&self.hub, &self.here).await?;
         let text = |r: &Value, k: &str| r.get(k).and_then(Value::as_str).unwrap_or("").to_owned();

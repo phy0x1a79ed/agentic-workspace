@@ -55,8 +55,10 @@ pub trait World: Send + Sync {
     async fn resume(&self, session: &str, model: &str, effort: &str, prompt: &str, remote_control: bool, name: &str) -> Started;
     /// `reflection stop_other`, or why it failed.
     async fn stop(&self, session: &str) -> Result<(), String>;
-    /// `reflection message`: one line typed into `session`.
+    /// `reflection message`: one line typed into `session`, after `from channel@<node>: `.
     async fn push(&self, session: &str, line: &str) -> Outcome;
+    /// The harness's own `send`: Tony's words typed into `session` as he wrote them, with no sender before them.
+    async fn say(&self, session: &str, text: &str) -> Outcome;
     /// The live sessions here, or None when it cannot tell.
     async fn live(&self) -> Option<Agents>;
     /// Whether the seat's scope exists here, or None when it cannot tell.
@@ -283,7 +285,11 @@ impl Seats {
 
     /// The seat's newest line someone spoke, which Houston shows under it.
     pub async fn last_line(&self, s: &Seat) -> Value {
-        self.store.newest(s.account(), s.channel(), |line, at| spoken(line).map(|(who, text)| json!({"who": who, "text": text, "at": at}))).await.unwrap_or(Value::Null)
+        let said = |line: &str, at: f64, person: bool| {
+            let (who, text) = if person { ("Tony", line) } else { spoken(line)? };
+            Some(json!({"who": who, "text": text, "at": at}))
+        };
+        self.store.newest(s.account(), s.channel(), said).await.unwrap_or(Value::Null)
     }
 
     /// Tell social what it shows of the seat. `answer` is `(key, text)` for a flip or a refresh
@@ -410,7 +416,7 @@ impl Seats {
         if m.outside.is_empty() && m.text.trim().eq_ignore_ascii_case(RESET_COMMAND) {
             return self.start_over(seat.key()).await;
         }
-        let Some(mut seat) = self.queue(seat, Some(m.id), &m.message_id, &m.thread_id, &m.line, m.kept).await else { return };
+        let Some(mut seat) = self.queue(seat, Some(m.id), &m.message_id, &m.thread_id, &m.line, false, m.kept).await else { return };
         if !m.outside.is_empty() && seat.held != "admitted" && !seat.held.starts_with("outside") {
             seat.held = format!("outside:{}", m.outside);
             self.save(&seat).await;
@@ -426,24 +432,26 @@ impl Seats {
         self.spawn_drive(seat.key());
     }
 
-    /// Take one line that names no chat message: a room message, or an agent's. False when the seat is gone.
-    pub async fn take_line(self: &Arc<Self>, key: &Key, line: &str) -> bool {
+    /// Take one line that names no chat message: a room message, an agent's, or Tony's own
+    /// words from Houston when `person`. False when the seat is gone.
+    pub async fn take_line(self: &Arc<Self>, key: &Key, line: &str, person: bool) -> bool {
         let Some(seat) = self.store.get(&key.0, &key.1).await else { return false };
-        if self.queue(seat, None, "", "", line, false).await.is_some() {
+        if self.queue(seat, None, "", "", line, person, false).await.is_some() {
             self.spawn_drive(key.clone());
         }
         true
     }
 
     /// Queue one line for the seat, or count it missed while paused with nobody seated.
-    async fn queue(&self, mut seat: Seat, origin: Option<i64>, message_id: &str, thread_id: &str, line: &str, kept: bool) -> Option<Seat> {
+    #[allow(clippy::too_many_arguments)]
+    async fn queue(&self, mut seat: Seat, origin: Option<i64>, message_id: &str, thread_id: &str, line: &str, person: bool, kept: bool) -> Option<Seat> {
         let now = self.world.now();
         if self.paused() && seat.state == State::Empty && !kept {
             seat.missed += 1;
             self.save(&seat).await;
             return None;
         }
-        self.store.enqueue(origin, seat.account(), seat.channel(), message_id, thread_id, line, now).await;
+        self.store.enqueue(origin, seat.account(), seat.channel(), message_id, thread_id, line, person, now).await;
         seat.last_message = now;
         self.save(&seat).await;
         Some(seat)
@@ -611,7 +619,7 @@ impl Seats {
                 if refresh {
                     let (model, effort) = self.pair(&seat);
                     let line = format!("[seat] The seat restarted you on {model} at {effort} effort, as Ops asked. Carry on where you left off.");
-                    self.store.enqueue(None, seat.account(), seat.channel(), "", "", &line, now).await;
+                    self.store.enqueue(None, seat.account(), seat.channel(), "", "", &line, false, now).await;
                 }
                 true
             }
@@ -689,7 +697,7 @@ impl Seats {
 
     /// Start the seat's agent with every waiting line in its brief, or resume the one asleep in
     /// it. A resumed agent gets the lines pushed once it is up, because `claude respawn` takes
-    /// no prompt.
+    /// no prompt. Tony's own words never go in a brief: they follow it as his own turns.
     async fn cold_start(&self, mut seat: Seat, pending: &[Queued]) {
         let now = self.world.now();
         let settings = self.settings();
@@ -706,7 +714,8 @@ impl Seats {
             self.react(&seat, pending).await;
         }
         let previous = (!seat.previous.session_id.is_empty()).then(|| seat.previous.clone());
-        let lines: Vec<String> = pending.iter().map(|q| q.line.clone()).collect();
+        let briefed: Vec<&Queued> = pending.iter().filter(|q| !q.person).collect();
+        let lines: Vec<String> = briefed.iter().map(|q| q.line.clone()).collect();
         let facts = brief::Facts {
             docs: &settings.docs,
             decl: &seat.decl,
@@ -727,7 +736,7 @@ impl Seats {
             spec["replaces"] = json!(p.session_id);
         }
         let resume = seat.asleep().then(|| seat.previous.session_id.clone());
-        let ids: Vec<i64> = pending.iter().map(|q| q.id).collect();
+        let ids: Vec<i64> = briefed.iter().map(|q| q.id).collect();
         seat.state = State::Starting;
         seat.deadline = now + UP_S;
         seat.session_id.clear();
@@ -774,14 +783,16 @@ impl Seats {
         }
     }
 
-    /// Push every waiting line to the seat's agent, in order. Err when the agent is lost, with
-    /// why it refused the line unless its session is simply gone.
+    /// Push every waiting line to the seat's agent, in order, Tony's own through the harness's
+    /// `send`. Err when the agent is lost, with why it refused the line unless its session is
+    /// simply gone.
     async fn pump(&self, seat: &mut Seat, pending: &[Queued]) -> Result<(), Option<String>> {
         for q in pending {
             let started = self.world.now();
             let mut delay = Backoff::doubling(2.0, 30.0);
             loop {
-                match self.world.push(&seat.session_id, &q.line).await {
+                let typed = if q.person { self.world.say(&seat.session_id, &q.line).await } else { self.world.push(&seat.session_id, &q.line).await };
+                match typed {
                     Outcome::Delivered => {
                         let now = self.world.now();
                         self.store.delivered(q.id, now).await;
