@@ -1,5 +1,5 @@
 # The dev core plugin binary (static musl) that a deploy places at <AWM_DIR>/bin/dev.
 # Written by the deploy on mizar (scripts/refresh-pins.sh). Do not edit.
-version=dev-5852d83490d1
-file=awm-plugin-dev-5852d83490d1-linux-x86_64-musl
-sha256=a3ca35dc23052d6c4a39735d68f33d20f01f08828a0fd41dfb5b5254bc1a0337
+version=dev-d31094a7fcf2
+file=awm-plugin-dev-d31094a7fcf2-linux-x86_64-musl
+sha256=8573cb26eb69f0a37927db4d3d9b3a4b776ef04c6dc488c8cbd81ab307c03137
