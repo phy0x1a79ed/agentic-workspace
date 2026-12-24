@@ -65,6 +65,8 @@ Both builders finished on 2026-12-19 and were retired on 2026-12-20 at Tony's re
 - Fixes for Opus's build, checked in its code by this session: the reminder makes the plugin drop every later answer until it reconnects (`service.py` `on_frame`, `pairing.py` `mark_reminded`), the inherited export can write all keys without a password, an answered code can still be collected after a cut-off, and `adb` is not limited to USB.
 - Fixes from the reviews, not checked: the unlocked app stays open for 30 s after leaving it, the pairing prompt does not name the relay, setup does not ask for the battery exemption, and the plugin needs an account of its own.
 - License: 107 upstream files carry BUSL-1.1 headers, the first from August 2026, while LICENSE and README say GPL-3.0. 105 of them are in Opus's build, the Keystore code included. Upstream has no BUSL text in the repository.
+- 2026-12-23: the pause (31af1a39 on feat/opus, unpushed) is installed on Tony's phone as versionCode 2 (sha 238605b1…b6c). The pairing held. Only the pause tests and the touched tests ran on it.
+- Running: a subagent rebuilds the acceptance tests to run in under 10 minutes serial, by moving the clock and starting from snapshots. It commits on feat/opus and reports once.
 - The signing keys of Opus's build are copied to mizar, `~/.local/share/latchkey-signing/` (0700), and still on altair.
 
 ## Closed
