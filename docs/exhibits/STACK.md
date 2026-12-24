@@ -10,22 +10,20 @@ Track open questions about the information that manuscripts, figures and other p
 
 ## Waiting on the user
 
-- Batch of questions before planning, asked in chat 2026-12-24. Tony: “Is this enough to start planning?”
+- Nothing. The batch is answered (**first-version**). Next: write the build plan for Tony's approval.
 
 ## Preferences
 
 - 2026-12-23 — Mock UI in the Houston mock artifact (https://claude.ai/artifact/NeHAfwzAVUzaByfCXRpGEp). Add a row per exhibit design and branch out as needed. houston-gui/redesign owns the rest of the board.
 - 2026-12-23 — “we should try to capture what information is available and useful without forcing the agent to call explicit tools”
 - 2026-12-22 — Work from simple user stories to complex ones before choosing a representation.
-- 2026-12-22 — Tony guides the discussion. Ask one short question at a time in chat with a recommendation. Keep the work at design until Tony requests a build.
+- 2026-12-22 — Tony guides the discussion. Ask one short question at a time in chat with a recommendation. On 2026-12-24 he asked for a build plan that covers the whole first version.
 - 2026-12-22 — Use templates so agents can focus on the work. The template designs belong to dataviz/standard. The surrounding GUI belongs to houston-gui/redesign.
 
 ## Stack
 
 - **present** — current.
   - **cross-scope** — current. Pull from another scope or project through a link. Recheck the tree verbs (ls, find, mv) against groups of ordered items (**gallery**).
-  - **icons** — “the library of icons. And maybe like a semantic search through that library.”
-  - **live** — settled: an exhibit from another scope follows the live file (“I'd like to go for live”).
   - **desk-layout** — exhibit as the main page, Twitch-style chat, floating message button.
 - **stories** — “work out what the ideal end state should look like”
   - **data-analysis** — “how does this adapt to other use cases like data analysis questions?” Deferred with the piping: “We can worry about how they're created and how they connect later.” Proposed: an analysis answer is a small manuscript tree.
@@ -54,3 +52,4 @@ None active.
 - **bug-fix** — built from plan, debrief or transcript, by what exists. Layout moved to **layout**.
 - **feedback** — a tap captures the spot; the agent can ask for an image patch.
 - **gallery** — groups of ordered galleries, two zoom levels, a looping group bar. Replaces **overview**.
+- **first-version** — the eight answers that open planning: Tabler icons, shared scope gallery, own session's asks, real previews, everything in one build.

@@ -42,9 +42,28 @@ The layout question (one document or objects on a canvas) moves to the **layout*
 - Two zoom levels. Zoomed out, a narrow bar of group icons stands on the left and the gallery has three columns. Zoomed in, the bar goes and the cells grow to two columns. A pinch moves between them.
 - The bar shows icons only. A touch widens it over the gallery to show the full names.
 - The bar scrolls up and down and loops when the groups more than fill it. The group in the middle is the selected one: its icon grows, and a mark sits at the middle.
-- Each group has an icon and a name, both chosen by the agent. The icon library is open (**icons** in STACK.md).
+- Each group has an icon and a name, both chosen by the agent. The icons are Tabler's (**first-version**).
 - The circular tree becomes an exhibit of its own, later (**tree-exhibit**).
 
 This changes the virtual exhibit tree under **present**: a project's exhibits are groups of ordered items, not a tree of any depth.
 
 **Landed.** Design only. Mock: the Exhibits card of the Pull-down row in https://claude.ai/artifact/NeHAfwzAVUzaByfCXRpGEp, version 1798099096-c939.
+
+## first-version, 2026-12-24
+
+**Question.** What remains to settle before planning the build?
+
+**Tony's words.** On icons: “The agent can use semantic search, but it must choose an explicit icon each time.” On scope: “I think we can make a pass at all of that in one go. I don't see a point in delaying the implementation. At worst, it gives us or exposes issues that we can work on in the next session. It doesn't have to be perfect.” On an exhibit from another scope: “I'd like to go for live.”
+
+**Design.**
+
+- Icons are Tabler outline icons: 5,654, MIT, each with a category and tags in `icons.json` of the npm package `@tabler/icons`. The agent searches them by meaning, then names one explicitly for each group. awm never picks for it.
+- The gallery holds the project's exhibits that the scope's mask exposes. Every session in the scope shares it.
+- The first group, Questions and approvals, holds only the open session's own. It is the one group that differs between sessions of a scope.
+- A new item goes to the top of its group unless the agent gives a position. An updated item keeps its place and carries a dot until Tony opens it.
+- Tony cannot rearrange or hide items. The agent keeps the order.
+- Cells show real previews: the image, the top of a document, a snapshot of an HTML page.
+- An exhibit from another scope follows the live file. When that scope merges or goes, the exhibit follows the merged copy.
+- One build covers all of it: gallery, agent tool, full screen, comments on text, images, figure marks and HTML elements, exhibit links in questions and approvals, exhibits from other projects, and the wide desktop layout. A rough first pass is fine.
+
+**Landed.** Design only. Next is the build plan.
