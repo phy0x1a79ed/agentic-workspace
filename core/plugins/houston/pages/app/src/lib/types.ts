@@ -193,7 +193,7 @@ export interface QuotaRow {
   service: string; label: string; at_ms: number; resets_at_ms: number; used_percent: number;
   projected_percent: number | null; ratio: number | null; basis: 'weeks' | 'pace'; advice: 'faster' | 'slower' | 'steady'; typical_percent: number | null;
 }
-export interface Fleet { nodes: FleetNode[]; services: Singleton[]; quotas?: QuotaRow[]; tailscale?: Record<string, string> }
+export interface Fleet { nodes: FleetNode[]; services: Singleton[]; quotas?: QuotaRow[] }
 
 export interface Engine { node: string; model: string; state: 'stopped' | 'starting' | 'ready' | 'active' | 'busy' | 'unknown'; reason: string | null }
 export interface Account {
