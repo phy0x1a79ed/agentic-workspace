@@ -244,12 +244,16 @@ impl Kind for SeatKind {
         self.find(name).await.is_some() || self.elsewhere(call, name).await.is_some()
     }
 
+    /// Every seat the caller sees, from every seat host. A `name` lists that seat only, and one
+    /// this node hosts asks no other node.
     async fn list(&self, call: &Call) -> Vec<Value> {
+        let named = Some(crate::channel::text(&call.args, "name")).filter(|n| !n.is_empty());
         let mut rows = self.rows(call).await;
-        if (call.trusted() || call.caller_session().is_none()) && !call.remote() {
+        rows.retain(|r| named.as_ref().is_none_or(|n| r["name"] == n.as_str()));
+        if (call.trusted() || call.caller_session().is_none()) && !call.remote() && (named.is_none() || rows.is_empty()) {
             let here = call.ctx.env().node.clone();
             for node in call.hub().nodes_with("channel").into_iter().filter(|n| *n != here) {
-                let Ok(out) = backend(call, "channel", "list", json!({"kind": "seat"}), Some(&node), 20).await else { continue };
+                let Ok(out) = backend(call, "channel", "list", json!({"kind": "seat", "name": named}), Some(&node), 20).await else { continue };
                 rows.extend(out["channels"].as_array().cloned().unwrap_or_default().into_iter().map(|mut r| {
                     if let Some(o) = r.as_object_mut() {
                         o.remove("kind");
