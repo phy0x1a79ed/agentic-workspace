@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
 
+use crate::comments;
 use crate::conv::{self, Failure, Target};
 use crate::fleet::Fleet;
 use crate::http::App;
@@ -366,6 +367,13 @@ impl Events {
     }
 }
 
+impl Events {
+    /// Whether the session's plan waits for an answer.
+    pub fn plan_waits(&self, node: &str, session: &str) -> bool {
+        self.find_open(&plan_id(node, session)).is_some_and(|e| e.waiting)
+    }
+}
+
 fn shown(mut e: Entry, sessions: &Snapshot) -> Entry {
     if let Some(s) = sessions.sessions.iter().find(|s| s.node == e.node && s.id == e.session) {
         e.name = s.name.clone();
@@ -473,6 +481,7 @@ pub async fn keep(app: Arc<App>) {
         let snapshot = sessions.borrow_and_update().clone();
         let known = app.sessions.known_nodes();
         app.events.refresh_plans(app.fleet.as_ref(), &known, &snapshot).await;
+        comments::release(&app).await;
         let stale = app.events.approvals_stale.swap(false, Ordering::SeqCst);
         if stale || approvals_at.is_none_or(|t| t.elapsed() >= APPROVALS_EVERY) {
             app.events.refresh_approvals(app.fleet.as_ref()).await;

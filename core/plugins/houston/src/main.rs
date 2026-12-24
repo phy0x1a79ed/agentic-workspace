@@ -3,6 +3,7 @@
 //! Houston uses a dedicated loopback port so its own sign-in governs access independently of gateway trust.
 
 mod basic;
+mod comments;
 mod conv;
 mod drafts;
 mod events;
@@ -75,6 +76,7 @@ async fn main() -> anyhow::Result<()> {
         facts: Default::default(),
         seats: Default::default(),
         exhibits: exhibits::Exhibits::open(&state_dir),
+        comments: comments::Comments::open(&state_dir),
         fleet,
         settings,
     });

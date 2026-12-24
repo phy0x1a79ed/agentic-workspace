@@ -495,16 +495,16 @@ async fn gallery(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id
     Ok(Json(json!({"project": project, "scope": scope, "groups": groups, "exhibits": exhibits})))
 }
 
-/// One exhibit by its id, for a link: from the session's scope, else from wherever the project holds it now.
+/// One exhibit by its id or its place, for a link: from the session's scope, else from wherever the project holds it now.
 async fn one(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id, xid)): Path<(String, String, String)>) -> Reply {
     app.reader(&headers)?;
     let target = app.target(&node, &id)?;
     let gone = || ApiError::new(404, "gone", "this exhibit is gone");
     let (project, scope) = place_of(&app, &target.node, &target.id).await.map_err(|_| gone())?;
     let held = open(&app, &target.node, &project, Some(&scope)).await.map_err(|e| ApiError::new(502, "node", &e))?;
-    let (held, x) = match held.tree.get(&xid).cloned() {
+    let (held, x) = match held.tree.at(&xid).ok().cloned() {
         Some(x) => (held, x),
-        None => anywhere(&app, &target.node, &project, |t| t.get(&xid).cloned()).await.ok_or_else(gone)?,
+        None => anywhere(&app, &target.node, &project, |t| t.at(&xid).ok().cloned()).await.ok_or_else(gone)?,
     };
     let found = locate(&app, &held, &[&x.source]).await.remove(0);
     Ok(Json(row(&app, &held, &x, found.as_ref())))
@@ -528,9 +528,78 @@ async fn seen(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)):
     Ok(Json(json!({})))
 }
 
+const LINK: &str = "](x:";
+
+pub fn has_links(text: &str) -> bool {
+    text.contains(LINK)
+}
+
+/// `text` with the target of every `[…](x:target)` changed. Code stays as written.
+fn relinked(text: &str, change: impl Fn(&str) -> Result<String, String>) -> Result<String, String> {
+    let mut out = String::with_capacity(text.len());
+    let mut fence: Option<&str> = None;
+    for line in text.split_inclusive('\n') {
+        let opens = ["```", "~~~"].into_iter().find(|f| line.trim_start().starts_with(f));
+        if opens.is_some() && (fence.is_none() || fence == opens) {
+            fence = if fence.is_none() { opens } else { None };
+            out.push_str(line);
+            continue;
+        }
+        let mut rest = line;
+        while !rest.is_empty() && fence.is_none() {
+            let ticks = rest.len() - rest.trim_start_matches('`').len();
+            if ticks > 0 {
+                // A code span runs to the next run of as many ticks.
+                let run = &rest[..ticks];
+                let end = rest[ticks..].find(run).map_or(ticks, |n| ticks + n + ticks);
+                out.push_str(&rest[..end]);
+                rest = &rest[end..];
+            } else if let Some(target) = rest.strip_prefix(LINK) {
+                let mut depth = 0;
+                let close = target.char_indices().find(|(_, c)| { depth += match c { '(' => 1, ')' => -1, _ => 0 }; depth < 0 }).map(|(i, _)| i);
+                let close = close.ok_or("a link to an exhibit has no closing )")?;
+                out.push_str(&format!("{LINK}{})", change(target[..close].trim())?));
+                rest = &target[close + 1..];
+            } else {
+                let next = 1 + rest[1..].find(['`', ']']).unwrap_or(rest.len() - 1);
+                out.push_str(&rest[..next]);
+                rest = &rest[next..];
+            }
+        }
+        out.push_str(rest);
+    }
+    Ok(out)
+}
+
+/// `text` with every link to an exhibit by its place made one by its id, which a rename leaves alone.
+pub async fn pinned(app: &App, node: &str, session: &str, text: &str) -> Result<String, String> {
+    let (project, scope) = place_of(app, node, session).await?;
+    let held = open(app, node, &project, Some(&scope)).await?;
+    relinked(text, |place| held.tree.at(&place.replace("%20", " ")).map(|x| x.id.clone()))
+}
+
 pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/api/session/{node}/{id}/exhibits", get(gallery))
         .route("/api/session/{node}/{id}/exhibits/seen", post(seen))
         .route("/api/session/{node}/{id}/exhibits/one/{xid}", get(one))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_change_outside_code_only() {
+        let up = |t: &str| relinked(t, |p| if p == "no" { Err("gone".into()) } else { Ok(p.to_uppercase()) });
+        for (text, want) in [
+            ("See [the é plot](x:fig/a (2)) and [b](x:b), [c](https://c).", "See [the é plot](x:FIG/A (2)) and [b](x:B), [c](https://c)."),
+            ("`[a](x:a)` [a](x:a) ``[`](x:a)``", "`[a](x:a)` [a](x:A) ``[`](x:a)``"),
+            ("```\n[a](x:a)\n~~~\n```\n[a](x:a)", "```\n[a](x:a)\n~~~\n```\n[a](x:A)"),
+            ("a ` lone tick [a](x:a)\n", "a ` lone tick [a](x:A)\n"),
+        ] {
+            assert_eq!(up(text).unwrap(), want);
+        }
+        assert!(up("[a](x:no)").is_err() && up("[a](x:open").is_err());
+    }
 }
