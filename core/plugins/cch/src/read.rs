@@ -50,6 +50,9 @@ const AUTO_COMPACT: u64 = 400_000;
 
 static CROSS_SESSION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s)\A<(?:cross-session|agent)-message([^>]*)>(.*?)</(?:cross-session|agent)-message>").expect("valid regex"));
+/// The label Claude Code puts on a message that joins the queue and leaves off when the message is taken.
+static HOP_CHAIN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"\A(<(?:cross-session|agent)-message[^>]*?) hop-chain="[^"]*""#).expect("valid regex"));
 static FROM_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"from-name="([^"]*)""#).expect("valid regex"));
 static FROM_ADDR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\bfrom="([^"]*)""#).expect("valid regex"));
 /// Who a line is from. A peer's line comes through channel, which names the peer after itself.
@@ -578,7 +581,7 @@ impl Queue {
 
     fn operation(&mut self, entry: &Map<String, Value>) {
         let waiting = &mut self.waiting;
-        let content = text(entry.get("content")).filter(|c| !c.is_empty()).map(|c| unwrapped(&c));
+        let content = text(entry.get("content")).filter(|c| !c.is_empty()).map(|c| HOP_CHAIN.replace(&unwrapped(&c), "$1").into_owned());
         match str_of(entry.get("operation")) {
             "enqueue" => waiting.push(Waiting { text: content, at: stamp_ms(entry) }),
             "dequeue" => self.left += 1,
@@ -1235,6 +1238,9 @@ mod tests {
         assert_eq!(left(fx.read_as(Some(pid), json!({})).await), ["older"]);
         fx.append(&[queue("enqueue", Some("/cd /w")), queue("dequeue", None), assistant("a1", json!([{"type": "text", "text": "x"}]))]);
         assert_eq!(left(fx.read_as(Some(pid), json!({})).await), ["older"], "a command that left no prompt");
+        let sent = |label: &str| format!("<cross-session-message from=\"uds:/x\"{label} from-name=\"peer/one\">\nping\n</cross-session-message>");
+        fx.append(&[queue("enqueue", Some(&sent(" hop-chain=\"4bc6\""))), queue("remove", Some(&sent("")))]);
+        assert_eq!(left(fx.read_as(Some(pid), json!({})).await), ["older"], "a label only the enqueue carries");
     }
 
     #[tokio::test]
