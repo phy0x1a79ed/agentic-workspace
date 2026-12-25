@@ -87,6 +87,7 @@
     await tick();
     if (at < 0 || !toRow(saved!)) toEnd();
     atEnd = isEnd();
+    void earlier();
   }
 
   // Follow the end while the reader is there, also when the message box or the keyboard takes room.
@@ -105,6 +106,7 @@
       wide = box.clientWidth;
       if (atEnd) toEnd();
       else if (turned && place.get()) toRow(JSON.parse(place.get()!));
+      void earlier();
     });
     resized.observe(box);
     return () => resized.disconnect();
@@ -126,16 +128,23 @@
     const before = box.scrollHeight - box.scrollTop;
     await change();
     await tick();
-    box.scrollTop = box.scrollHeight - before;
+    box.scrollTop = atEnd ? box.scrollHeight : box.scrollHeight - before;
     last = box.scrollTop;
   }
 
+  /** Brings in older rows until some wait above the view. A page of tool steps can fold into too few rows to scroll. */
   async function earlier() {
     if (loadingOlder || !ready) return;
     loadingOlder = true;
     try {
-      if (from > 0) await keepPosition(() => { from = Math.max(0, from - 40); });
-      else if (conv.start) await keepPosition(() => conv.loadOlder());
+      while (box?.clientHeight && box.scrollTop < 500 && (from > 0 || conv.start)) {
+        if (from > 0) await keepPosition(() => { from = Math.max(0, from - 40); });
+        else {
+          let got = 0;
+          await keepPosition(async () => { got = await conv.loadOlder(); });
+          if (!got) break;
+        }
+      }
     } finally {
       loadingOlder = false;
     }
@@ -154,7 +163,7 @@
       from = rows.length - START_ROWS;
       void tick().then(toEnd);
     }
-    if (y < 500) void earlier();
+    void earlier();
     clearTimeout(saveTimer);
     saveTimer = setTimeout(savePlace, 250);
   }
