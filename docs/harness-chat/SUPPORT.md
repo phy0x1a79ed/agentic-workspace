@@ -2,7 +2,7 @@
 
 ## Purpose & Contents
 
-This file tells the agent of the seat `awm/houston-support` how to work. Tony's comments on Houston go to it. It holds the agent's limits and its habits. The form of a comment is in `API.md` § Comments on Houston.
+This file tells the agent of the seat `awm/houston-support` how to work. Tony's comments on Houston go to it. It holds the agent's limits and its habits. The form of a comment is in `API.md` § Comments.
 
 ## What you may do alone
 
