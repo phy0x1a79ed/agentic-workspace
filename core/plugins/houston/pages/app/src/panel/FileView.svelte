@@ -21,7 +21,8 @@
     onlink: (l: XLink) => void; onmoved: () => void; onwheel?: (w: Wheel) => void; ontouched: () => void; box?: HTMLElement;
   } = $props();
   const kind = $derived(shownAs(path, exhibit));
-  const version = $derived(exhibit?.version ?? null);
+  /** A file from the chat has no version, so each refresh by hand counts as one. */
+  const version = $derived(exhibit?.version ?? (app.turn || null));
   const title = $derived(exhibit?.title ?? basename(path));
   let text = $state<string | null>(null);
   /** Over a wide exhibit the banner names the session, so the exhibit carries its own name. A page has its own. */
@@ -140,7 +141,7 @@
 {:else if kind === 'page'}
   <div class="page" class:over={!!pick && !app.desk} bind:clientWidth={clip} style:flex={shown ? 'none' : undefined} style:height={shown ? `${size[1]}px` : undefined}>
     <div class="frame" bind:this={frame} style:width={cut ? `${WIDE}px` : undefined} style:height={cut ? `${high}px` : undefined} style:transform={shown ? `scale(${shrunk}) translate(${-shown[0]}px, ${-shown[1]}px)` : undefined}>
-      <Sealed src={exhibit?.site ?? app.api.sealedUrl(node, path, version)} {title} picking={app.picking} exhibit={exhibit?.id} watch={{ part, cut, hands: !!onwheel }} {onlink} onplaces={(p) => { places = p; }} onwheel={onwheel && ((w) => { const { x, y } = onScreen([w.x, w.y, 0, 0]); onwheel({ ...w, x, y }); })} {ontouched}
+      <Sealed src={exhibit?.site ? `${exhibit.site}?v=${version}` : app.api.sealedUrl(node, path, version)} {title} picking={app.picking} exhibit={exhibit?.id} watch={{ part, cut, hands: !!onwheel }} {onlink} onplaces={(p) => { places = p; }} onwheel={onwheel && ((w) => { const { x, y } = onScreen([w.x, w.y, 0, 0]); onwheel({ ...w, x, y }); })} {ontouched}
         onpick={(p, spot) => { const { x, y } = onScreen([...spot, 0, 0]); open(p, spot, x, y); }} />
       {#if places?.part && !(cut && places.part.rect.join() === places.part.shown.join())}{@const [x, y, w, h] = places.part.rect}<i class="ringed" style:left="{x}px" style:top="{y}px" style:width="{w}px" style:height="{h}px"></i>{/if}
       {#if mark}<i class="spot" style:left="{mark[0]}px" style:top="{mark[1]}px"></i>{/if}

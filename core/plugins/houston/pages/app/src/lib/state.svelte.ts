@@ -193,8 +193,10 @@ class App {
     void this.models(this.choice.node).catch(() => {});
     void this.loadFacts();
     const facts = setInterval(() => { if (!document.hidden) void this.loadFleet(); }, FACTS_EVERY_MS);
-    const lines = setInterval(() => { if (!document.hidden && this.seatsDue()) void this.loadSeats(); }, LINES_EVERY_MS);
-    return () => { off(); clearInterval(facts); clearInterval(lines); };
+    const look = () => { if (!document.hidden && this.subs.some((s) => s.kind === 'exhibit')) void this.exhibitsChanged(); };
+    const lines = setInterval(() => { look(); if (!document.hidden && this.seatsDue()) void this.loadSeats(); }, LINES_EVERY_MS);
+    document.addEventListener('visibilitychange', look);
+    return () => { off(); clearInterval(facts); clearInterval(lines); document.removeEventListener('visibilitychange', look); };
   }
 
   private seatsDue = () => (!!this.seatName || this.tab === 'seats') && Date.now() - this.seatsAt > SEATS_EVERY_MS;
@@ -295,14 +297,20 @@ class App {
   /** Whether the gallery is on the screen. */
   private browsing = () => (this.desk ? this.view || this.last : this.view) === 'exhibits';
 
-  /** A file changes without a word to Houston, so the exhibits on the screen are read again when the session does something. */
+  /** A file changes without a word to Houston, so the exhibits on the screen are read again when the session does something. Another session can change one too, so an open one is read again now and then, and when the person comes back. */
   private async exhibitsChanged(): Promise<void> {
     if (this.browsing()) await this.loadGallery();
     // What the gallery just read needs no read of its own.
     const read = (ref: string) => this.browsing() && !!this.gallery?.exhibits.some((x) => x.id === ref);
     const open = [...new Set([...this.subs.flatMap((s) => (s.kind === 'exhibit' ? [s.ref] : [])), ...(this.inner?.refs ?? [])])].filter((ref) => !read(ref));
     this.linked = Object.fromEntries(Object.entries(this.linked).filter(([ref]) => open.includes(ref)));
-    for (const ref of open) void this.readExhibit(ref);
+    await Promise.all(open.map((ref) => this.readExhibit(ref)));
+  }
+  /** Counts the refreshes by hand. What shows a file starts over with each. */
+  turn = $state(0);
+  async refresh(): Promise<void> {
+    await this.exhibitsChanged();
+    this.turn += 1;
   }
 
   async loadGallery(): Promise<void> {

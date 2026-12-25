@@ -294,7 +294,7 @@
         {/if}
         <div class="body" style:height={app.desk && w.id !== SEED && w.size[1] ? `${w.size[1]}px` : undefined}>
           {#if f && awake(w, f)}
-            {#key f.path}
+            {#key `${f.path} ${app.turn}`}
               {#if w.id === SEED}<FileView bind:this={views[w.id]} {node} {path} {exhibit} {part} onlink={(l) => void open(w, l)} onmoved={strip ? changed : settle} onwheel={canvas ? rolled : undefined} ontouched={() => pick(w)} bind:box />
               {:else}<FileView bind:this={views[w.id]} node={f.node} path={f.path} exhibit={f.exhibit} part={w.part} cut={!w.whole} bare bind:size={w.size} bind:called={w.called} onlink={(l) => void open(w, l)} onmoved={() => (w.whole ? settle() : changed())} onwheel={app.desk ? rolled : undefined} ontouched={() => pick(w)} />{/if}
             {/key}
