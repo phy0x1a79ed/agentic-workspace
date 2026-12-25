@@ -1074,6 +1074,49 @@ async fn an_archive_is_fetched_and_converted_once() {
     assert!(log.contains(&format!("{} bash -c echo b", d.path().join("p/env").join(instance_id(&ty(&[("container", "py")]))).display().to_string() + ".sif")), "{log}");
 }
 
+/// A container file that a job brought goes 14 days after its last job, and the next job brings it
+/// again. One that a prep staged stays.
+#[tokio::test]
+async fn an_unused_container_file_is_swept_unless_a_prep_staged_it() {
+    let d = tempfile::tempdir().unwrap();
+    let (_, fake) = fake_apptainer(d.path());
+    let c = ProviderConfig { apptainer: Some(fake), routes: [("src".into(), "local".into())].into(), ..cfg(d.path(), "p") };
+    let set = |id: &str, op: &str, tag: &str| {
+        let sif = d.path().join(format!("{id}.sif"));
+        std::fs::write(&sif, "image").unwrap();
+        let mut s = task(&[("job", tag)], "", vec![id.into()]);
+        s.spec = json!({"script": "echo x > out.txt", "stage": {"c.sif": {"id": id}}, "outputs": ["out.txt"], "env": {"image": "c.sif"}});
+        if op == "prep" {
+            (s.op, s.slots) = ("prep".into(), vec![]);
+        }
+        OfferSet { start: vec![Fact::at_path(id, "src", &sif.to_string_lossy())], ..set_of(vec![s]) }
+    };
+    let p1 = Provider::local(c.clone());
+    let mut m = Mkt::start(vec![p1.clone()]);
+    for (id, op, tag) in [("old", "task", "a"), ("new", "task", "b"), ("ahead", "prep", "c"), ("ahead", "task", "d")] {
+        assert_eq!(error_of(&m.run("p", tag, &set(id, op, tag)).await), None);
+    }
+    p1.shutdown();
+    m.serving.abort();
+    let file = d.path().join("p/state.json");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(saved["used"].as_object().unwrap().keys().collect::<Vec<_>>(), ["new", "old"]);
+    saved["used"]["old"] = json!(1);
+    std::fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
+
+    let mut m = Mkt::start(vec![Provider::local(c)]);
+    let held = |id: &str| d.path().join("p/held").join(id).exists();
+    for _ in 0..200 {
+        if !held("old") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(!held("old") && held("new") && held("ahead"));
+    assert_eq!(error_of(&m.run("p", "again", &set("old", "task", "again")).await), None);
+    assert!(held("old"));
+}
+
 /// A promise that ended more than 7 days ago leaves state with its work dir; a newer one stays,
 /// and so does a record stored before scoring replaced `axes` and `picker`
 /// or before awards were held.

@@ -89,6 +89,8 @@ struct Saved {
     held: Vec<PromiseId>,
     #[serde(default)]
     pull_rate: Option<f64>,
+    #[serde(default)]
+    used: BTreeMap<Id, u64>,
 }
 
 #[derive(Serialize)]
@@ -99,6 +101,7 @@ struct SavedView<'a> {
     reviews: &'a BTreeMap<String, Vec<Review>>,
     held: &'a [PromiseId],
     pull_rate: Option<f64>,
+    used: &'a BTreeMap<Id, u64>,
 }
 
 #[derive(Default)]
@@ -121,6 +124,9 @@ pub(crate) struct State {
     images_swept: Option<Instant>,
     /// Bytes a second of past pulls, the newest weighing half.
     pull_rate: Option<f64>,
+    /// When a job last ran in each container file that a job brought here. One staged by a `prep`
+    /// is not listed: entries know its place, so it stays until it is disposed of.
+    used: BTreeMap<Id, u64>,
     /// What a job does before it is launched.
     doing: HashMap<PromiseId, &'static str>,
 }
@@ -302,6 +308,7 @@ struct Receipt {
     src: Option<String>,
     pairs: Vec<Pair>,
     pull: bool,
+    container: bool,
 }
 
 /// Each material a step stages, with ids as `resolved` maps them. The container file is pulled, so
@@ -314,7 +321,8 @@ fn stage_sources(step: &Step, resolved: &Resolved) -> Vec<Receipt> {
         .flatten()
         .filter_map(|(name, item)| {
             let id = item["id"].as_str()?;
-            Some(Receipt { id: resolve(resolved, id), src: item["src"].as_str().map(String::from), pairs: stage_pairs(item, id), pull: container == Some(name) })
+            let container = container == Some(name);
+            Some(Receipt { id: resolve(resolved, id), src: item["src"].as_str().map(String::from), pairs: stage_pairs(item, id), pull: container, container })
         })
         .collect()
 }
@@ -384,6 +392,7 @@ impl Provider {
             reviews: saved.reviews,
             held: saved.held,
             pull_rate: saved.pull_rate,
+            used: saved.used,
             index: Index::from_entries(saved.entries),
             ..Default::default()
         };
@@ -634,6 +643,7 @@ impl Inner {
             reviews: &st.reviews,
             held: &st.held,
             pull_rate: st.pull_rate,
+            used: &st.used,
         };
         if let Err(e) = crate::backend::write_json(&self.state_dir.join("state.json"), &view) {
             tracing::error!("persisting state failed: {e}");
@@ -1179,10 +1189,7 @@ impl Inner {
             self.persist(&st);
             dirs
         };
-        let rm: Vec<String> = dirs.iter().map(|d| q(&d.to_string_lossy())).collect();
-        if let Err(e) = self.host.sh(&format!("rm -rf {}", rm.join(" "))).await {
-            tracing::warn!("pruning work dirs: {e}");
-        }
+        self.delete(&dirs, "pruning work dirs").await;
     }
 
     async fn execute(self: &Arc<Self>, promise: &str, set: &OfferSet, run: &mut Run) -> Result<Outcome, String> {
@@ -1511,7 +1518,11 @@ impl Inner {
         let app = q(&apptainer.to_string_lossy());
         let check = |sif: &str| format!("{app} exec --containall {sif} bash -c true");
         let held = |id: &str| {
-            let path = self.state.lock().unwrap().instances.get(id).map(|n| n.path.to_string_lossy().into_owned());
+            let mut st = self.state.lock().unwrap();
+            if let Some(used) = st.used.get_mut(id) {
+                *used = unix_now();
+            }
+            let path = st.instances.get(id).map(|n| n.path.to_string_lossy().into_owned());
             path.or_else(|| self.held_here(set, id).map(String::from)).ok_or_else(|| format!("container {id} is not held here"))
         };
         let (key, container, bytes) = match image {
@@ -1563,8 +1574,9 @@ impl Inner {
         format!("cd {} 2>/dev/null && ls || true", q(&self.image_dir().to_string_lossy()))
     }
 
-    /// Once a day, deletes each image that no job ran in for `IMAGE_KEEP_DAYS`, under the lock its
-    /// pull takes, and learns which images the host holds.
+    /// Once a day, deletes each image and each container file from a job that no job ran in for
+    /// `IMAGE_KEEP_DAYS`, and learns which images the host holds. An image goes under the lock its
+    /// pull takes.
     async fn sweep_images(&self) {
         {
             let mut st = self.state.lock().unwrap();
@@ -1573,6 +1585,7 @@ impl Inner {
             }
             st.images_swept = Some(Instant::now());
         }
+        self.sweep_containers().await;
         let old = format!("-mtime +{IMAGE_KEEP_DAYS}");
         let script = format!(
             "cd {} 2>/dev/null || exit 0\nfind . -maxdepth 1 -name '*.sif' {old} | while read -r f; do ( flock 9; [ -z \"$(find \"$f\" {old})\" ] || rm -f \"$f\" ) 9>\"$f.lock\"; done\n{}\n",
@@ -1585,6 +1598,58 @@ impl Inner {
                 tracing::warn!("{}: sweeping images: {e}", self.cfg.id);
                 self.state.lock().unwrap().images_swept = None;
             }
+        }
+    }
+
+    /// Each file is in flight while it goes, so a job that wants it waits and then copies it anew.
+    async fn sweep_containers(&self) {
+        let (paths, eids) = {
+            let mut st = self.state.lock().unwrap();
+            let cutoff = unix_now().saturating_sub(u64::from(IMAGE_KEEP_DAYS) * 24 * 3600);
+            let wanted: HashSet<&Id> = st.promises.values().filter(|r| !r.phase.is_final()).flat_map(|r| &r.set.steps).flat_map(|s| &s.inputs).collect();
+            let old: Vec<Id> = st.used.iter().filter(|(id, used)| **used < cutoff && !wanted.contains(id)).map(|(id, _)| id.clone()).collect();
+            let paths = self.forget(&mut st, &old);
+            let mut eids = vec![];
+            for id in &old {
+                let flight = Some(Flight { since: Instant::now(), est: 0.0, owner: String::new() });
+                let eid = st.index.insert(Entry { pairs: vec![("id".into(), id.clone())], slots: [(OUT.to_string(), id.clone())].into(), flight });
+                st.waiters.insert(eid, watch::channel(()).0);
+                eids.push(eid);
+            }
+            (paths, eids)
+        };
+        self.delete(&paths, "sweeping containers").await;
+        let mut st = self.state.lock().unwrap();
+        for eid in eids {
+            st.index.remove(eid);
+            st.waiters.remove(&eid);
+        }
+    }
+
+    /// Drops what this provider knows of `ids`, and returns the paths to delete: for a file under
+    /// `held/`, its folder, which would read as a finished copy.
+    fn forget(&self, st: &mut State, ids: &[Id]) -> Vec<PathBuf> {
+        let mut paths = vec![];
+        let held: Vec<Id> = ids.iter().filter(|id| st.instances.contains_key(*id)).cloned().collect();
+        st.index.drop_ids(&held);
+        st.used.retain(|id, _| !ids.contains(id));
+        for id in &held {
+            if let Some(n) = st.instances.remove(id) {
+                let dir = self.held_dir(id);
+                paths.push(if n.path.starts_with(&dir) { dir } else { n.path });
+            }
+        }
+        self.persist(st);
+        paths
+    }
+
+    async fn delete(&self, paths: &[PathBuf], what: &str) {
+        if paths.is_empty() {
+            return;
+        }
+        let rm: Vec<String> = paths.iter().map(|p| q(&p.to_string_lossy())).collect();
+        if let Err(e) = self.host.sh(&format!("rm -rf {}", rm.join(" "))).await {
+            tracing::warn!("{}: {what}: {e}", self.cfg.id);
         }
     }
 
@@ -1690,7 +1755,7 @@ impl Inner {
     /// Brings each material not held here into `held/<id>/`, one at a time, and holds it under its
     /// pairs: a holder this provider has no route to pushes it, asked through the market.
     async fn receive(&self, promise: &str, set: &OfferSet, items: Vec<Receipt>) -> Result<(), String> {
-        for Receipt { id, src, pairs, pull } in items {
+        for Receipt { id, src, pairs, pull, container } in items {
             let Some(copy) = self.claim(promise, set, &id, src, pairs, pull).await? else { continue };
             let made = self.copy_in(promise, &id, &copy).await;
             let mut st = self.state.lock().unwrap();
@@ -1698,6 +1763,9 @@ impl Inner {
             match made {
                 Ok(instance) => {
                     st.index.finish(copy.eid);
+                    if container {
+                        st.used.insert(id.clone(), unix_now());
+                    }
                     st.instances.insert(id, instance);
                     self.persist(&st);
                 }
@@ -1765,9 +1833,10 @@ impl Inner {
     /// environment image. Returns the ids now held here.
     async fn prep(self: &Arc<Self>, promise: &str, step: &Step, set: &OfferSet, resolved: &mut Resolved) -> Result<Vec<Id>, String> {
         self.resolve_staged(step, resolved).await;
-        let items: Vec<Receipt> = stage_sources(step, resolved).into_iter().map(|r| Receipt { pull: true, ..r }).collect();
-        let ids = items.iter().map(|r| r.id.clone()).collect();
+        let items: Vec<Receipt> = stage_sources(step, resolved).into_iter().map(|r| Receipt { pull: true, container: false, ..r }).collect();
+        let ids: Vec<Id> = items.iter().map(|r| r.id.clone()).collect();
         self.receive(promise, set, items).await?;
+        self.state.lock().unwrap().used.retain(|id, _| !ids.contains(id));
         self.ready_env(promise, set, step, resolved).await?;
         Ok(ids)
     }
@@ -1792,7 +1861,7 @@ impl Inner {
         let ids: Vec<Id> = step.inputs.iter().map(|i| resolve(resolved, i)).collect();
         let files_only = step.spec["files"].as_bool().unwrap_or(false);
         if !files_only {
-            let items = ids.iter().map(|id| Receipt { id: id.clone(), src: step.spec["src"][id].as_str().map(String::from), pairs: stage_pairs(&Value::Null, id), pull: false }).collect();
+            let items = ids.iter().map(|id| Receipt { id: id.clone(), src: step.spec["src"][id].as_str().map(String::from), pairs: stage_pairs(&Value::Null, id), pull: false, container: false }).collect();
             self.receive(promise, set, items).await?;
         }
         let workdir = self.workdir(promise, idx);
@@ -1921,20 +1990,8 @@ impl Inner {
     }
 
     async fn on_dispose(&self, env: &Envelope, a: DisposeArgs) {
-        let paths: Vec<PathBuf> = {
-            let mut st = self.state.lock().unwrap();
-            let held: Vec<Id> = a.ids.iter().filter(|i| st.instances.contains_key(*i)).cloned().collect();
-            st.index.drop_ids(&held);
-            let paths = held.iter().filter_map(|i| st.instances.remove(i)).map(|n| n.path).collect();
-            self.persist(&st);
-            paths
-        };
-        if !paths.is_empty() {
-            let rm: Vec<String> = paths.iter().map(|p| q(&p.to_string_lossy())).collect();
-            if let Err(e) = self.host.sh(&format!("rm -rf {}", rm.join(" "))).await {
-                tracing::warn!("dispose: {e}");
-            }
-        }
+        let paths = self.forget(&mut self.state.lock().unwrap(), &a.ids);
+        self.delete(&paths, "dispose").await;
         self.reply_env(env.reply(&Msg::Return(Value::Null)));
     }
 
