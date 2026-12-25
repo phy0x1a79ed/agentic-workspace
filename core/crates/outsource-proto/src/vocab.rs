@@ -104,9 +104,9 @@ impl Vocab {
         if let Some(keys) = read_json::<Properties>(&file)? {
             self.keys.extend(keys);
         }
-        self.marked.extend(read_json::<BTreeSet<String>>(&marks_file(&file))?.unwrap_or_default());
-        self.presets.extend(read_json::<BTreeMap<String, Preset>>(&presets_file(&file))?.unwrap_or_default());
-        self.images.extend(read_json::<BTreeMap<String, Image>>(&images_file(&file))?.unwrap_or_default());
+        self.marked.extend(read_json::<BTreeSet<String>>(&file.with_file_name("consumables.json"))?.unwrap_or_default());
+        self.presets.extend(read_json::<BTreeMap<String, Preset>>(&file.with_file_name("presets.json"))?.unwrap_or_default());
+        self.images.extend(read_json::<BTreeMap<String, Image>>(&file.with_file_name("images.json"))?.unwrap_or_default());
         self.file = Some(file);
         Ok(())
     }
@@ -130,10 +130,7 @@ impl Vocab {
 
     /// Adds preset `name`, or replaces one added before; a seeded preset stays as it is.
     pub fn add_preset(&mut self, name: &str, description: &str, weights: BTreeMap<String, f64>) -> Result<(), String> {
-        let name = name.trim();
-        if name.is_empty() || name.contains(char::is_whitespace) {
-            return Err(format!("preset name {name:?} must be one word"));
-        }
+        let name = one_word("preset", name)?;
         if seeded_presets().contains_key(name) {
             return Err(format!("{name} is a seeded preset; add yours under another name"));
         }
@@ -144,9 +141,9 @@ impl Vocab {
 
     /// Names the image at `container`, or points a name added before at another one.
     pub fn add_image(&mut self, name: &str, description: &str, container: &str) -> Result<(), String> {
-        let name = name.trim();
-        if name.is_empty() || name.contains(|c: char| c.is_whitespace() || c == ':' || c == '/') {
-            return Err(format!("image name {name:?} must be one word with no ':' or '/'"));
+        let name = one_word("image", name)?;
+        if name.contains([':', '/']) {
+            return Err(format!("image name {name:?} must hold no ':' or '/'"));
         }
         if !container.contains("://") {
             return Err(format!("container {container:?} must be a full address such as docker://quay.io/org/name:1.0"));
@@ -166,18 +163,10 @@ impl Vocab {
     /// Joins `other` in: keys, values and consumable marks by union, a list closes an open key,
     /// the newer description wins. Returns whether anything changed.
     pub fn merge(&mut self, other: &VocabArgs) -> Result<bool, String> {
-        let before = (self.keys.clone(), self.marked.clone(), self.presets.clone(), self.images.clone());
-        for (name, theirs) in &other.presets {
-            let newer = self.presets.get(name).is_none_or(|mine| (theirs.updated, &theirs.description) > (mine.updated, &mine.description));
-            if newer && !seeded_presets().contains_key(name) && check_weights(&theirs.weights).is_ok() {
-                self.presets.insert(name.clone(), theirs.clone());
-            }
-        }
-        for (name, theirs) in &other.images {
-            if self.images.get(name).is_none_or(|mine| (theirs.updated, &theirs.container) > (mine.updated, &mine.container)) {
-                self.images.insert(name.clone(), theirs.clone());
-            }
-        }
+        let before = self.args();
+        let seeded = seeded_presets();
+        take_newer(&mut self.presets, &other.presets, |p| (p.updated, &p.description), |name, p| !seeded.contains_key(name) && check_weights(&p.weights).is_ok());
+        take_newer(&mut self.images, &other.images, |i| (i.updated, &i.container), |_, _| true);
         self.marked.extend(other.consumables.iter().filter(|k| !CONSUMABLES.iter().any(|c| c.0 == k.as_str())).cloned());
         for (k, theirs) in &other.properties {
             let Some(mine) = self.keys.get_mut(k) else {
@@ -194,7 +183,7 @@ impl Vocab {
                 list.sort();
             }
         }
-        if (&self.keys, &self.marked, &self.presets, &self.images) == (&before.0, &before.1, &before.2, &before.3) {
+        if self.args() == before {
             return Ok(false);
         }
         self.save().map(|()| true)
@@ -203,10 +192,7 @@ impl Vocab {
     /// Adds `name` or extends it: the description is replaced, `values` join the allowed list, and
     /// `consumable` marks it a consumable for good.
     pub fn add(&mut self, name: &str, description: &str, values: Option<&[String]>, consumable: bool) -> Result<(), String> {
-        let name = name.trim();
-        if name.is_empty() || name.contains(char::is_whitespace) {
-            return Err(format!("property name {name:?} must be one word"));
-        }
+        let name = one_word("property", name)?;
         if consumable && !self.is_consumable(name) {
             self.marked.insert(name.to_string());
         }
@@ -237,9 +223,9 @@ impl Vocab {
         };
         let all = || -> std::io::Result<()> {
             write(file, serde_json::to_vec_pretty(&self.keys)?)?;
-            write(&marks_file(file), serde_json::to_vec_pretty(&self.marked)?)?;
-            write(&presets_file(file), serde_json::to_vec_pretty(&self.presets)?)?;
-            write(&images_file(file), serde_json::to_vec_pretty(&self.images)?)
+            write(&file.with_file_name("consumables.json"), serde_json::to_vec_pretty(&self.marked)?)?;
+            write(&file.with_file_name("presets.json"), serde_json::to_vec_pretty(&self.presets)?)?;
+            write(&file.with_file_name("images.json"), serde_json::to_vec_pretty(&self.images)?)
         };
         all().map_err(|e| format!("vocabulary saved in memory only: {}: {e}", file.display()))
     }
@@ -309,19 +295,19 @@ pub fn check_weights(weights: &BTreeMap<String, f64>) -> Result<(), String> {
     Ok(())
 }
 
-/// `presets.json` beside the vocabulary file.
-fn presets_file(vocab: &Path) -> PathBuf {
-    vocab.with_file_name("presets.json")
+/// Takes each of `theirs` that is newer than mine; a tie goes the same way on every node.
+fn take_newer<T: Clone>(mine: &mut BTreeMap<String, T>, theirs: &BTreeMap<String, T>, rank: fn(&T) -> (u64, &str), valid: impl Fn(&str, &T) -> bool) {
+    for (name, t) in theirs {
+        if mine.get(name).is_none_or(|m| rank(t) > rank(m)) && valid(name, t) {
+            mine.insert(name.clone(), t.clone());
+        }
+    }
 }
 
-/// `images.json` beside the vocabulary file.
-fn images_file(vocab: &Path) -> PathBuf {
-    vocab.with_file_name("images.json")
-}
-
-/// `consumables.json` beside the vocabulary file.
-fn marks_file(vocab: &Path) -> PathBuf {
-    vocab.with_file_name("consumables.json")
+fn one_word<'a>(what: &str, name: &'a str) -> Result<&'a str, String> {
+    let name = name.trim();
+    let word = !name.is_empty() && !name.contains(char::is_whitespace);
+    word.then_some(name).ok_or_else(|| format!("{what} name {name:?} must be one word"))
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> std::io::Result<Option<T>> {

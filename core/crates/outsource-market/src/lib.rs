@@ -596,7 +596,14 @@ impl Inner {
             Msg::Cancel(r) => self.cancel(&r.promise),
             Msg::Review(a) => self.review(a),
             Msg::Watch(a) => {
-                self.watchers.push(Watch { link, to: env.from.clone(), promises: a.promises });
+                // A promise that already ended has its last event now.
+                let (ended, open): (Vec<_>, Vec<_>) = a.promises.iter().cloned().partition(|id| self.promises.get(id).is_some_and(|p| p.phase.is_final()));
+                for id in &ended {
+                    self.send(link, Envelope::new(&self.name, &env.from, &Msg::Event(self.event(id))));
+                }
+                if ended.is_empty() || !open.is_empty() {
+                    self.watchers.push(Watch { link, to: env.from.clone(), promises: open });
+                }
                 ok()
             }
             Msg::Bid(a) => self.bid(a),
@@ -637,13 +644,18 @@ impl Inner {
         true
     }
 
+    fn event(&self, id: &str) -> PromiseStatus {
+        let p = &self.promises[id];
+        PromiseStatus { promise: id.into(), phase: p.phase.clone(), life: None, caller: p.caller.clone() }
+    }
+
     /// Keeps a promise's new phase, then tells the watchers.
     fn publish(&self, id: &str) {
         let p = &self.promises[id];
         if let Some(dir) = &self.dir {
             store::write(&promises_dir(dir).join(format!("{id}.json")), p);
         }
-        let status = PromiseStatus { promise: id.into(), phase: p.phase.clone(), life: None, caller: p.caller.clone() };
+        let status = self.event(id);
         for w in self.watchers.iter().filter(|w| w.promises.is_empty() || w.promises.iter().any(|p| p == id)) {
             self.send(w.link, Envelope::new(&self.name, &w.to, &Msg::Event(status.clone())));
         }

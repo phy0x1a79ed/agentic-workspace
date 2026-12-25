@@ -202,14 +202,18 @@ fn sif_name(container: &str) -> String {
     format!("{}.sif", instance_id(&[("container".to_string(), container.to_string())].into()))
 }
 
+/// A line that prints the end of what the job in `workdir` printed.
+fn log_end(workdir: &Path) -> String {
+    format!("tail -n 80 {} 2>/dev/null | tail -c 4000", q(&workdir.join("log").to_string_lossy()))
+}
+
 fn images_in(listing: &str) -> HashSet<String> {
     listing.lines().filter(|l| l.ends_with(".sif")).map(String::from).collect()
 }
 
-/// The end of a failed script's output, past apptainer's progress lines.
-fn last_lines(e: &anyhow::Error) -> String {
-    let text = e.to_string();
-    let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with("INFO:")).collect();
+/// The end of a failed run's output, past apptainer's progress lines.
+fn last_lines(text: &str) -> String {
+    let lines: Vec<&str> = text.trim().lines().filter(|l| !l.starts_with("INFO:")).collect();
     lines[lines.len().saturating_sub(5)..].join("\n")
 }
 
@@ -987,12 +991,12 @@ impl Inner {
     /// repeats the steps, finds them done, and reports an input that fails to copy.
     async fn stage_early(&self, promise: &str, set: &OfferSet) -> Result<(), String> {
         for (idx, step) in set.steps.iter().enumerate().filter(|(_, s)| s.op == "task") {
-            let workdir = self.work_dir.join(format!("{promise}-{idx}"));
+            let workdir = self.workdir(promise, idx);
             let compiled = self.compile_task(set, step, &Resolved::new(), &workdir, &set.resources);
             let Compiled { fetch, sif, .. } = compiled.unwrap_or_default();
             self.doing(promise, "copying inputs");
             let copied = self.fetch(fetch).await;
-            if copied.is_ok() && (sif.is_some() || matches!(self.env_of(step)?, Some(Image::Pull { .. }))) {
+            if copied.is_ok() {
                 self.ready_env(promise, step, sif).await?;
             }
         }
@@ -1048,20 +1052,18 @@ impl Inner {
     async fn run_promise(self: Arc<Self>, promise: PromiseId) {
         let Some((set, handed)) = self.state.lock().unwrap().promises.get(&promise).map(|r| (r.set.clone(), matches!(r.phase, Phase::Started { .. }))) else { return };
         let mut run = Run { handed, ..Run::default() };
-        let staged = if self.state.lock().unwrap().held.contains(&promise) {
-            let staged = self.stage_early(&promise, &set).await;
-            match &staged {
-                Ok(()) => self.turn(&promise).await,
-                Err(_) => self.hand_over(&promise, &mut run),
+        let ran = async {
+            let held = self.state.lock().unwrap().held.contains(&promise);
+            if held {
+                if let Err(e) = self.stage_early(&promise, &set).await {
+                    self.hand_over(&promise, &mut run);
+                    return Err(e);
+                }
+                self.turn(&promise).await;
             }
-            staged
-        } else {
-            Ok(())
-        };
-        let ran = match staged {
-            Ok(()) => self.execute(&promise, &set, &mut run).await,
-            Err(e) => Err(e),
-        };
+            self.execute(&promise, &set, &mut run).await
+        }
+        .await;
         let outcome = match ran {
             Ok(o) => o,
             Err(error) if run.handed => Outcome::Kept { facts: vec![], sizes: BTreeMap::new(), listing: BTreeMap::new(), stats: Some(run.stats), error: Some(error) },
@@ -1288,7 +1290,7 @@ impl Inner {
                         made_in
                     };
                     if let Some(dir) = made_in.filter(|_| step.op == "task") {
-                        run.stats.merge(&RunStats { exit: Some(0), log: Some(self.log_end(&dir).await), ..RunStats::default() });
+                        run.stats.merge(&RunStats { exit: Some(0), log: Some(self.host.sh(&log_end(&dir)).await.unwrap_or_default()), ..RunStats::default() });
                     }
                     return Ok(ids);
                 }
@@ -1329,7 +1331,7 @@ impl Inner {
         run: &mut Run,
     ) -> Result<Vec<(Id, Instance)>, String> {
         let t = Instant::now();
-        let workdir = self.work_dir.join(format!("{promise}-{idx}"));
+        let workdir = self.workdir(promise, idx);
         let load = self.load_now(&self.state.lock().unwrap(), promise, set);
         let res = set.resources.granted(load.cores);
         let Compiled { fetch, script, sif } = match step.op.as_str() {
@@ -1359,14 +1361,13 @@ impl Inner {
         let end = self.exec(JobSpec { promise: promise.into(), workdir: workdir.clone(), script, res, cmd, runtime_s: load.runtime_s }).await;
         add(&mut run.stats.exec_s, t);
         let End { code, reason } = end?;
-        let stats = self.host.sh(&format!("cat {} 2>/dev/null; true", q(&workdir.join("stats").to_string_lossy()))).await.unwrap_or_default();
-        let log = self.log_end(&workdir).await;
-        let lines: Vec<&str> = log.trim().lines().collect();
-        let tail = lines[lines.len().saturating_sub(5)..].join("\n");
-        run.stats.merge(&RunStats { exit: Some(code), log: Some(log), ..parse_stats(&stats).unwrap_or_default() });
+        let stats = q(&workdir.join("stats").to_string_lossy());
+        let out = self.host.sh(&format!("cat {stats} 2>/dev/null; echo '#log'; {}", log_end(&workdir))).await.unwrap_or_default();
+        let (stats, log) = out.split_once("#log\n").unwrap_or((&out, ""));
+        run.stats.merge(&RunStats { exit: Some(code), log: Some(log.into()), ..parse_stats(stats).unwrap_or_default() });
         if code != 0 {
             let why = reason.map(|r| format!("{r} (mem_mb asked for: {mem_mb}): ")).unwrap_or_default();
-            return Err(format!("{why}{} exited {code}: {}", step.op, tail));
+            return Err(format!("{why}{} exited {code}: {}", step.op, last_lines(log)));
         }
         let slots = step.slot_ids();
         if step.op == "cargo" {
@@ -1389,11 +1390,6 @@ impl Inner {
             kept.push((id, Instance::of(at, &files, |f| !f.is_empty())));
         }
         Ok(slots.into_iter().map(|(_, id)| (id, made.clone())).chain(kept).collect())
-    }
-
-    /// The end of what the job in `workdir` printed.
-    async fn log_end(&self, workdir: &Path) -> String {
-        self.host.sh(&format!("tail -n 80 {} 2>/dev/null | tail -c 4000", q(&workdir.join("log").to_string_lossy()))).await.unwrap_or_default()
     }
 
     /// Hands the job to the backend and returns how it ended. Backends report a work dir that
@@ -1425,20 +1421,17 @@ impl Inner {
             return Ok(n.path.to_string_lossy().into_owned());
         }
         let (route, from) = if let Some(path) = self.held_here(set, id) {
-            if !self.cfg.isolated {
-                return Ok(path.to_string());
-            }
             ("", path.to_string())
         } else {
             let Some(Source { route: Some(route), path, .. }) = self.nearest(set, id, 0.0, &|_| false) else {
                 return Err(format!("cannot stage {id}: no route to a holder"));
             };
             let src = src.or(path).ok_or_else(|| format!("cannot stage {id}: no path in its fact or spec"))?;
-            if is_local_route(route) {
-                return Ok(src.to_string());
-            }
-            (route, format!("{route}:{src}"))
+            if is_local_route(route) { ("", src.to_string()) } else { (route, format!("{route}:{src}")) }
         };
+        if route.is_empty() && !self.cfg.isolated {
+            return Ok(from);
+        }
         let dest = fetched.to_string_lossy().into_owned();
         let parent = q(&fetched.parent().unwrap_or(Path::new(".")).to_string_lossy());
         fetch.push((route.to_string(), format!("mkdir -p {parent} && rsync -a {} {}", q(&from), q(&dest))));
@@ -1465,6 +1458,10 @@ impl Inner {
         }
     }
 
+    fn workdir(&self, promise: &str, idx: usize) -> PathBuf {
+        self.work_dir.join(format!("{promise}-{idx}"))
+    }
+
     fn image_dir(&self) -> PathBuf {
         self.work_dir.with_file_name("env")
     }
@@ -1483,22 +1480,25 @@ impl Inner {
     /// Makes the step's environment ready on the host itself (a cluster's login node, because
     /// compute nodes may have no route to the registry): pulls its image unless it is held, and
     /// starts `bash` in it, which every job needs. An image that fails is not kept. `staged` is the
-    /// path of an image that came with the materials.
+    /// path of an image that came with the materials, when the job's own copy is there to check.
     async fn ready_env(&self, promise: &str, step: &Step, staged: Option<String>) -> Result<(), String> {
         let (Some(image), Some(apptainer)) = (self.env_of(step)?, &self.apptainer) else { return Ok(()) };
         let app = q(&apptainer.to_string_lossy());
         let check = |sif: &str| format!("{app} exec --containall {sif} bash -c true");
         let (container, bytes) = match image {
             Image::Staged(name) => {
+                let Some(staged) = staged else { return Ok(()) };
                 self.doing(promise, "checking image");
-                let line = check(&q(&staged.ok_or("no staged image")?));
-                return self.host.sh(&format!("{}\n{line}\n", self.apptainer_env(None))).await.map(drop).map_err(|e| format!("starting {name}: {}", last_lines(&e)));
+                let line = check(&q(&staged));
+                return self.host.sh(&format!("{}\n{line}\n", self.apptainer_env(None))).await.map(drop).map_err(|e| format!("starting {name}: {}", last_lines(&e.to_string())));
             }
             Image::Pull { container, bytes } => (container, bytes),
         };
         self.doing(promise, "pulling image");
         let dir = self.image_dir();
-        let sif = q(&dir.join(sif_name(&container)).to_string_lossy());
+        let name = sif_name(&container);
+        let held = self.state.lock().unwrap().images.contains(&name);
+        let sif = q(&dir.join(name).to_string_lossy());
         let build = format!("s=$(date +%s); {app} pull --force \"$t\" {} >&2 && {} && echo \"pulled $(($(date +%s) - s))\"", q(&container), check("\"$t\""));
         let script = [
             "set -e".into(),
@@ -1510,7 +1510,10 @@ impl Inner {
             once(&sif, &build),
             self.list_images(),
         ];
-        let out = self.host.sh_long("", &(script.join("\n") + "\n")).await.map_err(|e| format!("pulling {container}: {}", last_lines(&e)))?;
+        let script = script.join("\n") + "\n";
+        // Nothing to copy when it is held, so no wait behind the host's copies.
+        let ran = if held { self.host.sh(&script).await } else { self.host.sh_long("", &script).await };
+        let out = ran.map_err(|e| format!("pulling {container}: {}", last_lines(&e.to_string())))?;
         let mut st = self.state.lock().unwrap();
         st.images = images_in(&out);
         let took = out.lines().find_map(|l| l.strip_prefix("pulled ")?.parse::<f64>().ok());
@@ -1735,15 +1738,13 @@ impl Inner {
         let items = stage_sources(step, resolved);
         let ids = items.iter().map(|i| i.0.clone()).collect();
         self.receive(promise, set, items, true).await?;
-        if let Some(Image::Pull { .. }) = self.env_of(step)? {
-            self.ready_env(promise, step, None).await?;
-        }
+        self.ready_env(promise, step, None).await?;
         Ok(ids)
     }
 
     /// The first lines of a script run on the host: stop at the first failure, in the step's work dir.
     fn script_head(&self, promise: &str, idx: usize) -> Vec<String> {
-        let w = q(&self.work_dir.join(format!("{promise}-{idx}")).to_string_lossy());
+        let w = q(&self.workdir(promise, idx).to_string_lossy());
         vec!["set -e".to_string(), format!("mkdir -p {w} && cd {w}")]
     }
 
@@ -1764,7 +1765,7 @@ impl Inner {
             let items = ids.iter().map(|id| (id.clone(), step.spec["src"][id].as_str().map(String::from), stage_pairs(&Value::Null, id))).collect();
             self.receive(promise, set, items, false).await?;
         }
-        let workdir = self.work_dir.join(format!("{promise}-{idx}"));
+        let workdir = self.workdir(promise, idx);
         let mut lines = self.script_head(promise, idx);
         let (mut placed, mut pulls, mut fetch) = (vec![], vec![], vec![]);
         {
