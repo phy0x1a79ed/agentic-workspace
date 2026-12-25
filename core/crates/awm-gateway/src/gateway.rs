@@ -472,6 +472,9 @@ impl Gateway {
                 if !crate::caller::lookup_expected(&load, &self.cfg()) {
                     return Lookup::NoOwner { mode: None };
                 }
+            } else if key.is_none() && !crate::caller::harness_expected(&load, &self.cfg()) {
+                // reflection runs here for other nodes' sessions, and no plugin hosts one here.
+                return Lookup::NoOwner { mode: None };
             }
         }
         let (mut first_mode, mut in_harness) = (None, false);
