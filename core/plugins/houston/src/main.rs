@@ -23,6 +23,7 @@ mod seats;
 mod services;
 mod sessions;
 mod settings;
+mod sites;
 mod start;
 mod term;
 mod tree;
@@ -62,6 +63,7 @@ async fn main() -> anyhow::Result<()> {
     let state_dir = env.state_dir();
     std::fs::create_dir_all(&state_dir)?;
     let gate_config = gate::Config { host: settings.host.clone(), node: env.node.clone(), approver: settings.approver.clone(), grant_key, state_file: state_dir.join("sign-ins.json") };
+    let hidden = |project: &str, scope: &str| awm_plugin_sdk::privacy::hidden(project, Some(scope).filter(|s| !s.is_empty()));
     let fleet: Arc<dyn fleet::Fleet> = Arc::new(fleet::Mesh(hub.clone()));
     let app = Arc::new(App {
         node: env.node.clone(),
@@ -69,7 +71,7 @@ async fn main() -> anyhow::Result<()> {
         sessions: sessions::Sessions::new(fleet.clone(), Some(hub)),
         drafts: drafts::Drafts::new(&state_dir),
         events: Arc::new(events::Events::open(state_dir.join("events.json"))),
-        tree: tree::TreeCache::new(fleet.clone(), &env.node, &state_dir, Box::new(|project, scope| awm_plugin_sdk::privacy::hidden(project, Some(scope).filter(|s| !s.is_empty())))),
+        tree: tree::TreeCache::new(fleet.clone(), &env.node, &state_dir, Box::new(hidden)),
         web: web::Web::new(&state_dir, env.plugin_dir.as_deref()),
         live: live::Live::new(),
         prefs: settings::Prefs::open(state_dir.join("settings.json"))?,
@@ -79,6 +81,7 @@ async fn main() -> anyhow::Result<()> {
         seats: Default::default(),
         exhibits: exhibits::Exhibits::open(&state_dir),
         comments: comments::Comments::open(&state_dir),
+        sites: sites::Sites::new(&awm_proto::mesh::Paths::new(awm_plugin_sdk::config::awm_dir()).run(), Box::new(hidden)),
         fleet,
         settings,
     });

@@ -31,7 +31,6 @@ Track open questions about the information that manuscripts, figures and other p
 - **rough-edges** — what the first version left weak:
   - A picture or data file beside a page does not load. `present` tells the agent.
   - A comment on an HTML element has no picture unless the element is a drawing.
-- **live-site** — a page with files and a backend of its own as an exhibit. “All we have is allow it, from the infrastructure side. They will have to build the page and hook it up themselves.” Houston gives it a sealed frame, a short-lived ticket in the path, and only the backend functions that its entry names.
 - **tree-exhibit** — the circular tree of all exhibits, as an exhibit of its own. Later.
 - **artifacts** — Exhibits replaces or unifies the artifact feature in one interface: visual pages and documents such as a plan doc.
 - **publish-tree** — “a publish tree. which essentially is just like a workspace folder.” Lay the exhibits out in the sessions ring, a circular phylogenetic tree. Tapping an item opens it for inspection.
@@ -57,3 +56,4 @@ None active.
 - **present** — a project's files, a mask per scope, links with hidden ids.
 - **desk-layout** — the exhibit over the middle and right columns, and the chat in a floating panel.
 - **polish** — libraries from two hosts, a warning about what will not load, and files that the browser keeps.
+- **live-site** — a plugin's page with its backend as an exhibit, allowed by its own manifest.

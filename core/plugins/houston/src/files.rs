@@ -171,7 +171,7 @@ fn whole(head: Vec<u8>, sent: u64, size: u64, piece: Piece) -> Response {
 }
 
 /// The mark of a file's version, which changes too when Houston's own part of a sealed page does.
-fn mark(file: &Value) -> Option<HeaderValue> {
+pub fn mark(file: &Value) -> Option<HeaderValue> {
     static OURS: LazyLock<u64> = LazyLock::new(|| {
         let mut hash = DefaultHasher::new();
         (SPOTS, SEALED, SEAL.as_str()).hash(&mut hash);
@@ -298,7 +298,7 @@ const SPOTS: &str = include_str!("../pages/app/src/lib/spots.js");
 const SEALED: &str = include_str!("sealed.js");
 
 /// The head of a sealed page: Houston's script goes right after the doctype, which must stay first. An SVG becomes a page.
-fn sealed_head(bytes: Vec<u8>, svg: bool) -> Vec<u8> {
+pub fn sealed_head(bytes: Vec<u8>, svg: bool) -> Vec<u8> {
     let script = format!("<script>(() => {{'use strict';\n{}{SEALED}}})();</script>", SPOTS.replace("export ", ""));
     let start = bytes.iter().position(|b| !b.is_ascii_whitespace() && ![0xef, 0xbb, 0xbf].contains(b)).unwrap_or(0);
     let starts = |at: usize, tag: &str| bytes.get(at..at + tag.len()).is_some_and(|b| b.eq_ignore_ascii_case(tag.as_bytes()));

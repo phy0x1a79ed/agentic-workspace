@@ -19,6 +19,8 @@ use crate::loader::{CallSpec, Plugin};
 
 /// The plugin that serves the pages to browsers: the node's portal.
 pub const PORTAL_PLUGIN: &str = "auth";
+/// The plugin that shows pages as exhibits. It calls only the functions that a page's `exhibit` names.
+pub const EXHIBITS_PLUGIN: &str = "houston";
 
 /// One plugin of a near node as it calls this one: its key and its declared calls.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -122,9 +124,10 @@ struct Inner {
     announce: PeerCallers,
     /// The local plugins' keys and calls, for the caller lists.
     plugin_calls: Vec<PluginCalls>,
-    /// The local services that publish no tool, each true when it answers its plugin's pages. A
-    /// stable twin has the same name as its experimental build, so both get the same answer.
-    toolless: BTreeMap<String, bool>,
+    /// The local services that publish no tool. One that answers its plugin's pages holds the functions
+    /// that those pages may call as exhibits. A stable twin has the same name as its experimental build,
+    /// so both get the same answer.
+    toolless: BTreeMap<String, Option<Vec<String>>>,
     policy: Policy,
     node_keys: NodeKeys,
 }
@@ -320,7 +323,7 @@ impl Catalogue {
         }
         let toolless = plugins
             .iter()
-            .flat_map(|p| p.services.iter().filter(|s| s.enabled && s.tools.is_empty()).map(|s| (s.name.clone(), p.page_service().is_some_and(|ps| ps.name == s.name))))
+            .flat_map(|p| p.services.iter().filter(|s| s.enabled && s.tools.is_empty()).map(|s| (s.name.clone(), p.page_service().filter(|ps| ps.name == s.name).map(|_| p.pages.iter().flat_map(|pg| pg.exhibit.iter().flatten().cloned()).collect()))))
             .collect();
         let local = NodeCatalogue { node: self.node.clone(), connected: true, key: self.key.public(), entries };
         // The gateway announces the service verbs its own verbs call, so each host admits it.
@@ -461,17 +464,16 @@ impl Catalogue {
             ..CallerList::default()
         };
         // The portal serves each page and calls the service that answers it.
-        let portal = inner.plugin_calls.iter().find(|p| p.plugin == PORTAL_PLUGIN);
-        for (s, pages) in &inner.toolless {
+        let caller = |plugin: &str, verbs: &[String], sessions: &[String]| {
+            let p = inner.plugin_calls.iter().find(|p| p.plugin == plugin)?;
+            Some(CallerEntry { node: self.node.clone(), plugin: p.plugin.clone(), key: p.key.clone(), verbs: verbs.to_vec(), sessions: sessions.to_vec(), ..CallerEntry::default() })
+        };
+        for (s, exhibited) in &inner.toolless {
             let mut list = own(s);
-            list.callers.extend(portal.filter(|_| *pages).map(|p| CallerEntry {
-                node: self.node.clone(),
-                plugin: p.plugin.clone(),
-                key: p.key.clone(),
-                verbs: all.clone(),
-                sessions: all.clone(),
-                ..CallerEntry::default()
-            }));
+            if let Some(functions) = exhibited {
+                list.callers.extend(caller(PORTAL_PLUGIN, &all, &all));
+                list.callers.extend(caller(EXHIBITS_PLUGIN, functions, &[]).filter(|c| !c.verbs.is_empty()));
+            }
             lists.insert(s.clone(), list);
         }
         for e in &inner.local.entries {
@@ -627,6 +629,23 @@ mod tests {
 
     fn entry<'a>(lists: &'a [CallerList], service: &str, node: &str, plugin: &str) -> Option<&'a CallerEntry> {
         lists.iter().find(|l| l.service == service)?.callers.iter().find(|c| c.node == node && c.plugin == plugin)
+    }
+
+    #[test]
+    fn a_page_service_admits_the_portal_and_houston_only_for_what_an_exhibit_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let cat = catalogue(dir.path());
+        {
+            let mut inner = cat.write();
+            for plugin in [PORTAL_PLUGIN, EXHIBITS_PLUGIN] {
+                inner.plugin_calls.push(PluginCalls { plugin: plugin.into(), key: "k".into(), calls: vec![] });
+            }
+            inner.toolless = [("shown", Some(vec!["state".to_string()])), ("page", Some(vec![])), ("bare", None)].map(|(s, f)| (s.to_string(), f)).into();
+        }
+        let lists = cat.caller_lists();
+        let verbs = |service: &str, plugin: &str| entry(&lists, service, "here", plugin).map(|c| c.verbs.clone());
+        assert_eq!(["shown", "page", "bare"].map(|s| verbs(s, PORTAL_PLUGIN)), [Some(vec!["*".into()]), Some(vec!["*".into()]), None]);
+        assert_eq!(["shown", "page", "bare"].map(|s| verbs(s, EXHIBITS_PLUGIN)), [Some(vec!["state".into()]), None, None]);
     }
 
     #[test]

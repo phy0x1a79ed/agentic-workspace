@@ -13,6 +13,7 @@ use crate::exhibits::{self, anywhere, change, checked_title, locate, on_node, op
 use crate::files::{piece_args, refused, LIBRARIES, PIECE};
 use crate::fleet;
 use crate::http::App;
+use crate::sites::{address, named};
 use crate::util::{self, cut, new_id, now_ms, safe};
 
 const TOOL: &str = "exhibits";
@@ -65,9 +66,16 @@ fn split(place: &str) -> (&str, Option<&str>) {
 /// Where the content is: a file of this node, or `project:group/title`.
 async fn source_of(app: &App, who: &Who, held: &Held, path: &str) -> Result<Source, String> {
     if path.starts_with('/') {
-        let given = Source::Node { node: who.node.clone(), path: path.into() };
-        let found = locate(app, held, [&given]).await.remove(0).ok_or_else(|| format!("no file at {path} on {}", who.node))?;
-        let source = held.scoped(path).or_else(|| held.scoped(&found.path)).unwrap_or(given);
+        let site = named(path).filter(|(plugin, page)| app.sites.get(plugin, page).is_some());
+        let given = match site {
+            Some((plugin, page)) => Source::Site { plugin: plugin.into(), page: page.into() },
+            None => Source::Node { node: who.node.clone(), path: path.into() },
+        };
+        let found = locate(app, held, [&given]).await.remove(0).ok_or_else(|| match named(path) {
+            Some(_) => format!("{path} is no live site on {}. The [[page]] in its plugin's manifest needs exhibit = [the functions the page calls]", app.node),
+            None => format!("no file at {path} on {}", who.node),
+        })?;
+        let source = if site.is_some() { given } else { held.scoped(path).or_else(|| held.scoped(&found.path)).unwrap_or(given) };
         if found.private && !held.private {
             return Err("that file is private, and this project's exhibits are not".into());
         }
@@ -124,6 +132,7 @@ fn path_of(source: &Source) -> String {
     match source {
         Source::Exhibit { project, exhibit } => format!("{project}:{exhibit}"),
         Source::Node { node, path } => format!("{node}:{path}"),
+        Source::Site { plugin, page } => address(plugin, page),
         Source::Scope { scope, path } => format!("{scope}: {path}"),
     }
 }
@@ -309,7 +318,7 @@ The exhibit goes to the top of its group, and your scope shows it. awm writes it
 An HTML page must hold its pictures and data inside the file, and may load libraries from {} alone. The answer names what will not load. Returns its id and its place.", LIBRARIES.join(" and "));
     let verbs: Vec<(&'static str, &str, Value)> = vec![
         ("present", &present,
-         json!([s("path", true, "Absolute path of the file on your machine, in any scope. Or project:group/title for an exhibit of another project."), s("title", false, "Its name. Required when it is new."), s("group", false, "The group it goes in, such as Figures. Required when it is new."), new_icon(), before(), after()])),
+         json!([s("path", true, "Absolute path of the file on your machine, in any scope. Or project:group/title for an exhibit of another project. Or /p/<plugin>/<page> for a plugin's live page with its own backend, on Houston's machine."), s("title", false, "Its name. Required when it is new."), s("group", false, "The group it goes in, such as Figures. Required when it is new."), new_icon(), before(), after()])),
         ("ls", "List the groups, and the exhibits your scope shows.", json!([s("group", false, "Only this group."), everything()])),
         ("find", "Find exhibits by words of their title, group or path.", json!([s("query", true, "Every word has to be there."), everything()])),
         ("grep", "Search the text of the exhibits' files with a regular expression.", json!([s("pattern", true, ""), s("place", false, "Only this exhibit or group."), p("ignore_case", "boolean", false, ""), everything()])),
@@ -468,6 +477,24 @@ mod tests {
         assert_eq!(gallery(&site, A).await["exhibits"][1]["fresh"], json!(false));
         disk.lock().unwrap().files.get_mut("/p/a/plot.png").unwrap().1 = 11;
         assert_eq!(gallery(&site, A).await["exhibits"][1]["fresh"], json!(true), "an edit of the file brings the dot back");
+    }
+
+    #[tokio::test]
+    async fn a_live_site_is_an_exhibit_that_opens_with_the_browsers_ticket() {
+        let (site, disk) = rig();
+        crate::sites::tests::listed(site.state.path());
+        let document = site.state.path().join("www/index.html").to_string_lossy().into_owned();
+        disk.lock().unwrap().files.insert(document, ("page".into(), 7));
+        let show = |path: &str| json!({"path": path, "title": "Beds", "group": "Tools", "icon": "flask"});
+        assert!(does(&site, A, "present", show("/p/garden/admin")).await.unwrap_err().contains("exhibit ="));
+        does(&site, A, "present", show("/p/garden/beds")).await.unwrap();
+        let x = gallery(&site, A).await["exhibits"][0].clone();
+        assert_eq!((&x["path"], &x["version"]), (&json!("/p/garden/beds"), &json!(7)));
+        assert_eq!(ask(&site, Method::GET, x["site"].as_str().unwrap(), &Default::default(), HOST, "").await.0, StatusCode::OK, "with no cookie");
+        assert_eq!(does(&site, A, "ls", json!({})).await.unwrap()["exhibits"][0]["source"], json!("/p/garden/beds"));
+        let pages = site.state.path().join("pages.json");
+        std::fs::write(&pages, std::fs::read_to_string(&pages).unwrap().replace("plot", "secret")).unwrap();
+        assert!(does(&site, B, "present", show("/p/garden/beds")).await.unwrap_err().contains("private"));
     }
 
     #[tokio::test]

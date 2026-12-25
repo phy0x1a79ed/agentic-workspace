@@ -10,8 +10,10 @@
   import Markdown from '../chat/Markdown.svelte';
   import Icon from '../ui/Icon.svelte';
 
-  /** An exhibit in small: the image, the top of the document, or the page itself. It loads when it comes near the screen, and a page stops when it leaves. */
+  /** An exhibit in small: the image, a live site's still picture, the top of the document, or the page itself. It loads when it comes near the screen, and a page stops when it leaves. */
   let { x }: { x: Exhibit } = $props();
+  /** The still picture that a live site keeps beside its document. */
+  const still = $derived(x.site && `${x.site}preview.png`);
   const TOP = 1500, WIDTH = 390, TEXT_MAX = 1 << 20;
   let near = $state(false);
   let wide = $state(0);
@@ -19,7 +21,7 @@
   let failed = $state('');
   const path = $derived(x.path ?? '');
   const key = $derived(`${x.node}:${path}@${x.version}`);
-  const kind = $derived(path ? kindOf(path) : 'gone');
+  const kind = $derived(x.site ? 'picture' : path ? kindOf(path) : 'gone');
   const isText = $derived((kind === 'text' || kind === 'markdown') && (x.size ?? 0) <= TEXT_MAX);
 
   function watch(el: HTMLElement) {
@@ -37,12 +39,12 @@
 
 <span class="cell" use:watch bind:clientWidth={wide} style:--k={wide / WIDTH}>
   {#if kind === 'picture' && failed !== key}
-    <img src={app.api.rawUrl(x.node!, path, false, x.version)} alt="" loading="lazy" onerror={() => (failed = key)} />
+    <img src={still || app.api.rawUrl(x.node!, path, false, x.version)} alt="" loading="lazy" onerror={() => (failed = key)} />
   {:else if kind === 'page'}
     {#if near}<iframe src={app.api.sealedUrl(x.node!, path, x.version)} title="" sandbox="allow-scripts" tabindex="-1" inert></iframe>{/if}
   {:else if text && isText && failed !== key}
     <span class="top" inert>{#if kind === 'markdown'}<Markdown {text} />{:else}<pre>{text}</pre>{/if}</span>
-  {:else}<Icon name={kind === 'picture' ? 'image' : 'file'} />{/if}
+  {:else}<Icon name={x.site ? 'globe' : kind === 'picture' ? 'image' : 'file'} />{/if}
   {#if x.fresh}<i class="dot" aria-label="New"></i>{/if}
 </span>
 

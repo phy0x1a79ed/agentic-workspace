@@ -4,7 +4,10 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use awm_plugin_sdk::{CallOpts, Hub, HubError, WsMsg};
+use awm_proto::mesh::{Build, CallBody, Op, Paths, Reply};
 use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 
 use crate::util::refusal;
@@ -70,6 +73,9 @@ pub trait Fleet: Send + Sync + 'static {
     /// Run `tool`'s `verb` on `node`. The verb's own `{ok: false}` answer is a result, not an error.
     async fn call(&self, tool: &str, verb: &str, args: Value, node: &str, timeout: Duration) -> Result<Value, CallError>;
 
+    /// Call a function of the service behind a page of this node, which publishes no tool. A refusal is its status and why.
+    async fn page(&self, service: &str, function: &str, args: Value, timeout: Duration) -> Result<Value, (u16, String)>;
+
     /// The nodes that serve `tool` now.
     fn serving(&self, tool: &str) -> Vec<String>;
 
@@ -115,6 +121,33 @@ impl Fleet for Mesh {
     async fn call(&self, tool: &str, verb: &str, args: Value, node: &str, timeout: Duration) -> Result<Value, CallError> {
         let opts = CallOpts { node: Some(node.into()), timeout };
         Ok(self.0.call_with(tool, verb, args, &opts).await?)
+    }
+
+    /// The catalogue lists no such service, so this dials its socket itself, as the portal does. The service admits Houston
+    /// for the functions that the page's manifest names.
+    async fn page(&self, service: &str, function: &str, args: Value, timeout: Duration) -> Result<Value, (u16, String)> {
+        let failed = |e: std::io::Error| (502, format!("{service}: {e}"));
+        let body = CallBody { tool: service.into(), verb: function.into(), args, ..CallBody::default() };
+        let line = serde_json::to_string(&body).map_err(|e| (500, e.to_string()))?;
+        let key = self.0.key().map_err(|e| (500, e))?;
+        let hello = awm_trust::mesh::hello(key, &self.0.catalogue().node, "houston", service, Op::Call, &line);
+        let hello = serde_json::to_string(&hello).map_err(|e| (500, e.to_string()))?;
+        let paths = Paths::new(awm_plugin_sdk::config::awm_dir());
+        let mut stream = None;
+        for build in [Build::Experimental, Build::Stable] {
+            if stream.is_none() {
+                stream = UnixStream::connect(paths.socket(service, build)).await.ok();
+            }
+        }
+        let mut stream = BufReader::new(stream.ok_or_else(|| (503, format!("{service} is not up")))?);
+        let exchange = async {
+            stream.write_all(format!("{hello}\n{line}\n").as_bytes()).await?;
+            let mut answer = String::new();
+            stream.read_line(&mut answer).await?;
+            Ok(serde_json::from_str::<Reply>(&answer)?)
+        };
+        let reply = tokio::time::timeout(timeout, exchange).await.map_err(|_| (504, format!("{service} did not answer in time")))?.map_err(failed)?;
+        if reply.ok { Ok(reply.result) } else { Err((reply.status.unwrap_or(500), reply.error.unwrap_or_default())) }
     }
 
     fn serving(&self, tool: &str) -> Vec<String> {
@@ -287,6 +320,11 @@ pub mod tests {
             let mut scripts = self.scripts.lock().unwrap();
             let script = scripts.get_mut(&(node.to_string(), verb.to_string())).ok_or(CallError::Unsupported)?;
             if script.len() > 1 { script.pop_front().unwrap() } else { script.front().cloned().unwrap() }
+        }
+
+        /// Answers from the script of the node `page`.
+        async fn page(&self, service: &str, function: &str, args: Value, timeout: Duration) -> Result<Value, (u16, String)> {
+            self.call(service, function, args, "page", timeout).await.map_err(|e| (500, e.to_string()))
         }
 
         fn serving(&self, _tool: &str) -> Vec<String> {

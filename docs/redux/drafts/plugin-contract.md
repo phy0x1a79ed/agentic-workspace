@@ -64,6 +64,7 @@ Example, for a plugin that serves one tool, one backend tool and one page (DECIS
 > name = "feed"
 > dir = "pages/feed/dist" # optional. The default is pages/<name>/dist
 > entry = "index.html"
+> exhibit = ["state"]     # optional. Houston may show the page, which then calls these functions
 >
 > [needs]
 > secrets = ["JOURNAL_DB_KEY"]
