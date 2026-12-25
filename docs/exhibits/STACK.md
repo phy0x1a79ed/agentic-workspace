@@ -11,7 +11,7 @@ Track open questions about the information that manuscripts, figures and other p
 ## Waiting on the user
 
 - His impression of the exhibit space mock (`docs/exhibits/space-mock.html`, in the gallery under Design).
-- His word on the chat with no panel: “almost invisible, but somehow still have the text be legible”, as in the game Tera.
+- His word on the chat as speech bubbles, and on the page state demo.
 - His impressions of the live base view: a comment on a sentence, an image and a figure, the copy button of the reference site (x0327ad0c), and a comment on a 3D view there.
 
 ## Preferences
@@ -30,7 +30,6 @@ Track open questions about the information that manuscripts, figures and other p
   - **design-doc** — an itemized list of the exhibits to design, as a design doc that is itself an exhibit.
   - **dex** — “the dex visualizer”. Revisit navigator journal c3a8e5b3-5433-433d-a430-0a9f433a88af for shared selections and dd9fc5fb-c3be-4209-bb1b-7445276ed7d9 for the move to scopeview.
   - **reading** — “pull relavent items near as it is scrolled”
-- **page-state** — “exhibits can be interactive, and so there must be some way for a state to be read from the agent … if the agent does something and then I change something within the exhibit or HTML that they built, they should be able to somehow have like an easy to set up stand-up backend”. Houston keeps a small state for each exhibit, which the page and the agent both read and write. The agent hears of a change “only when it looks”. A page that needs more has a live site. The arrangement of an exhibit space can use the same store.
 - **rough-edges** — what the first version left weak:
   - A picture or data file beside a page does not load. `present` tells the agent.
   - A comment on an HTML element has no picture unless the element is a drawing.
@@ -61,3 +60,4 @@ None active.
 - **desk-layout** — the exhibit over the middle and right columns, and the chat in a floating panel.
 - **polish** — libraries from two hosts, a warning about what will not load, and files that the browser keeps.
 - **live-site** — a plugin's page with its backend as an exhibit, allowed by its own manifest.
+- **page-state** — Houston keeps the values of an interactive page, and the agent reads them when it looks. The arrangement of an exhibit space can use the same store.

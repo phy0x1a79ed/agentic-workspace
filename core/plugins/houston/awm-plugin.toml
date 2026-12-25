@@ -48,7 +48,7 @@ identity = true
 name = "exhibits"
 major = 1
 level = "public"
-verbs = ["expose", "find", "grep", "group", "hide", "icons", "ls", "mv", "patch", "present", "rm"]
+verbs = ["expose", "find", "grep", "group", "hide", "icons", "ls", "mv", "patch", "present", "rm", "state"]
 
 [tool.verb.expose]
 identity = true
@@ -75,6 +75,9 @@ identity = true
 identity = true
 
 [tool.verb.patch]
+identity = true
+
+[tool.verb.state]
 identity = true
 
 [tool.verb.present]

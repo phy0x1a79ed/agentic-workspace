@@ -125,7 +125,8 @@ export type LivePush =
   | { t: 'stale'; node: string; id: string }
   | { t: 'events'; open: EventEntry[] }
   | { t: 'fixes' }
-  | { t: 'exhibits'; node: string; project: string; scope: string };
+  | { t: 'exhibits'; node: string; project: string; scope: string }
+  | StatePush;
 
 export interface Selected { node: string; id: string }
 
@@ -178,6 +179,9 @@ export interface WorkList { todos: Todo[]; earlier?: Todo[][]; work: Work[] }
 export interface WorkOutput { text: string; end: string; done: boolean; skipped: boolean }
 
 // --- Exhibits ------------------------------------------------------------------------------
+
+/** Values that an exhibit's page keeps changed. `from` is the frame that changed them. */
+export interface StatePush { t: 'state'; node: string; project: string; id: string; from: string; set: Record<string, unknown> }
 
 /** One exhibit of a project. `path` is null when its source is gone, and `fresh` says that the person has not opened this version. */
 export interface Exhibit {

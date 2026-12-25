@@ -157,6 +157,8 @@ export class Api {
   gallery(node: string, id: string): Promise<Gallery> { return this.request('GET', `${this.sessionPath(node, id)}/exhibits`); }
   /** One exhibit by its id or its place, of any project. */
   exhibit(node: string, id: string, ref: string): Promise<Exhibit> { return this.request('GET', `${this.sessionPath(node, id)}/exhibits/one/${encodeURIComponent(ref)}`); }
+  pageState(node: string, id: string, exhibit: string): Promise<{ project: string; values: Record<string, unknown> }> { return this.request('GET', `${this.sessionPath(node, id)}/exhibits/state/${exhibit}`); }
+  setPageState(node: string, id: string, exhibit: string, from: string, set: Record<string, unknown>): Promise<unknown> { return this.request('POST', `${this.sessionPath(node, id)}/exhibits/state/${exhibit}`, { from, set }); }
   seenExhibit(node: string, id: string, exhibit: string, version: number): Promise<unknown> {
     return this.request('POST', `${this.sessionPath(node, id)}/exhibits/seen`, { id: exhibit, version });
   }

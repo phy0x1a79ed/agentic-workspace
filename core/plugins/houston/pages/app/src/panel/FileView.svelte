@@ -69,7 +69,7 @@
   {#if app.stage}<p class="name">{title}</p>{/if}
 {:else if kind === 'page'}
   <div class="page" class:over={!!pick && !app.desk} bind:this={page}>
-    <Sealed src={exhibit?.site ?? app.api.sealedUrl(node, path, version)} {title} {picking} onpick={(p, spot) => { const r = page!.getBoundingClientRect(); open(p, spot, r.left + spot[0], r.top + spot[1]); }} />
+    <Sealed src={exhibit?.site ?? app.api.sealedUrl(node, path, version)} {title} {picking} exhibit={exhibit?.id} onpick={(p, spot) => { const r = page!.getBoundingClientRect(); open(p, spot, r.left + spot[0], r.top + spot[1]); }} />
     {#if mark}<i class="spot" style:left="{mark[0]}px" style:top="{mark[1]}px"></i>{/if}
   </div>
 {:else}

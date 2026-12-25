@@ -20,6 +20,7 @@ mod http;
 mod live;
 mod models;
 mod notes;
+mod page_state;
 mod seats;
 mod services;
 mod sessions;
