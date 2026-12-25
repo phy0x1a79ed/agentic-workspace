@@ -5,7 +5,8 @@
 
 id = "altair"
 slots = 16
-clearance = 1
+# 0 takes any job. For research only, set 1 and run: awm gateway reload --restart '["outsource"]'
+clearance = 0
 [props]
 name = "altair"
 
