@@ -53,7 +53,7 @@
 
   function heard(e: MessageEvent) {
     if (e.source !== frame.contentWindow || e.data?.houston !== true) return;
-    if (e.data.escape) app.pop();
+    if (e.data.escape) app.escape();
     if (e.data.state && e.ports[0]) values(e.data.state, e.ports[0]);
     if (e.data.get) void give(String(e.data.get), e.ports[0]);
     if (e.data.pick && typeof e.data.pick.spot === 'object') {
