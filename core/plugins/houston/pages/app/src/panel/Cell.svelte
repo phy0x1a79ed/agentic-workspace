@@ -49,10 +49,12 @@
 <style>
   .cell { position: relative; display: grid; place-items: center; aspect-ratio: 1; width: 100%; border-radius: 12px; overflow: hidden; background: var(--s2); color: var(--tx3); }
   img { width: 100%; height: 100%; object-fit: cover; min-height: 0; }
-  iframe, .top { position: absolute; left: 0; top: 0; width: 390px; height: 390px; transform: scale(var(--k)); transform-origin: 0 0; pointer-events: none; }
+  iframe, .top { position: absolute; left: 0; top: 0; width: 390px; height: 390px; transform: scale(var(--k)); transform-origin: 0 0; }
   iframe { border: 0; background: #fff; color-scheme: light; }
   .top { overflow: hidden; padding: 20px 22px; font-size: 22px; line-height: 1.4; color: var(--tx2); text-align: left; }
   .top pre { margin: 0; font: 18px/1.5 ui-monospace, Menlo, monospace; white-space: pre; }
   .cell > :global(svg) { width: 34%; height: 34%; }
+  /* A tap is for the cell. Safari gives it to a page that listens for touches, though the page is inert. */
+  .cell::after { content: ''; position: absolute; inset: 0; }
   .dot { position: absolute; top: 8px; right: 8px; width: 11px; height: 11px; border-radius: 50%; background: var(--ac); box-shadow: 0 0 0 2px var(--bg); }
 </style>

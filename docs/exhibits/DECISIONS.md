@@ -100,3 +100,18 @@ On an HTML page a tap must still work the page, so a button in the header switch
 - A comment is a pop-up beside its spot, and a bar at the bottom on a phone. Alt with a click opens it on any page, document or image. The button in the bar does the same for pages without Alt.
 
 **Landed.** `App.svelte`, the end of `app.css` and `panel/Comment.svelte`, all in `core/plugins/houston/pages/app/src/`, and `core/plugins/houston/src/sealed.js`.
+
+## polish, 2026-12-24
+
+**Question.** What does the base view need before new features?
+
+**Tony's words.** “Let's defer adding new features for now until the base exhibits view is solid.”
+
+**Design.**
+
+- A page may load libraries from `cdn.plot.ly` and `cdnjs.cloudflare.com`, and nothing else from anywhere. A host that serves files of any user, such as jsDelivr, would let a page load anything.
+- `present` still works when a page names something that will not load. It names each address and says how to fix it.
+- The browser keeps pages and pictures on its disk, and asks Houston before each use. Sign-out clears them. The daily end of a sign-in does not.
+- A tap on a group always ends on that group, also when the gallery refreshes on the way.
+
+**Landed.** `core/plugins/houston/src/files.rs` and `exhibits_tool.rs`. `docs/harness-chat/API.md` § Exhibits has the rules.

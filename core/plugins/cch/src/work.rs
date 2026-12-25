@@ -32,7 +32,7 @@ const DETAIL_MAX: usize = 300;
 const STOP_WAIT: Duration = Duration::from_secs(5);
 
 static WORTH_PARSING: LazyLock<BytesRegex> =
-    LazyLock::new(|| BytesRegex::new(r#"run_in_background|<task-notification>|in background with ID|agentId: "#).expect("valid regex"));
+    LazyLock::new(|| BytesRegex::new(r#"run_in_background|<task-notification>|in background with ID|agentId: |"name":"TaskUpdate"|Task #\d+ created|Updated task #"#).expect("valid regex"));
 static LAUNCHED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"background with ID: (\w+)|agentId: (\w+)").expect("valid regex"));
 static NOTE_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<task-id>([^<]*)</task-id>").expect("valid regex"));
 static NOTE_STATUS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<status>([^<]*)</status>").expect("valid regex"));
@@ -52,6 +52,12 @@ pub struct Session<'a> {
     pub job: Option<&'a str>,
     /// The live process of the session, which is None for a stopped one.
     pub pid: Option<u32>,
+}
+
+impl Session<'_> {
+    fn told(&self) -> Scan {
+        self.transcript.map(scan).unwrap_or_default()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -96,9 +102,13 @@ fn todowrite_list(path: &Path) -> Vec<Value> {
     }
 }
 
-/// The session's todo list: the task files when it keeps any, else its last `TodoWrite`.
-pub fn todos(s: &Session) -> Vec<Value> {
+/// The session's todo list: the task files when it keeps any, else the task list of its transcript,
+/// else its last `TodoWrite`. Claude Code deletes the files when it completes the last task.
+fn todos(s: &Session, told: &[Value]) -> Vec<Value> {
     let mut items = task_items(&s.home.root, s.uuid);
+    if items.is_empty() {
+        items = told.to_vec();
+    }
     if items.is_empty() {
         items = s.transcript.map(todowrite_list).unwrap_or_default();
     }
@@ -125,6 +135,39 @@ struct Scan {
     ids: HashMap<String, String>,
     /// How work ended, by its id: the notification's status, and when.
     ended: HashMap<String, (String, i64)>,
+    tasks: Vec<Value>,
+    /// The `TaskUpdate` calls that have no result yet, by the id of the call.
+    updates: HashMap<String, Value>,
+}
+
+impl Scan {
+    /// A task made after every other one is completed starts a new list, as Claude Code does.
+    fn create(&mut self, task: &Value) {
+        if self.tasks.iter().all(|t| t["status"] == "completed") {
+            self.tasks.clear();
+        }
+        self.tasks.push(json!({"id": task["id"], "subject": task["subject"], "status": "pending"}));
+    }
+
+    fn update(&mut self, call: &Value) {
+        if call["status"] == "deleted" {
+            self.tasks.retain(|t| t["id"] != call["taskId"]);
+        }
+        for task in self.tasks.iter_mut().filter(|t| t["id"] == call["taskId"]) {
+            for key in ["subject", "status"] {
+                if call[key].is_string() {
+                    task[key] = call[key].clone();
+                }
+            }
+        }
+    }
+}
+
+/// The task list that the transcript at `path` tells of, after the `TaskUpdate` call `last`.
+pub(crate) fn told_tasks(path: &Path, last: &Value) -> Vec<Value> {
+    let mut scan = scan(path);
+    scan.update(last);
+    scan.tasks
 }
 
 fn scan_entry(scan: &mut Scan, entry: &Value) {
@@ -133,6 +176,10 @@ fn scan_entry(scan: &mut Scan, entry: &Value) {
         "assistant" => {
             for block in entry.pointer("/message/content").and_then(Value::as_array).into_iter().flatten() {
                 let input = block.get("input").cloned().unwrap_or(Value::Null);
+                if block["name"] == "TaskUpdate" {
+                    scan.updates.insert(str_of(block.get("id")).into(), input);
+                    continue;
+                }
                 let background = input.get("run_in_background").is_some_and(|v| truthy(Some(v)) || v == "true");
                 if str_of(block.get("type")) == "tool_use" && background {
                     scan.launches.push(Launch { tool_use_id: str_of(block.get("id")).into(), tool: str_of(block.get("name")).into(), input, at });
@@ -153,6 +200,14 @@ fn scan_entry(scan: &mut Scan, entry: &Value) {
                 }
             }
             for block in content.and_then(Value::as_array).into_iter().flatten().filter(|b| str_of(b.get("type")) == "tool_result") {
+                if let Some(task) = entry.pointer("/toolUseResult/task").filter(|t| t["id"].is_string() && t["subject"].is_string()) {
+                    scan.create(task);
+                }
+                if let Some(call) = scan.updates.remove(str_of(block.get("tool_use_id"))) {
+                    if entry.pointer("/toolUseResult/success") == Some(&Value::Bool(true)) {
+                        scan.update(&call);
+                    }
+                }
                 let said = match block.get("content") {
                     Some(Value::String(s)) => s.clone(),
                     Some(Value::Array(parts)) => parts.iter().map(|p| str_of(p.get("text"))).collect::<Vec<_>>().join("\n"),
@@ -168,7 +223,7 @@ fn scan_entry(scan: &mut Scan, entry: &Value) {
     }
 }
 
-/// Reads the transcript once, parsing only the lines that can hold a launch or an end.
+/// Reads the transcript once, parsing only the lines that can hold a launch, an end or a task.
 fn scan(path: &Path) -> Scan {
     let mut out = Scan::default();
     let Ok(file) = File::open(path) else { return out };
@@ -264,8 +319,7 @@ pub fn running_agents(s: &Session) -> usize {
 // --- the list ----------------------------------------------------------------------
 
 /// All running work, then the newest [`ENDED_KEPT`] that ended.
-pub fn list(s: &Session) -> Vec<Work> {
-    let found = s.transcript.map(scan).unwrap_or_default();
+fn list(s: &Session, found: &Scan) -> Vec<Work> {
     let fan = fan(s);
     let mut by_id: HashMap<String, Work> = HashMap::new();
     let mut order = Vec::new();
@@ -342,7 +396,8 @@ pub fn list(s: &Session) -> Vec<Work> {
 
 /// The `work` verb's answer.
 pub fn answer(s: &Session) -> Value {
-    json!({"ok": true, "todos": todos(s), "work": list(s).iter().map(Work::json).collect::<Vec<_>>()})
+    let found = s.told();
+    json!({"ok": true, "todos": todos(s, &found.tasks), "work": list(s, &found).iter().map(Work::json).collect::<Vec<_>>()})
 }
 
 // --- output ------------------------------------------------------------------------
@@ -419,7 +474,7 @@ async fn list_state(s: &Session<'_>, id: &str) -> Option<&'static str> {
     let id = id.to_string();
     crate::verbs::blocking(move || {
         let s = Session { home: &home, uuid: &uuid, transcript: transcript.as_deref(), job: job.as_deref(), pid };
-        list(&s).into_iter().find(|w| w.id == id).map(|w| w.state)
+        list(&s, &s.told()).into_iter().find(|w| w.id == id).map(|w| w.state)
     })
     .await
 }
@@ -473,7 +528,7 @@ pub async fn stop(s: &Session<'_>, id: &str) -> Value {
     let id = id.to_string();
     crate::verbs::blocking(move || {
         let s = Session { home: &home, uuid: &uuid, transcript: transcript.as_deref(), job: job.as_deref(), pid };
-        let Some(work) = list(&s).into_iter().find(|w| w.id == id) else { return json!({"ok": false, "error": "no such work"}) };
+        let Some(work) = list(&s, &s.told()).into_iter().find(|w| w.id == id) else { return json!({"ok": false, "error": "no such work"}) };
         if work.state != "running" {
             return json!({"ok": false, "error": "that work is not running"});
         }
@@ -539,14 +594,47 @@ mod tests {
             {"id": "ag1", "kind": "agent", "label": "Look around"},
             {"id": "todo:1", "kind": "todo", "label": "x"}]}).to_string()).unwrap();
         let s = Session { home: &home, uuid: "s1", transcript: Some(&transcript), job: Some("j1"), pid: Some(1) };
-        let got: Vec<(String, &str, &str, String)> = list(&s).into_iter().map(|w| (w.id, w.kind, w.state, w.title)).collect();
+        let got: Vec<(String, &str, &str, String)> = list(&s, &s.told()).into_iter().map(|w| (w.id, w.kind, w.state, w.title)).collect();
         assert_eq!(got, [
             ("ag1".into(), "agent", "running", "Look around".into()),
             ("bg1".into(), "task", "failed", "Build it".into()),
             ("bg2".into(), "task", "stopped", "sleep 9".into()),
         ]);
-        assert!(list(&s).iter().all(|w| !w.can_stop), "no process holds these outputs");
+        assert!(list(&s, &s.told()).iter().all(|w| !w.can_stop), "no process holds these outputs");
         assert_eq!((running_agents(&s), running_agents(&Session { pid: None, ..s })), (1, 0));
+    }
+
+    #[test]
+    fn a_finished_task_list_comes_from_the_transcript_until_a_new_one_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = ClaudeHome::at(dir.path().join("claude"), dir.path().join("claude.json"));
+        let transcript = dir.path().join("s1.jsonl");
+        let create = |id: &str, subject: &str| line(json!({"type": "user", "toolUseResult": {"task": {"id": id, "subject": subject}},
+            "message": {"content": [{"type": "tool_result", "tool_use_id": format!("c{id}"), "content": format!("Task #{id} created successfully: {subject}")}]}}));
+        let update = |call: &str, input: Value, ok: bool| {
+            let said = format!("Updated task #{}", str_of(input.get("taskId")));
+            line(json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": call, "name": "TaskUpdate", "input": input}]}}))
+                + &line(json!({"type": "user", "toolUseResult": {"success": ok}, "message": {"content": [{"type": "tool_result", "tool_use_id": call, "content": said}]}}))
+        };
+        let done = |call: &str, id: &str| update(call, json!({"taskId": id, "status": "completed"}), true);
+        let mut told = [
+            create("1", "a"), create("2", "b"), create("3", "c"),
+            update("u1", json!({"taskId": "2", "status": "deleted"}), true),
+            update("u2", json!({"taskId": "3", "subject": "c, renamed"}), true),
+            update("u3", json!({"taskId": "3", "status": "deleted"}), false),
+            done("u4", "1"), done("u5", "3"),
+        ].concat();
+        std::fs::write(&transcript, &told).unwrap();
+        let s = Session { home: &home, uuid: "s1", transcript: Some(&transcript), job: None, pid: None };
+        let shown = |s: &Session| answer(s)["todos"].as_array().unwrap().iter().map(|t| format!("{} {} {}", str_of(t.get("id")), str_of(t.get("text")), str_of(t.get("state")))).collect::<Vec<_>>();
+        assert_eq!(shown(&s), ["1 a completed", "3 c, renamed completed"]);
+        told += &create("4", "d");
+        std::fs::write(&transcript, &told).unwrap();
+        assert_eq!(shown(&s), ["4 d pending"], "a new list takes its place");
+        let files = home.root.join("tasks/s1");
+        std::fs::create_dir_all(&files).unwrap();
+        std::fs::write(files.join("4.json"), json!({"id": "4", "subject": "d", "status": "in_progress"}).to_string()).unwrap();
+        assert_eq!(shown(&s), ["4 d in_progress"], "the files come first");
     }
 
     #[test]

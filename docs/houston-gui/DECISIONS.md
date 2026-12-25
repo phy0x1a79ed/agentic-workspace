@@ -41,7 +41,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 
 **Design.**
 - The top bar holds back, the title over model and effort, and one arrow button. The arrow carries the count of waiting events. The bar hides on scroll down and returns on scroll up.
-- Two thin bars sit under the title: context in blue, then quota in purple. A tap shows their labels.
+- Two thin bars sit under the title: context in blue, then quota in purple. A tap shows their labels. On the desktop they sit in the same place and take no click, because Status beside them has the numbers.
 - The quota bar shows the used part, then a paler part up to where the week will end. The paler part turns red when the forecast passes the limit. The label says to speed up, slow down or carry on.
 - The forecast compares the last 24 hours with the same 24 hours of past weeks, then scales the usual rest of the week by that ratio. Weighting only the coming day made a quiet Sunday read as too slow. A subscription with no past week falls back to its pace.
 - The arrow or the title pulls the bar down over the whole screen and opens Status. The arrow goes back to the chat, and a second pull opens the view that was last open. The back button does the same from the pulled-down view, and goes to the home page only from the chat. Tony, 2026-12-23, dropping the preview cards: "lets remove the summary cards and instead just open to the status view".

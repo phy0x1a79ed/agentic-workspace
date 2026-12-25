@@ -71,7 +71,7 @@ A session keeps one plan doc, a markdown file that the agent edits through every
 
 **`work {session_id}`** gives `{ok, todos: [Todo], work: [Work]}`.
 
-- `Todo` is `{id, text, state}`, with `state` one of `pending`, `in_progress`, `completed`.
+- `Todo` is `{id, text, state}`, with `state` one of `pending`, `in_progress`, `completed`. A finished list stays until the session starts a new one. Claude Code deletes its task files when the last task is done, so `cch` then reads the list from the transcript.
 - `Work` is `{id, kind, title, detail, state, started_at, ended_at, can_stop}`. `kind` is `agent` (a subagent) or `task` (a background command). `state` is `running`, `done`, `failed` or `stopped`. All running work is listed, and then the newest 20 that ended.
 
 **`read {session_id, agent: <work id>, …}`** reads a subagent's conversation, with the arguments and the result of `read`.
@@ -153,7 +153,11 @@ The mask is the set of ids that a scope exposes. `scopes` keeps it in its databa
 
 A link `[text](x:<place>)` in the text of `ask`, `show` or `edit` is stored with the exhibit's id, so a rename does not break it. A place that does not exist refuses the call. A link in code stays as written.
 
-**WARNING** An exhibit's page is a file that an agent wrote, so it never runs as Houston. The route `sealed` answers HTML and SVG with a `Content-Security-Policy` of `sandbox allow-scripts` and no network. The page runs its own scripts, and it reaches neither the cookie, the storage, the API nor any other address. A page has to hold its libraries and data inline.
+**WARNING** An exhibit's page is a file that an agent wrote, so it never runs as Houston. The route `sealed` answers HTML and SVG with a `Content-Security-Policy` of `sandbox allow-scripts`. The page runs its own scripts, and it reaches neither the cookie, the storage nor the API. The only addresses it reaches are `cdn.plot.ly` and `cdnjs.cloudflare.com`, for scripts, styles and fonts, because both serve nothing but published libraries. A page holds its data and pictures inline. `present` answers `will_not_load` with the addresses in a page of at most 2 MB that the seal refuses, and `fix` with what to do.
+
+The browser keeps the files of `raw` and `sealed`, and asks before each use. Houston checks the sign-in and answers 304 when the file's time and size still match. Sign-out clears the copies.
+
+**WARNING** A 304 carries the same policy as the page. A browser replaces the headers it keeps with those of the 304, so a missing policy would unseal the page.
 
 ## Comments
 
