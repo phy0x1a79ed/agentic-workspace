@@ -11,7 +11,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 #threads path{fill:none;stroke:var(--ac);stroke-width:1.6;opacity:.45}
 .win{position:absolute;width:400px;background:var(--p);border-radius:16px;box-shadow:0 8px 30px #0008,inset 0 0 0 1px #ffffff14;cursor:auto}
 .win.seed{width:680px}.win{transition:left .22s ease-out,top .22s ease-out}.win.held{transition:none}
-.tab{position:absolute;z-index:100001;height:30px;max-width:190px;padding:0 12px;border-radius:10px 10px 0 0;background:#3a4a63;color:#e6e4dd;font-size:13px;line-height:30px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tab:hover{background:#4b6086}.win.on{box-shadow:0 8px 30px #0008,inset 0 0 0 1.5px var(--ac)}
+.tab{position:absolute;display:flex;padding:0 12px;border-radius:10px;background:var(--p);box-shadow:inset 0 0 0 1px #ffffff2e;color:var(--tx);font-size:13px;line-height:30px;white-space:nowrap}.tab.top{border-radius:10px 10px 0 0}.tab.low{border-radius:0 0 10px 10px;align-items:end}.tab.left{border-radius:10px 0 0 10px}.tab.right{border-radius:0 10px 10px 0;justify-content:end}.tab:hover{color:#fff;box-shadow:inset 0 0 0 1.5px var(--ac)}.win.peek{box-shadow:0 8px 30px #0008,inset 0 0 0 1.5px var(--ac)}
 .bar{display:flex;align-items:center;gap:6px;padding:8px 8px 6px 16px;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;font-size:13px;color:var(--tx2)}
 .bar span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.bar b{color:var(--tx);font-weight:600}
 .bar button{height:28px;padding:0 9px;border-radius:14px;color:var(--tx2)}.bar button:hover{background:var(--p2);color:var(--tx)}
@@ -123,20 +123,28 @@ function layout() {
 /** The lines follow the windows while these slide. */
 let until = 0;
 function settle() { const go = until < performance.now(); until = performance.now() + 280; if (go) (function step() { draw(); if (performance.now() < until) requestAnimationFrame(step); })(); }
-/** A window whose title lies under another shows a tab on the edge of the one in front. */
+/** A window whose title lies under another has a tab of its own. It grows out of the covered window, behind the one in front,
+    from the first edge where it is in the clear. */
 function tabs() {
   document.querySelectorAll('.tab').forEach((t) => t.remove());
   if (phone.matches) return;
-  const box = (w) => ({ l: w.x, t: w.y, r: w.x + w.el.offsetWidth, b: w.y + w.el.offsetHeight }), z = (w) => +w.el.style.zIndex || 0, used = new Map();
+  const box = (w) => ({ l: w.x, t: w.y, r: w.x + w.el.offsetWidth, b: w.y + w.el.offsetHeight }), z = (w) => +w.el.style.zIndex || 0, meet = (a, b) => a.l < b.r && b.l < a.r && a.t < b.b && b.t < a.b, H = 30, shown = [];
   for (const w of wins) {
     if (!w.from) continue;
-    const a = box(w), over = wins.filter((c) => c !== w && z(c) > z(w)).filter((c) => { const b = box(c), wide = Math.min(a.r, b.r) - Math.max(a.l, b.l), high = Math.min(a.t + 40, b.b) - Math.max(a.t, b.t); return wide > (a.r - a.l) / 2 && high > 16; }).sort((m, n) => z(n) - z(m))[0];
-    if (!over) continue;
-    const n = used.get(over) ?? 0, t = document.createElement('button'); used.set(over, n + 1);
-    t.className = 'tab'; t.textContent = $('.name', w.el).textContent; t.title = 'Bring it to the front';
-    t.style.left = over.x + 14 + n * 196 + 'px'; t.style.top = over.y - 30 + 'px';
-    t.onclick = () => { front(w); picked = w; draw(); tabs(); };
-    world.append(t);
+    const a = box(w), above = wins.filter((c) => c !== w && z(c) > z(w)).map(box).filter((b) => meet(a, b));
+    if (!above.some((b) => Math.min(a.r, b.r) - Math.max(a.l, b.l) > (a.r - a.l) / 2 && Math.min(a.t + 40, b.b) - Math.max(a.t, b.t) > 16)) continue;
+    const t = document.createElement('button'); t.className = 'tab'; t.textContent = $('.name', w.el).textContent; t.title = 'Bring this window to the front'; world.append(t);
+    const W = t.offsetWidth, top = Math.min(a.t, ...above.map((b) => b.t)), low = Math.max(a.b, ...above.map((b) => b.b)), left = Math.min(a.l, ...above.map((b) => b.l)), right = Math.max(a.r, ...above.map((b) => b.r));
+    // `see` is the part in the clear, and the tab itself goes on from there to its window.
+    const at = [];
+    for (let x = a.l + 16; x + W < a.r - 16; x += 40) at.push({ side: 'top', see: { l: x, r: x + W, t: top - H, b: top }, to: { l: x, r: x + W, t: top - H, b: a.t + 1 } }, { side: 'low', see: { l: x, r: x + W, t: low, b: low + H }, to: { l: x, r: x + W, t: a.b - 1, b: low + H } });
+    at.sort((m, n) => (m.side === n.side ? 0 : m.side === 'top' ? -1 : 1));
+    for (let y = a.t + 16; y + H < a.b - 10; y += 34) at.push({ side: 'left', see: { l: left - W, r: left, t: y, b: y + H }, to: { l: left - W, r: a.l + 1, t: y, b: y + H } }, { side: 'right', see: { l: right, r: right + W, t: y, b: y + H }, to: { l: a.r - 1, r: right + W, t: y, b: y + H } });
+    const free = at.find((c) => !wins.some((o) => o !== w && meet(c.see, box(o))) && !shown.some((o) => meet(c.see, o))), c = free ?? at[0];
+    shown.push(c.see); t.classList.add(c.side);
+    Object.assign(t.style, { left: c.to.l + 'px', top: c.to.t + 'px', width: c.to.r - c.to.l + 'px', height: c.to.b - c.to.t + 'px', zIndex: free ? z(w) : 99999 });
+    t.onpointerenter = () => w.el.classList.add('peek'); t.onpointerleave = () => w.el.classList.remove('peek');
+    t.onclick = () => { w.el.classList.remove('peek'); front(w); picked = w; draw(); };
   }
 }
 function put(w) { w.el.style.left = w.x + 'px'; w.el.style.top = w.y + 'px'; }
