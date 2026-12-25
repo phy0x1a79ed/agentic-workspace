@@ -48,7 +48,7 @@ identity = true
 name = "exhibits"
 major = 1
 level = "public"
-verbs = ["expose", "find", "grep", "group", "hide", "icons", "ls", "mv", "patch", "present", "rm", "state"]
+verbs = ["expose", "find", "grep", "group", "hide", "icons", "ls", "mv", "present", "rm", "state"]
 
 [tool.verb.expose]
 identity = true
@@ -74,9 +74,6 @@ identity = true
 [tool.verb.mv]
 identity = true
 
-[tool.verb.patch]
-identity = true
-
 [tool.verb.state]
 identity = true
 
@@ -84,6 +81,22 @@ identity = true
 identity = true
 
 [tool.verb.rm]
+identity = true
+
+# How an agent reads Tony's comments that went to it, and says where each stands.
+[[tool]]
+name = "comments"
+major = 1
+level = "public"
+verbs = ["list", "picture", "stage"]
+
+[tool.verb.list]
+identity = true
+
+[tool.verb.picture]
+identity = true
+
+[tool.verb.stage]
 identity = true
 
 [needs]
