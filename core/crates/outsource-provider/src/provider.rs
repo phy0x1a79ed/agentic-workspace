@@ -1281,8 +1281,15 @@ impl Inner {
                         resolved.insert(rid.clone(), sid.clone());
                         ids.push(sid);
                     }
-                    let st = self.state.lock().unwrap();
-                    ids.extend(typed_outputs(step).into_iter().map(|t| t.0).filter(|id| st.instances.contains_key(id)));
+                    let made_in = {
+                        let st = self.state.lock().unwrap();
+                        let made_in = ids.first().and_then(|id| st.instances.get(id)).map(|n| n.path.clone());
+                        ids.extend(typed_outputs(step).into_iter().map(|t| t.0).filter(|id| st.instances.contains_key(id)));
+                        made_in
+                    };
+                    if let Some(dir) = made_in.filter(|_| step.op == "task") {
+                        run.stats.merge(&RunStats { exit: Some(0), log: Some(self.log_end(&dir).await), ..RunStats::default() });
+                    }
                     return Ok(ids);
                 }
                 Act::Wait(mut rx) => while rx.changed().await.is_ok() {},
@@ -1352,15 +1359,14 @@ impl Inner {
         let end = self.exec(JobSpec { promise: promise.into(), workdir: workdir.clone(), script, res, cmd, runtime_s: load.runtime_s }).await;
         add(&mut run.stats.exec_s, t);
         let End { code, reason } = end?;
-        let (stats, log) = (q(&workdir.join("stats").to_string_lossy()), q(&workdir.join("log").to_string_lossy()));
-        let out = self.host.sh(&format!("cat {stats} 2>/dev/null; echo '#log'; tail -n 5 {log} 2>/dev/null; true")).await.unwrap_or_default();
-        let (stats, tail) = out.split_once("#log\n").unwrap_or((&out, ""));
-        if let Some(measured) = parse_stats(stats) {
-            run.stats.merge(&measured);
-        }
+        let stats = self.host.sh(&format!("cat {} 2>/dev/null; true", q(&workdir.join("stats").to_string_lossy()))).await.unwrap_or_default();
+        let log = self.log_end(&workdir).await;
+        let lines: Vec<&str> = log.trim().lines().collect();
+        let tail = lines[lines.len().saturating_sub(5)..].join("\n");
+        run.stats.merge(&RunStats { exit: Some(code), log: Some(log), ..parse_stats(&stats).unwrap_or_default() });
         if code != 0 {
             let why = reason.map(|r| format!("{r} (mem_mb asked for: {mem_mb}): ")).unwrap_or_default();
-            return Err(format!("{why}{} exited {code}: {}", step.op, tail.trim()));
+            return Err(format!("{why}{} exited {code}: {}", step.op, tail));
         }
         let slots = step.slot_ids();
         if step.op == "cargo" {
@@ -1383,6 +1389,11 @@ impl Inner {
             kept.push((id, Instance::of(at, &files, |f| !f.is_empty())));
         }
         Ok(slots.into_iter().map(|(_, id)| (id, made.clone())).chain(kept).collect())
+    }
+
+    /// The end of what the job in `workdir` printed.
+    async fn log_end(&self, workdir: &Path) -> String {
+        self.host.sh(&format!("tail -n 80 {} 2>/dev/null | tail -c 4000", q(&workdir.join("log").to_string_lossy()))).await.unwrap_or_default()
     }
 
     /// Hands the job to the backend and returns how it ended. Backends report a work dir that

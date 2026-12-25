@@ -49,6 +49,9 @@ pub struct Transform {
     pub requires: Vec<Req>,
     pub produces: Vec<Out>,
     pub protocol: String,
+    /// The container's address, in place of a `.env` file.
+    #[serde(default)]
+    pub image: Option<String>,
     #[serde(default)]
     pub to: Option<String>,
     #[serde(default)]
@@ -81,7 +84,7 @@ pub struct Prep {
 }
 
 /// Where the caller stands: its node's provider id (the `origin` of every material) and the
-/// directory its relative paths mean when known.
+/// directory its relative paths mean, when known. A service does not know its caller's.
 #[derive(Debug, Clone)]
 pub struct Site {
     pub node: String,
@@ -94,6 +97,11 @@ impl Site {
     /// This node and this process's cwd.
     pub fn here() -> Site {
         Site { node: crate::roles::node(), cwd: std::env::current_dir().ok(), online: true }
+    }
+
+    /// This node, for a caller whose cwd is unknown.
+    pub fn afar() -> Site {
+        Site { cwd: None, ..Site::here() }
     }
 
     fn path(&self, raw: &str, what: &str) -> Result<PathBuf, String> {
@@ -137,10 +145,8 @@ impl Materials {
                 let container = container_of(m.path.as_deref().expect("a file"), site).await?;
                 // A container that is not a URI names an image among the materials, staged like any other.
                 if container.contains("://") {
-                    let mut env = json!({"stage": m.name, "container": container});
-                    if let Some(bytes) = if site.online { image_bytes(&container).await } else { None } {
-                        env["bytes"] = bytes.into();
-                    }
+                    let mut env = pulled(&container, site).await;
+                    env["stage"] = m.name.clone().into();
                     Some(env)
                 } else if all.iter().any(|o| o.name == container && o.file) {
                     Some(json!({"stage": m.name, "image": container}))
@@ -176,6 +182,15 @@ impl Materials {
     fn size(&self) -> u64 {
         self.all.iter().map(|m| m.size).sum()
     }
+}
+
+/// The env of an image that the provider pulls, with its size when the registry tells.
+async fn pulled(container: &str, site: &Site) -> Value {
+    let mut env = json!({"container": container});
+    if let Some(bytes) = if site.online { image_bytes(container).await } else { None } {
+        env["bytes"] = bytes.into();
+    }
+    env
 }
 
 fn new_set(steps: Vec<Step>, mats: &Materials, site: &Site, to: Option<String>) -> OfferSet {
@@ -217,8 +232,17 @@ pub async fn compile(args: Value, site: &Site) -> Result<OfferSet, String> {
     if !kept.is_empty() {
         identity.insert("typed".into(), Value::Array(kept.clone()).to_string());
     }
+    let env = match (&t.image, mats.env.clone()) {
+        (Some(_), Some(_)) => return Err("give an image or a .env file, not both".into()),
+        (Some(image), None) if image.contains("://") => {
+            identity.insert("image".into(), image.clone());
+            Some(pulled(image, site).await)
+        }
+        (Some(image), None) => return Err(format!("image {image:?} is not a full address such as docker://python:3.12-slim")),
+        (None, env) => env,
+    };
     let mut spec = json!({"script": t.protocol, "stage": mats.stage(), "outputs": outputs});
-    if let Some(env) = mats.env.clone() {
+    if let Some(env) = env {
         spec["env"] = env;
     }
     if !kept.is_empty() {
@@ -404,6 +428,18 @@ mod tests {
             compile(job(&["iphop.env", "b.env"], "x"), &site(&d)).await.unwrap_err()
         };
         assert!(two.contains("more than one .env"), "{two}");
+        // An image needs no file, and is part of the result's identity.
+        let imaged = |requires: &[&str], image: &str| {
+            let mut j = job(requires, "x");
+            j["image"] = image.into();
+            j
+        };
+        let one = compile(imaged(&[], "docker://y:1"), &site(&d)).await.unwrap();
+        let other = compile(imaged(&[], "docker://y:2"), &site(&d)).await.unwrap();
+        assert_eq!(one.steps[0].spec["env"], json!({"container": "docker://y:1"}));
+        assert_ne!(one.steps[0].props["job"], other.steps[0].props["job"]);
+        assert!(compile(imaged(&["b.env"], "docker://y:1"), &site(&d)).await.unwrap_err().contains("not both"));
+        assert!(compile(imaged(&[], "y"), &site(&d)).await.unwrap_err().contains("full address"));
         std::fs::write(d.join("rust.sif"), "image").unwrap();
         std::fs::write(d.join("staged.env"), "container: rust.sif\n").unwrap();
         let staged = compile(job(&["staged.env", "rust.sif"], "x"), &site(&d)).await.unwrap();

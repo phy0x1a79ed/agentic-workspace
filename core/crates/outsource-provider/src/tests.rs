@@ -21,7 +21,7 @@ impl Mkt {
         let (p_tx, rx) = unbounded_channel();
         let serving = tokio::spawn(Hosted::new(providers, vocab::Vocab::seeded()).serve(Link { tx: p_tx, rx: p_rx }));
         let m = Mkt { tx, rx, serving };
-        m.send("providers", Msg::Vocab(VocabArgs { properties: Default::default(), consumables: Default::default(), presets: Default::default() }));
+        m.send("providers", Msg::Vocab(VocabArgs { properties: Default::default(), consumables: Default::default(), presets: Default::default(), images: Default::default() }));
         m
     }
 
@@ -490,7 +490,7 @@ async fn a_job_runs_with_its_grant_prelude_and_wrap_and_times_its_legs() {
     let mut c = cfg(d.path(), "p");
     c.prelude = vec!["export FROM_PRELUDE=yes".into()];
     c.wrap = [("cpus", "env WRAPPED={cpus} {cmd}"), ("gpu", "false {cmd}")].map(|(k, v)| (k.into(), v.into())).into();
-    let mut set = set_of(vec![task(&[("contract", "threads")], "echo $OUTSOURCE_CPUS $OMP_NUM_THREADS $FROM_PRELUDE $WRAPPED > out.txt", vec![])]);
+    let mut set = set_of(vec![task(&[("contract", "threads")], "echo $OUTSOURCE_CPUS $OMP_NUM_THREADS $FROM_PRELUDE $WRAPPED | tee out.txt", vec![])]);
     set.resources = serde_json::from_value(json!({"cpus": {"min": 2, "max": 3}})).unwrap();
     let mut m = Mkt::start(vec![Provider::local(c)]);
     m.bid("p", "j", &set).await;
@@ -506,6 +506,11 @@ async fn a_job_runs_with_its_grant_prelude_and_wrap_and_times_its_legs() {
     assert_eq!(std::fs::read_to_string(dir.join("out.txt")).unwrap().trim(), "3 3 yes 3");
     let stats = stats_of(&o).unwrap();
     assert!(stats.stage_s.is_some() && stats.exec_s.is_some(), "{stats:?}");
+    // The settle carries what the job printed, and so does a result reused from it.
+    assert_eq!((stats.exit, stats.log.as_deref()), (Some(0), Some("3 3 yes 3\n")));
+    let again = m.run("p", "again", &set).await;
+    let stats = stats_of(&again).unwrap();
+    assert_eq!((stats.exec_s, stats.exit, stats.log.as_deref()), (None, Some(0), Some("3 3 yes 3\n")));
 }
 
 #[tokio::test]

@@ -8,7 +8,7 @@ mod store;
 mod tests;
 
 use outsource_proto::{
-    fold_type, raise, raise_msg, vocab, AwardArgs, BidArgs, Caller, DnuArgs, DisposeArgs, Envelope, Fact, Facts, Id, ImportArgs, Ingress, Msg, OfferArgs, OfferSet,
+    fold_type, raise, raise_msg, vocab, AwardArgs, BidArgs, Caller, DnuArgs, DisposeArgs, Envelope, Fact, Facts, Id, ImageAddArgs, ImportArgs, Ingress, Msg, OfferArgs, OfferSet,
     Outcome, Phase, PresetAddArgs, PromiseId, PromiseRef, PromiseStatus, PropSet, PropertyAddArgs, ProviderId, ReviewArgs, RunStats, Scoring, SettleArgs,
     RoomArgs, StartedArgs, Step, TransferArgs, CPUS, EXEC, LEGS, DEFAULT_EST_S, MEM_MB, RETURN, SPEED, STAGE, UTILIZATION, WAIT,
 };
@@ -579,6 +579,13 @@ impl Inner {
                 }
                 Err(e) => raise_msg(raise::BAD_ARGS, e),
             },
+            Msg::ImageAdd(ImageAddArgs { name, description, container }) => match self.vocab.add_image(&name, &description, &container) {
+                Ok(()) => {
+                    self.share_vocab();
+                    ok()
+                }
+                Err(e) => raise_msg(raise::BAD_ARGS, e),
+            },
             Msg::Vocab(a) => {
                 if self.vocab.merge(&a).unwrap_or(true) {
                     self.share_vocab();
@@ -689,6 +696,11 @@ impl Inner {
         }
         self.publish(id);
         if self.promises[id].phase.is_final() {
+            self.watchers.retain_mut(|w| {
+                let all = w.promises.is_empty();
+                w.promises.retain(|p| p != id);
+                all || !w.promises.is_empty()
+            });
             if let Some(b) = self.promises[id].batch.clone() {
                 self.learn_batch(&b);
             }

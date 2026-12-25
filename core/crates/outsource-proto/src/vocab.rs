@@ -2,7 +2,7 @@
 //! keys name what an offer's `resources` count instead of what a type describes: the seeded ones
 //! live in code, the ones added at run time in a file of their own beside the vocabulary, so the
 //! vocabulary file keeps the shape every build reads. The scoring presets are kept the same way:
-//! the seeded ones in code, the added ones in `presets.json`.
+//! the seeded ones in code, the added ones in `presets.json`. The ready images are in `images.json`.
 
 use crate::{PropSet, Resources, VocabArgs};
 use serde::{Deserialize, Serialize};
@@ -39,6 +39,17 @@ pub struct Preset {
     pub updated: u64,
 }
 
+/// A container image that offers name instead of spelling out its address.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Image {
+    pub description: String,
+    pub container: String,
+    /// Unix milliseconds of its last change; the newer one wins a merge.
+    #[serde(default)]
+    pub updated: u64,
+}
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
@@ -60,6 +71,7 @@ pub struct Vocab {
     marked: BTreeSet<String>,
     /// Presets added at run time.
     presets: BTreeMap<String, Preset>,
+    images: BTreeMap<String, Image>,
     file: Option<PathBuf>,
 }
 
@@ -83,7 +95,7 @@ const SUGGEST: usize = 3;
 impl Vocab {
     pub fn seeded() -> Vocab {
         let keys = SEED.iter().chain(&CONSUMABLES).map(|(k, d)| (k.to_string(), Property { description: d.to_string(), values: None, updated: 0 })).collect();
-        Vocab { keys, marked: BTreeSet::new(), presets: BTreeMap::new(), file: None }
+        Vocab { keys, ..Vocab::default() }
     }
 
     /// Loads `file`, and the consumable marks beside it, over the seed (its keys win), and saves
@@ -94,6 +106,7 @@ impl Vocab {
         }
         self.marked.extend(read_json::<BTreeSet<String>>(&marks_file(&file))?.unwrap_or_default());
         self.presets.extend(read_json::<BTreeMap<String, Preset>>(&presets_file(&file))?.unwrap_or_default());
+        self.images.extend(read_json::<BTreeMap<String, Image>>(&images_file(&file))?.unwrap_or_default());
         self.file = Some(file);
         Ok(())
     }
@@ -102,12 +115,12 @@ impl Vocab {
         let consumables: Vec<&String> = self.keys.keys().filter(|k| self.is_consumable(k)).collect();
         let mut presets = seeded_presets();
         presets.extend(self.presets.clone());
-        json!({ "properties": self.keys, "consumables": consumables, "presets": presets })
+        json!({ "properties": self.keys, "consumables": consumables, "presets": presets, "images": self.images })
     }
 
     /// The whole vocabulary as one entry or provider sends it to another.
     pub fn args(&self) -> VocabArgs {
-        VocabArgs { properties: self.keys.clone(), consumables: self.marked.clone(), presets: self.presets.clone() }
+        VocabArgs { properties: self.keys.clone(), consumables: self.marked.clone(), presets: self.presets.clone(), images: self.images.clone() }
     }
 
     /// The weights of preset `name`, seeded or added.
@@ -129,6 +142,19 @@ impl Vocab {
         self.save()
     }
 
+    /// Names the image at `container`, or points a name added before at another one.
+    pub fn add_image(&mut self, name: &str, description: &str, container: &str) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() || name.contains(|c: char| c.is_whitespace() || c == ':' || c == '/') {
+            return Err(format!("image name {name:?} must be one word with no ':' or '/'"));
+        }
+        if !container.contains("://") {
+            return Err(format!("container {container:?} must be a full address such as docker://quay.io/org/name:1.0"));
+        }
+        self.images.insert(name.into(), Image { description: description.into(), container: container.into(), updated: now_ms() });
+        self.save()
+    }
+
     pub fn keys(&self) -> &Properties {
         &self.keys
     }
@@ -140,11 +166,16 @@ impl Vocab {
     /// Joins `other` in: keys, values and consumable marks by union, a list closes an open key,
     /// the newer description wins. Returns whether anything changed.
     pub fn merge(&mut self, other: &VocabArgs) -> Result<bool, String> {
-        let before = (self.keys.clone(), self.marked.clone(), self.presets.clone());
+        let before = (self.keys.clone(), self.marked.clone(), self.presets.clone(), self.images.clone());
         for (name, theirs) in &other.presets {
             let newer = self.presets.get(name).is_none_or(|mine| (theirs.updated, &theirs.description) > (mine.updated, &mine.description));
             if newer && !seeded_presets().contains_key(name) && check_weights(&theirs.weights).is_ok() {
                 self.presets.insert(name.clone(), theirs.clone());
+            }
+        }
+        for (name, theirs) in &other.images {
+            if self.images.get(name).is_none_or(|mine| (theirs.updated, &theirs.container) > (mine.updated, &mine.container)) {
+                self.images.insert(name.clone(), theirs.clone());
             }
         }
         self.marked.extend(other.consumables.iter().filter(|k| !CONSUMABLES.iter().any(|c| c.0 == k.as_str())).cloned());
@@ -163,7 +194,7 @@ impl Vocab {
                 list.sort();
             }
         }
-        if (&self.keys, &self.marked, &self.presets) == (&before.0, &before.1, &before.2) {
+        if (&self.keys, &self.marked, &self.presets, &self.images) == (&before.0, &before.1, &before.2, &before.3) {
             return Ok(false);
         }
         self.save().map(|()| true)
@@ -204,12 +235,13 @@ impl Vocab {
             std::fs::write(&tmp, bytes)?;
             std::fs::rename(&tmp, path)
         };
-        let both = || -> std::io::Result<()> {
+        let all = || -> std::io::Result<()> {
             write(file, serde_json::to_vec_pretty(&self.keys)?)?;
             write(&marks_file(file), serde_json::to_vec_pretty(&self.marked)?)?;
-            write(&presets_file(file), serde_json::to_vec_pretty(&self.presets)?)
+            write(&presets_file(file), serde_json::to_vec_pretty(&self.presets)?)?;
+            write(&images_file(file), serde_json::to_vec_pretty(&self.images)?)
         };
-        both().map_err(|e| format!("vocabulary saved in memory only: {}: {e}", file.display()))
+        all().map_err(|e| format!("vocabulary saved in memory only: {}: {e}", file.display()))
     }
 
     /// Accepts a type whose keys are known and whose values are lowercase and in their key's list.
@@ -280,6 +312,11 @@ pub fn check_weights(weights: &BTreeMap<String, f64>) -> Result<(), String> {
 /// `presets.json` beside the vocabulary file.
 fn presets_file(vocab: &Path) -> PathBuf {
     vocab.with_file_name("presets.json")
+}
+
+/// `images.json` beside the vocabulary file.
+fn images_file(vocab: &Path) -> PathBuf {
+    vocab.with_file_name("images.json")
 }
 
 /// `consumables.json` beside the vocabulary file.
