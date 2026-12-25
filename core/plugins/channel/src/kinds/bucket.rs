@@ -426,6 +426,23 @@ mod tests {
         assert!(drive_plan("move", "lab", &json!({"path": "a"})).unwrap_err().message.contains("`to`"));
     }
 
+    /// The gateway refuses a call this plugin's manifest does not declare.
+    #[test]
+    fn every_social_verb_a_bucket_calls_is_declared() {
+        let plugin: toml::Table = include_str!("../../awm-plugin.toml").parse().unwrap();
+        let declared = plugin["calls"].as_array().unwrap().iter().find(|c| c.get("tool").and_then(|t| t.as_str()) == Some("social")).unwrap()["verbs"].as_array().unwrap();
+        let given = json!({"path": "a", "to": "b", "chat": "c"});
+        let mut called = vec!["tony_accounts", "buckets", "bucket_reconnect", "calendars"];
+        for browser in [true, false] {
+            called.extend(INBOX.iter().filter_map(|a| inbox_plan(a.name, "x", browser, &given).ok()).map(|p| p.0));
+        }
+        called.extend(DRIVE.iter().filter_map(|a| drive_plan(a.name, "x", &given).ok()).map(|p| p.0));
+        called.extend(CALENDAR.iter().filter_map(|a| calendar_plan(a.name, "x", &json!({})).ok()).map(|p| p.0));
+        for verb in called {
+            assert!(declared.iter().any(|d| d.as_str() == Some(verb)), "{verb} is called and not declared");
+        }
+    }
+
     #[test]
     fn each_calendar_action_reaches_its_social_verb_and_guests_are_refused() {
         let given = json!({"title": "Dinner", "start": "2027-01-02 18:30", "where": "", "event_id": "e1", "series": true, "limit": 5});
