@@ -121,7 +121,7 @@ class App {
   asking = $derived(new Set(this.open.filter((e) => e.waiting).map((e) => e.session)));
   running = $derived((this.work?.work ?? []).filter((w) => w.state === 'running'));
   sub = $derived(this.subs.at(-1) ?? null);
-  /** On a wide screen, a document takes the middle and the chat stands beside it. */
+  /** On a wide screen, a document takes all but the left column and the chat floats over it. */
   stage = $derived.by(() => {
     const s = this.sub;
     if (!this.desk || !s || s.kind === 'work') return false;

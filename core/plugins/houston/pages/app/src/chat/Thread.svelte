@@ -54,8 +54,12 @@
   let last = 0;
   function toEnd() {
     if (!box) return;
+    const was = box.scrollTop;
     box.scrollTop = box.scrollHeight;
     last = box.scrollTop;
+    // In the floating chat what is there slides up to make room for what is new.
+    const by = last - was;
+    if (app.stage && by > 0 && by < box.clientHeight) box.animate([{ transform: `translateY(${by}px)` }, { transform: 'none' }], { duration: 220, easing: 'ease-out' });
   }
 
   function toRow({ key, off = 0 }: { key?: string; off?: number }): boolean {

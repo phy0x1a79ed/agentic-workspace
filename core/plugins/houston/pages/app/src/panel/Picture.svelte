@@ -1,6 +1,6 @@
 <script lang="ts">
   // An image that zooms at the fingers, the wheel or a double tap, and pans while it is zoomed.
-  /** `onspot` gets a single tap, as shares of the image's width and height, and `mark` shows such a place. */
+  /** `onspot` gets a single tap, or at once a click with Alt held, as shares of the image's width and height. `mark` shows such a place. */
   let { src, alt, mark = null, onspot }: { src: string; alt: string; mark?: [number, number] | null; onspot?: (at: [number, number], img: HTMLImageElement) => void } = $props();
 
   const DOUBLE_MS = 300;
@@ -55,12 +55,14 @@
     if (!fingers.delete(e.pointerId) || fingers.size) return;
     held = false;
     if (e.type === 'pointercancel' || moved > TAP_PX) { tap.at = 0; return; }
+    const r = img.getBoundingClientRect(), at: [number, number] = [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height];
+    const spot = onspot && at.every((v) => v >= 0 && v <= 1) ? () => onspot(at, img) : null;
+    if (e.altKey) { spot?.(); return; }
     const again = e.timeStamp - tap.at < DOUBLE_MS && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 40;
     tap = { at: again ? 0 : e.timeStamp, x: e.clientX, y: e.clientY };
     clearTimeout(single);
     if (!again) {
-      const r = img.getBoundingClientRect(), at: [number, number] = [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height];
-      if (onspot && at.every((v) => v >= 0 && v <= 1)) single = setTimeout(() => onspot(at, img), DOUBLE_MS);
+      if (spot) single = setTimeout(spot, DOUBLE_MS);
       return;
     }
     if (scale > 1) place(1, 0, 0);
