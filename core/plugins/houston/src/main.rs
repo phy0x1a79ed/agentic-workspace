@@ -12,6 +12,7 @@ mod exhibits;
 mod exhibits_tool;
 mod facts;
 mod files;
+mod fixes;
 mod fleet;
 mod gate;
 mod handover;
@@ -23,6 +24,7 @@ mod seats;
 mod services;
 mod sessions;
 mod settings;
+mod sites;
 mod start;
 mod term;
 mod tree;
@@ -57,11 +59,13 @@ async fn main() -> anyhow::Result<()> {
         port: setting("AWM_HOUSTON_PORT", &PORT.to_string()).parse()?,
         approver: setting("AWM_APPROVER_ORIGIN", APPROVER).trim_end_matches('/').to_string(),
         secretary_seat: setting("AWM_HOUSTON_SECRETARY_SEAT", "secretary/main"),
+        support_seat: setting("AWM_HOUSTON_SUPPORT_SEAT", "awm/houston-support"),
     };
     let grant_key = awm_trust::grant::grant_key_env(std::env::var(awm_trust::grant::GRANT_KEY_ENV).ok()).map_err(anyhow::Error::msg)?;
     let state_dir = env.state_dir();
     std::fs::create_dir_all(&state_dir)?;
     let gate_config = gate::Config { host: settings.host.clone(), node: env.node.clone(), approver: settings.approver.clone(), grant_key, state_file: state_dir.join("sign-ins.json") };
+    let hidden = |project: &str, scope: &str| awm_plugin_sdk::privacy::hidden(project, Some(scope).filter(|s| !s.is_empty()));
     let fleet: Arc<dyn fleet::Fleet> = Arc::new(fleet::Mesh(hub.clone()));
     let app = Arc::new(App {
         node: env.node.clone(),
@@ -69,7 +73,7 @@ async fn main() -> anyhow::Result<()> {
         sessions: sessions::Sessions::new(fleet.clone(), Some(hub)),
         drafts: drafts::Drafts::new(&state_dir),
         events: Arc::new(events::Events::open(state_dir.join("events.json"))),
-        tree: tree::TreeCache::new(fleet.clone(), &env.node, &state_dir, Box::new(|project, scope| awm_plugin_sdk::privacy::hidden(project, Some(scope).filter(|s| !s.is_empty())))),
+        tree: tree::TreeCache::new(fleet.clone(), &env.node, &state_dir, Box::new(hidden)),
         web: web::Web::new(&state_dir, env.plugin_dir.as_deref()),
         live: live::Live::new(),
         prefs: settings::Prefs::open(state_dir.join("settings.json"))?,
@@ -79,6 +83,8 @@ async fn main() -> anyhow::Result<()> {
         seats: Default::default(),
         exhibits: exhibits::Exhibits::open(&state_dir),
         comments: comments::Comments::open(&state_dir),
+        fixes: fixes::Fixes::open(&state_dir),
+        sites: sites::Sites::new(&awm_proto::mesh::Paths::new(awm_plugin_sdk::config::awm_dir()).run(), Box::new(hidden)),
         fleet,
         settings,
     });
@@ -97,7 +103,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(async move { early.tree.get(http::DAYS_DEFAULT, &early.sessions.current(http::FRESH).await).await });
 
     let status = app.clone();
-    let service = exhibits_tool::register(basic::register(service, app.clone()), app.clone());
+    let service = fixes::register(exhibits_tool::register(basic::register(service, app.clone()), app.clone()), app.clone());
     service
         .verb("houston", "status", "Where Houston listens, which page version it serves, and whether each node answered last.", json!([]), move |_call: Call| {
             let app = status.clone();

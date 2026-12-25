@@ -21,6 +21,8 @@
   const groups = $derived([{ id: '', title: 'Questions and approvals', icon: icon('ask') }, ...(app.gallery?.groups ?? [])]);
   const at = $derived(Math.max(0, groups.findIndex((g) => g.id === app.group)));
   const group = $derived(groups[at]);
+  /** The gallery is on its way, and the group to show with it. */
+  const coming = $derived(!app.gallery && !app.galleryError && !!app.group);
   const cells = $derived(app.gallery?.exhibits.filter((x) => x.group === group.id) ?? []);
   const fresh = $derived(new Set(app.gallery?.exhibits.filter((x) => x.fresh).map((x) => x.group)));
   const age = (ms: number) => { const s = span(Date.now() - ms); return s.endsWith('s') ? 'now' : s; };
@@ -36,9 +38,16 @@
   const pad = $derived(loop ? 0 : (high - ROW) / 2);
   const topOf = (row: number) => pad + row * ROW + ROW / 2 - high / 2;
   const rowNow = () => Math.round((bar!.scrollTop + high / 2 - pad - ROW / 2) / ROW);
+  /** The group a tap sends the bar to, until the bar rests or a finger takes it. A refresh on the way must not lose it. */
+  let aimed: string | null = null;
+  function turnTo(row: number) {
+    if (row !== rowNow()) aimed = groups[row % groups.length].id;
+    bar!.scrollTo({ top: topOf(row), behavior: 'smooth' });
+  }
   // The open group stays in the middle when a group comes or the bar changes its size.
   $effect(() => {
     if (!bar || !high) return;
+    if (aimed !== null) return;
     middle = at;
     if (mod(rowNow(), groups.length) !== at || (loop && Math.floor(rowNow() / groups.length) !== 2)) bar.scrollTop = topOf(loop ? 2 * groups.length + at : at);
   });
@@ -47,12 +56,19 @@
     const n = groups.length;
     middle = mod(rowNow(), n);
     clearTimeout(settle);
-    settle = setTimeout(() => { app.group = groups[mod(rowNow(), n)]?.id ?? ''; if (loop) recentre(); }, SETTLE_MS);
+    settle = setTimeout(() => {
+      const row = mod(rowNow(), groups.length);
+      // A group that does not show here yet, or in this scope, stays the project's choice until the person turns to another.
+      if (aimed !== null) app.group = aimed;
+      else if (row !== at) app.group = groups[row].id;
+      aimed = null;
+      if (loop) recentre();
+    }, SETTLE_MS);
     if (loop && (bar.scrollTop < ROW || bar.scrollTop > bar.scrollHeight - high - ROW)) recentre();
   }
   /** Every copy looks the same, so the bar can go to the middle one unseen. */
   function recentre() { bar!.scrollTop += (2 - Math.floor(rowNow() / groups.length)) * groups.length * ROW; }
-  const show = () => { clearTimeout(hide); names = true; };
+  const show = () => { clearTimeout(hide); names = true; aimed = null; };
   const unshow = () => { clearTimeout(hide); hide = setTimeout(() => { names = false; }, NAMES_MS); };
   $effect(() => () => { clearTimeout(settle); clearTimeout(hide); });
 
@@ -83,7 +99,7 @@
     {#each { length: loop ? COPIES : 1 } as _, copy (copy)}
       {#each groups as g, i (g.id)}
         <button class="gi" class:on={i === middle} aria-label={g.title} aria-pressed={i === at} aria-hidden={loop && copy !== 2 ? true : undefined} tabindex={loop && copy !== 2 ? -1 : 0}
-          onclick={() => bar!.scrollTo({ top: topOf(copy * groups.length + i), behavior: 'smooth' })}>
+          onclick={() => turnTo(copy * groups.length + i)}>
           <i><svg viewBox="0 0 24 24" aria-hidden="true">{@html g.icon}</svg>{#if !g.id && app.waiting.length}<b class="bdg">{app.waiting.length}</b>{:else if fresh.has(g.id)}<b class="new"></b>{/if}</i><span>{g.title}</span>
         </button>
       {/each}
@@ -92,6 +108,7 @@
   </div>
   <i class="gmark"></i>
   <div class="gg" bind:this={box} use:pinch>
+    {#if !coming}
     <h3>{group.title}<button class="gz" aria-label={near ? 'Show the groups' : 'Hide the groups'} onclick={() => zoom(!near)}><Icon name={near ? 'minus' : 'plus'} /></button></h3>
     {#if !group.id}
       {#each asks as e (e.id)}
@@ -105,6 +122,7 @@
       {#each cells as x (x.id)}
         <button class="gc" disabled={!x.path} onclick={() => app.push({ kind: 'exhibit', ref: x.id })}><Cell {x} /><b>{x.title}</b><small>{x.path ? age(x.version ?? x.at) : 'Gone'}</small></button>
       {:else}<p class="note">This group is empty.</p>{/each}
+    {/if}
     {/if}
     {#if app.galleryError}<p class="note">{app.galleryError}</p>{/if}
   </div>

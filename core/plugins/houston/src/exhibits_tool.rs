@@ -10,15 +10,17 @@ use serde_json::{json, Value};
 
 use crate::basic::{caller, p, refusal, text};
 use crate::exhibits::{self, anywhere, change, checked_title, locate, on_node, open, place_of, Beside, Change, Exhibit, Held, Source};
-use crate::files::{piece_args, PIECE};
+use crate::files::{piece_args, refused, LIBRARIES, PIECE};
 use crate::fleet;
 use crate::http::App;
+use crate::sites::{address, named};
 use crate::util::{self, cut, new_id, now_ms, safe};
 
 const TOOL: &str = "exhibits";
 const TIMEOUT: Duration = Duration::from_secs(90);
 const LINES_MAX: usize = 100;
 const LINE_MAX: usize = 240;
+const MISSING_MAX: usize = 20;
 /// Texts read from the nodes at once.
 const AT_ONCE: usize = 8;
 /// Where a patch goes on the agent's node.
@@ -64,9 +66,16 @@ fn split(place: &str) -> (&str, Option<&str>) {
 /// Where the content is: a file of this node, or `project:group/title`.
 async fn source_of(app: &App, who: &Who, held: &Held, path: &str) -> Result<Source, String> {
     if path.starts_with('/') {
-        let given = Source::Node { node: who.node.clone(), path: path.into() };
-        let found = locate(app, held, [&given]).await.remove(0).ok_or_else(|| format!("no file at {path} on {}", who.node))?;
-        let source = held.scoped(path).or_else(|| held.scoped(&found.path)).unwrap_or(given);
+        let site = named(path).filter(|(plugin, page)| app.sites.get(plugin, page).is_some());
+        let given = match site {
+            Some((plugin, page)) => Source::Site { plugin: plugin.into(), page: page.into() },
+            None => Source::Node { node: who.node.clone(), path: path.into() },
+        };
+        let found = locate(app, held, [&given]).await.remove(0).ok_or_else(|| match named(path) {
+            Some(_) => format!("{path} is no live site on {}. The [[page]] in its plugin's manifest needs exhibit = [the functions the page calls]", app.node),
+            None => format!("no file at {path} on {}", who.node),
+        })?;
+        let source = if site.is_some() { given } else { held.scoped(path).or_else(|| held.scoped(&found.path)).unwrap_or(given) };
         if found.private && !held.private {
             return Err("that file is private, and this project's exhibits are not".into());
         }
@@ -80,12 +89,22 @@ async fn source_of(app: &App, who: &Who, held: &Held, path: &str) -> Result<Sour
     Ok(Source::Exhibit { project: other.project, exhibit: x.id })
 }
 
+/// What a page names that will not load in Houston. A page that cannot be read is presented all the same.
+async fn missing(app: &App, who: &Who, path: &str) -> Vec<String> {
+    let name = path.to_ascii_lowercase();
+    if !path.starts_with('/') || ![".html", ".htm", ".svg"].iter().any(|e| name.ends_with(e)) {
+        return vec![];
+    }
+    let page = on_node(app, &who.node, "text", json!({"path": path})).await.unwrap_or_default();
+    refused(page["text"].as_str().unwrap_or_default())
+}
+
 async fn present(app: &App, who: &Who, args: &Value) -> Answer {
     let path = need(args, "path")?;
     let held = who.open(app).await?;
     let source = source_of(app, who, &held, &path).await?;
     let (title, group, icon, near) = (text(args, "title"), text(args, "group"), text(args, "icon"), near(args));
-    who.change(app, move |held| {
+    let mut answer = who.change(app, move |held| {
         let mut change = Change::default();
         let was = held.tree.exhibits.iter().find(|x| x.source == source);
         let title = match (&title, was) {
@@ -100,13 +119,20 @@ async fn present(app: &App, who: &Who, args: &Value) -> Answer {
         change.expose.push(x.id.clone());
         Ok((change, json!({"ok": true, "id": x.id, "place": format!("{}/{}", group.title, x.title), "new": was.is_none()})))
     })
-    .await
+    .await?;
+    let missing = missing(app, who, &path).await;
+    if !missing.is_empty() {
+        answer["will_not_load"] = missing.iter().take(MISSING_MAX).map(|url| cut(url, LINE_MAX)).collect();
+        answer["fix"] = json!(format!("The exhibit is in the gallery, but its page reaches no other file and no network. Put these inside the file, pictures as data: addresses. A script, style or font of a public library may also come from {}.", LIBRARIES.join(" or ")));
+    }
+    Ok(answer)
 }
 
 fn path_of(source: &Source) -> String {
     match source {
         Source::Exhibit { project, exhibit } => format!("{project}:{exhibit}"),
         Source::Node { node, path } => format!("{node}:{path}"),
+        Source::Site { plugin, page } => address(plugin, page),
         Source::Scope { scope, path } => format!("{scope}: {path}"),
     }
 }
@@ -286,11 +312,13 @@ pub fn register(service: Service, app: Arc<App>) -> Service {
     let place = |desc: &str| s("place", true, desc);
     let new_icon = || s("icon", false, "A Tabler icon by its exact name. Needed when the group is new. Find one with icons.");
     let (before, after) = (|| s("before", false, "Put it right before this neighbour."), || s("after", false, "Put it right after this neighbour."));
-    let verbs: Vec<(&'static str, &str, Value)> = vec![
-        ("present", "Show a file in your project's gallery in Houston, or update what is there. Tony browses the gallery, and it outlives your session. \
+    let present = format!("Show a file in your project's gallery in Houston, or update what is there. Tony browses the gallery, and it outlives your session. \
 An exhibit is a link to the live file, so later edits of the file show by themselves. Presenting the same file again changes its title or group and adds no copy. \
-The exhibit goes to the top of its group, and your scope shows it. awm writes it as a small file under exhibits/ in your checkout: commit that with your work. Returns its id and its place.",
-         json!([s("path", true, "Absolute path of the file on your machine, in any scope. Or project:group/title for an exhibit of another project."), s("title", false, "Its name. Required when it is new."), s("group", false, "The group it goes in, such as Figures. Required when it is new."), new_icon(), before(), after()])),
+The exhibit goes to the top of its group, and your scope shows it. awm writes it as a small file under exhibits/ in your checkout: commit that with your work. \
+An HTML page must hold its pictures and data inside the file, and may load libraries from {} alone. The answer names what will not load. Returns its id and its place.", LIBRARIES.join(" and "));
+    let verbs: Vec<(&'static str, &str, Value)> = vec![
+        ("present", &present,
+         json!([s("path", true, "Absolute path of the file on your machine, in any scope. Or project:group/title for an exhibit of another project. Or /p/<plugin>/<page> for a plugin's live page with its own backend, on Houston's machine."), s("title", false, "Its name. Required when it is new."), s("group", false, "The group it goes in, such as Figures. Required when it is new."), new_icon(), before(), after()])),
         ("ls", "List the groups, and the exhibits your scope shows.", json!([s("group", false, "Only this group."), everything()])),
         ("find", "Find exhibits by words of their title, group or path.", json!([s("query", true, "Every word has to be there."), everything()])),
         ("grep", "Search the text of the exhibits' files with a regular expression.", json!([s("pattern", true, ""), s("place", false, "Only this exhibit or group."), p("ignore_case", "boolean", false, ""), everything()])),
@@ -452,6 +480,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_live_site_is_an_exhibit_that_opens_with_the_browsers_ticket() {
+        let (site, disk) = rig();
+        crate::sites::tests::listed(site.state.path());
+        let document = site.state.path().join("www/index.html").to_string_lossy().into_owned();
+        disk.lock().unwrap().files.insert(document, ("page".into(), 7));
+        let show = |path: &str| json!({"path": path, "title": "Beds", "group": "Tools", "icon": "flask"});
+        assert!(does(&site, A, "present", show("/p/garden/admin")).await.unwrap_err().contains("exhibit ="));
+        does(&site, A, "present", show("/p/garden/beds")).await.unwrap();
+        let x = gallery(&site, A).await["exhibits"][0].clone();
+        assert_eq!((&x["path"], &x["version"]), (&json!("/p/garden/beds"), &json!(7)));
+        assert_eq!(ask(&site, Method::GET, x["site"].as_str().unwrap(), &Default::default(), HOST, "").await.0, StatusCode::OK, "with no cookie");
+        assert_eq!(does(&site, A, "ls", json!({})).await.unwrap()["exhibits"][0]["source"], json!("/p/garden/beds"));
+        let pages = site.state.path().join("pages.json");
+        std::fs::write(&pages, std::fs::read_to_string(&pages).unwrap().replace("plot", "secret")).unwrap();
+        assert!(does(&site, B, "present", show("/p/garden/beds")).await.unwrap_err().contains("private"));
+    }
+
+    #[tokio::test]
     async fn an_exhibit_outlives_its_scope_and_its_id_outlives_a_rename() {
         let (site, disk) = rig();
         let made = does(&site, A, "present", json!({"path": "/p/a/plot.png", "title": "Growth", "group": "Figures", "icon": "chart-line"})).await.unwrap();
@@ -492,8 +538,11 @@ mod tests {
 
     #[tokio::test]
     async fn another_projects_exhibit_opens_and_a_private_one_is_not_named() {
-        let (site, _) = rig();
-        does(&site, Q, "present", json!({"path": "/q/dev/map.html", "title": "Map", "group": "Maps", "icon": "map"})).await.unwrap();
+        let (site, disk) = rig();
+        let map = || json!({"path": "/q/dev/map.html", "title": "Map", "group": "Maps", "icon": "map"});
+        assert_eq!(does(&site, Q, "present", map()).await.unwrap().get("will_not_load"), None);
+        disk.lock().unwrap().files.get_mut("/q/dev/map.html").unwrap().0 = "<img src=tiles.png>".into();
+        assert_eq!(does(&site, Q, "present", map()).await.unwrap()["will_not_load"], json!(["tiles.png"]), "it is presented, and the agent hears what is missing");
         does(&site, A, "present", json!({"path": "q:maps/map", "title": "Their map", "group": "Figures", "icon": "flask"})).await.unwrap();
         assert_eq!(gallery(&site, A).await["exhibits"][0]["path"], json!("/q/dev/map.html"));
         for path in ["q:maps/none", "secret:any/thing", "nowhere:a/b"] {

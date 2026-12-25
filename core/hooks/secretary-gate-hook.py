@@ -23,8 +23,9 @@ DRAFTS = (
 )
 GATE = "This is your gate. Ask Tony."
 
-# Where each verb may still reach beyond the secretary's own seat: drafts, sessions, a browser, Tony's drive.
-REACHES = {"post": {"inbox", "peer", "browser"}, "patch": {"drive"}}
+# Where each verb may still reach beyond the secretary's own seat: drafts, sessions, a browser, Tony's drive
+# and the events of his own calendar, which take no guests.
+REACHES = {"post": {"inbox", "peer", "browser", "calendar"}, "patch": {"drive", "calendar"}}
 OPENS_TO_PEOPLE = {"bot", "room", "site", "machine"}
 SOCIAL_SENDS = {"send", "react", "forward", "chat_patch"}
 

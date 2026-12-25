@@ -4,7 +4,7 @@
 //! is down.
 
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -125,7 +125,8 @@ impl PluginPages {
     }
 
     async fn file(&self, page: &Page, plugin: &str, name: &str, path: &str) -> Response {
-        if path.split('/').any(|seg| seg == "..") {
+        // `join` drops the folder for an absolute path, so one that starts with `/` leaves it like a `..`.
+        if path.contains('\0') || !Path::new(path).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
             return text(400, "bad path");
         }
         let is = |f: &Path, dir: bool| {

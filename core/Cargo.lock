@@ -1080,6 +1080,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite 0.26.2",
+ "toml",
  "tracing",
 ]
 
@@ -1213,6 +1214,7 @@ dependencies = [
  "async-trait",
  "awm-icons",
  "awm-plugin-sdk 0.4.0",
+ "awm-proto 0.4.0",
  "awm-trust 0.4.0",
  "axum",
  "base64 0.22.1",

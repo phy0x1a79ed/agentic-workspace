@@ -1,16 +1,18 @@
-//! Tony's own mail, chats and drives, read, drafted and staged, never sent.
+//! Tony's own mail, chats, drives and calendar, read, drafted and staged, never sent.
 //!
-//! channel's `inbox` and `drive` kinds are the only callers, and each call carries the calling
+//! channel's `inbox`, `drive` and `calendar` kinds are the only callers, and each call carries the calling
 //! session's token. [`admit`] gates every verb on that session's trust: untrusted is refused,
 //! trusted (a trusted seat included) is served, and a cooperative session may read and add to
 //! the lab drives (`cooperative = true`) as it is, and reach the rest once Tony approves a grant
 //! for it, with [`NOTICE`] on each reply. No verb sends: Gmail takes a draft and a chat site
-//! takes staged files, which Tony sends himself.
+//! takes staged files, which Tony sends himself, and a calendar write reaches nobody but him.
 
 pub mod buckets;
+pub mod calendar;
 pub mod chat;
 pub mod config;
 pub mod gmail;
+pub mod google;
 pub mod slack;
 pub mod tab;
 pub mod verbs;
@@ -28,11 +30,11 @@ use serde_json::{json, Value};
 pub use verbs::Own;
 
 /// The verbs this module serves, as social's manifest names them.
-pub const VERBS: [&str; 20] = [
+pub const VERBS: [&str; 25] = [
     "tony_accounts", "tony_channels", "tony_fetch", "tony_search", "tony_download", "tony_draft",
     "tony_chat_read", "tony_chat_download", "tony_chat_stage", "buckets", "bucket_ls", "bucket_stat",
     "bucket_mkdir", "bucket_get", "bucket_put", "bucket_rm", "bucket_mv", "bucket_cp", "bucket_search",
-    "bucket_reconnect",
+    "bucket_reconnect", "calendars", "calendar_events", "calendar_add", "calendar_change", "calendar_reconnect",
 ];
 
 /// One of Tony's accounts, read on demand. No account has a send.
@@ -58,9 +60,9 @@ pub use awm_plugin_sdk::privacy::CONFIDENTIAL as NOTICE;
 /// The grant a cooperative session needs, one session at a time.
 pub const GATE: &str = "tony_accounts";
 
-/// Tony's mail, chats and drives for one cooperative session, for 24 hours.
+/// Tony's mail, chats, drives and calendar for one cooperative session, for 24 hours.
 pub fn session_grants(approver: Arc<dyn Approver>, store: Option<PathBuf>) -> SessionGrants {
-    SessionGrants::load(session_grant::Gate { gate: GATE, minutes: 24 * 60, what: "your mail, chats and drives, confidential to that session" }, approver, store)
+    SessionGrants::load(session_grant::Gate { gate: GATE, minutes: 24 * 60, what: "your mail, chats, drives and calendar, confidential to that session" }, approver, store)
 }
 
 /// The verbs a cooperative session holds on a lab drive with no grant: read and add, never
@@ -116,7 +118,7 @@ fn confidential(out: Value) -> Value {
 pub async fn dispatch(own: Arc<Own>, grants: Arc<SessionGrants>, name: &str, call: Call) -> std::result::Result<Value, VerbError> {
     let (granted, lab) = match admit(&own, &grants, name, &call).await? {
         Gate::Served => (false, false),
-        Gate::Granted if name == "bucket_reconnect" => return Err(permission("only a trusted session signs one of Tony's drives in again")),
+        Gate::Granted if name.ends_with("_reconnect") => return Err(permission("only a trusted session signs one of Tony's accounts in again")),
         Gate::Granted => (true, false),
         Gate::Lab => (false, true),
         Gate::Pending(v) => return Ok(v),
@@ -152,6 +154,11 @@ async fn route(own: &Own, name: &str, call: Call, lab: bool) -> std::result::Res
         "bucket_cp" => own.bucket_cp(call).await,
         "bucket_reconnect" => own.bucket_reconnect(call).await,
         "bucket_search" => own.bucket_search(call).await,
+        "calendars" => own.calendars_verb(probe(&call)).await,
+        "calendar_events" => own.calendar_events(call).await,
+        "calendar_add" => own.calendar_add(call).await,
+        "calendar_change" => own.calendar_change(call).await,
+        "calendar_reconnect" => own.calendar_reconnect(call).await,
         other => Err(unsupported(format!("no handler for {other}"))),
     }
 }

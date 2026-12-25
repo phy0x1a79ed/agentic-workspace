@@ -172,6 +172,18 @@ impl Gate {
         own.then_some(browser).ok_or(Refusal::Origin)
     }
 
+    /// What stands for this browser's sign-in on the path of `what`, where no cookie arrives. It ends with the sign-in,
+    /// and nothing keeps it: each check works it out again.
+    pub fn ticket(&self, browser: &Browser, what: &str) -> String {
+        digest(&format!("{what}\n{}", browser.id))
+    }
+
+    /// Whether `ticket` is a signed-in browser's for `what`. Digests are compared, so the time taken says nothing.
+    pub fn admits(&self, ticket: &str, what: &str) -> bool {
+        let (now, given) = ((self.clock)(), digest(ticket));
+        self.state().sessions.iter().any(|(id, until)| *until > now && digest(&digest(&format!("{what}\n{id}"))) == given)
+    }
+
     /// Revoke just this browser before expiring its cookie.
     pub fn sign_out(&self, browser: &Browser) -> Result<String, Refusal> {
         let mut state = self.state();

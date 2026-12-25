@@ -30,9 +30,17 @@ const ORDER: Status[] = ['Needs you', 'Error', 'Active', 'Standby'];
 
 /** `asking` holds the sessions with a question for Tony. Lines that wait with no agent to take them need him too. */
 export function statusOf(r: SeatRow, asking: Set<string>, nowS = Date.now() / 1000): Status {
-  if ((r.session_id && asking.has(r.session_id)) || (r.queued > 0 && !r.session_id)) return 'Needs you';
+  if (r.asking || (r.session_id && asking.has(r.session_id)) || (r.queued > 0 && !r.session_id)) return 'Needs you';
   if (r.held || (r.breaker?.hold_until ?? 0) > nowS) return 'Error';
   return r.state === 'occupied' || r.state === 'starting' ? 'Active' : 'Standby';
+}
+
+/** Why the seat's agent has not taken a line yet, or nothing once it has them all. */
+export function holdOf(r: SeatRow | undefined): string {
+  if (!r?.waiting?.length) return '';
+  if (r.asking) return `Held by a question in its terminal: ${r.asking}`;
+  if ((r.breaker?.hold_until ?? 0) > Date.now() / 1000 || r.held) return 'Held: its agent could not start';
+  return r.state === 'occupied' ? 'Waiting to be delivered' : 'Waking up…';
 }
 
 export interface Seated { row: SeatRow; status: Status; place: Place }

@@ -49,6 +49,10 @@ export interface SeatRow {
   breaker: { hold_until: number } | null;
   /** The last line into the seat. Its agent's replies are only in its transcript. */
   last_line: { who: string; text: string; at: number } | null;
+  /** The person's lines that the agent has not taken yet, oldest first. */
+  waiting?: { text: string; dictated: boolean }[];
+  /** The question open in the agent's terminal, which holds the lines back. */
+  asking?: string | null;
 }
 export interface ImageRef { ref: string; mime: string }
 
@@ -120,6 +124,7 @@ export type LivePush =
   | ({ t: 'conv'; node: string; id: string } & Omit<ConvPage, 'start'>)
   | { t: 'stale'; node: string; id: string }
   | { t: 'events'; open: EventEntry[] }
+  | { t: 'fixes' }
   | { t: 'exhibits'; node: string; project: string; scope: string };
 
 export interface Selected { node: string; id: string }
@@ -168,7 +173,8 @@ export interface Work {
   can_stop: boolean;
 }
 
-export interface WorkList { todos: Todo[]; work: Work[] }
+/** `earlier` holds the finished lists that a newer one replaced, newest first. Only Claude Code keeps them. */
+export interface WorkList { todos: Todo[]; earlier?: Todo[][]; work: Work[] }
 export interface WorkOutput { text: string; end: string; done: boolean; skipped: boolean }
 
 // --- Exhibits ------------------------------------------------------------------------------
@@ -177,12 +183,17 @@ export interface WorkOutput { text: string; end: string; done: boolean; skipped:
 export interface Exhibit {
   id: string; title: string; group: string; place: string; at: number;
   node: string | null; path: string | null; version: number | null; size: number | null; fresh: boolean;
+  /** Where a live site opens. Its `path` is then the page's address. */
+  site?: string | null;
 }
 /** `icon` is the inside of an SVG 24 by 24. */
 export interface ExhibitGroup { id: string; title: string; icon: string }
 export interface Gallery { project: string | null; scope: string | null; groups: ExhibitGroup[]; exhibits: Exhibit[] }
 /** A place in a file that a person points at: the words there, and the spot as data for the agent. */
 export interface Pick { quote: string; spot: Record<string, unknown>; picture?: string | null }
+
+/** Tony's comment on Houston itself, and where its fix stands. */
+export interface Fix { id: string; at: number; changed_at: number; text: string; quote: string; stage: 'sent' | 'fixing' | 'live' | 'waiting' | 'done'; note: string; delivered: boolean }
 
 // --- Systems ---------------------------------------------------------------------------------
 

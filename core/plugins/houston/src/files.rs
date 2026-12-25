@@ -4,12 +4,14 @@
 //! origin holds the sign-in, so no served file may run there: a file leaves as an image the page may show, as a download
 //! that no browser runs, or as a sealed page, which runs in an origin of its own.
 
-use std::sync::Arc;
+use std::collections::BTreeSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderMap, HeaderValue};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, MethodRouter};
 use axum::{Json, Router};
@@ -17,6 +19,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use futures_util::future::BoxFuture;
 use futures_util::StreamExt;
+use regex::Regex;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -149,6 +152,7 @@ fn pieces(app: Arc<App>, headers: HeaderMap, node: String, path: String) -> Piec
 /// `head`, which stands for the first `sent` bytes of the file, and then the rest as the browser takes it.
 fn whole(head: Vec<u8>, sent: u64, size: u64, piece: Piece) -> Response {
     let length = head.len() as u64 + size.saturating_sub(sent);
+    // Compression polls once more after the end, which an unfused unfold answers with a panic that cuts the page short.
     let mut res = Body::from_stream(futures_util::stream::unfold((Some(head), sent, piece), move |(held, offset, piece)| async move {
         if let Some(head) = held {
             return Some((Ok(Bytes::from(head)), (None, offset, piece)));
@@ -160,44 +164,141 @@ fn whole(head: Vec<u8>, sent: u64, size: u64, piece: Piece) -> Response {
             Ok((_, bytes)) if !bytes.is_empty() => { let next = offset + bytes.len() as u64; Some((Ok(Bytes::from(bytes)), (None, next, piece))) }
             _ => Some((Err(std::io::Error::other("the file changed while it was sent")), (None, size, piece))),
         }
-    }))
+    }).fuse())
     .into_response();
     res.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from(length));
     res
 }
 
-async fn raw(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<String>, Query(q): Query<RawQuery>) -> Result<Response, ApiError> {
+/// The mark of a file's version, which changes too when Houston's own part of a sealed page does.
+pub fn mark(file: &Value) -> Option<HeaderValue> {
+    static OURS: LazyLock<u64> = LazyLock::new(|| {
+        let mut hash = DefaultHasher::new();
+        (SPOTS, SEALED, SEAL.as_str()).hash(&mut hash);
+        hash.finish()
+    });
+    // Weak, because compression changes the bytes and not the mark.
+    HeaderValue::from_str(&format!("W/\"{:x}-{:x}-{:x}\"", file["mtime"].as_i64()?, file["size"].as_u64()?, *OURS)).ok()
+}
+
+/// The headers of a served file. An answer without content carries them too, because a browser
+/// replaces the headers it keeps, and a page kept without its policy would run unsealed.
+fn dress(res: &mut Response, file: &Value, policy: &'static str) {
+    let h = res.headers_mut();
+    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(policy));
+    h.insert("cross-origin-resource-policy", HeaderValue::from_static("same-origin"));
+    if let Some(mark) = mark(file) {
+        h.insert(header::ETAG, mark);
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+    }
+}
+
+/// The answer without content, when the browser holds this version of the file.
+async fn unchanged(app: &App, headers: &HeaderMap, node: &str, path: &str, policy: &'static str) -> Option<Response> {
+    let held = headers.get(header::IF_NONE_MATCH)?;
+    let file = ask(app, node, "raw", json!({"path": path, "offset": 0, "len": 1})).await.ok()?;
+    let mut res = (mark(&file)? == *held).then(|| StatusCode::NOT_MODIFIED.into_response())?;
+    dress(&mut res, &file, policy);
+    Some(res)
+}
+
+/// Answer with a file: unchanged when the browser holds this version, else whole. `render` makes the start of the answer
+/// from the file's first piece, with the headers that say what it is.
+async fn serve(app: Arc<App>, headers: HeaderMap, node: String, path: Option<String>, policy: &'static str, render: impl FnOnce(&Value, Vec<u8>) -> (Vec<u8>, HeaderMap)) -> Result<Response, ApiError> {
     app.reader(&headers)?;
     serving(&app, &node)?;
-    let piece = pieces(app, headers, node, path_arg(q.path)?);
-    let (first, bytes) = piece(0).await?;
-    let size = first["size"].as_u64().unwrap_or(bytes.len() as u64);
-    let image = image_type(&bytes).filter(|_| !matches!(q.download.as_deref(), Some("1" | "true")));
-    let sent = bytes.len() as u64;
-    let mut res = whole(bytes, sent, size, piece);
-    let name = first["name"].as_str().unwrap_or("file");
-    let h = res.headers_mut();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(image.unwrap_or("application/octet-stream")));
-    if let Ok(v) = HeaderValue::from_str(&disposition(image.is_some(), name)) {
-        h.insert(header::CONTENT_DISPOSITION, v);
+    let path = path_arg(path)?;
+    if let Some(res) = unchanged(&app, &headers, &node, &path, policy).await {
+        return Ok(res);
     }
-    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox; default-src 'none'"));
-    h.insert("cross-origin-resource-policy", HeaderValue::from_static("same-origin"));
+    let piece = pieces(app, headers, node, path);
+    let (file, bytes) = piece(0).await?;
+    let sent = bytes.len() as u64;
+    let (head, kind) = render(&file, bytes);
+    let mut res = whole(head, sent, file["size"].as_u64().unwrap_or(sent), piece);
+    res.headers_mut().extend(kind);
+    dress(&mut res, &file, policy);
     Ok(res)
 }
 
+async fn raw(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<String>, Query(q): Query<RawQuery>) -> Result<Response, ApiError> {
+    let download = matches!(q.download.as_deref(), Some("1" | "true"));
+    serve(app, headers, node, q.path, "sandbox; default-src 'none'", |file, bytes| {
+        let image = image_type(&bytes).filter(|_| !download);
+        let mut kind = HeaderMap::from_iter([(header::CONTENT_TYPE, HeaderValue::from_static(image.unwrap_or("application/octet-stream")))]);
+        if let Ok(v) = HeaderValue::from_str(&disposition(image.is_some(), file["name"].as_str().unwrap_or("file"))) {
+            kind.insert(header::CONTENT_DISPOSITION, v);
+        }
+        (bytes, kind)
+    })
+    .await
+}
+
+/// Where a sealed page may get scripts, styles and fonts from: two hosts that serve nothing but published libraries.
+pub const LIBRARIES: [&str; 2] = ["https://cdn.plot.ly", "https://cdnjs.cloudflare.com"];
+
 /// The policy of a sealed page. `sandbox` with no `allow-same-origin` gives it an origin of its own wherever it opens, so it
-/// holds none of Houston's cookies or storage, and it reaches no network.
-const SEAL: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: data:; \
-style-src 'unsafe-inline' data: blob:; img-src data: blob:; font-src data:; media-src data: blob:; worker-src blob:; \
-connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
+/// holds none of Houston's cookies or storage. It reaches no network but [`LIBRARIES`]. [`refused`] must agree with it.
+static SEAL: LazyLock<String> = LazyLock::new(|| {
+    let libraries = LIBRARIES.join(" ");
+    format!(
+        "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: data: {libraries}; \
+         style-src 'unsafe-inline' data: blob: {libraries}; img-src data: blob:; font-src data: {libraries}; media-src data: blob:; worker-src blob:; \
+         connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'"
+    )
+});
+
+/// The addresses in an HTML or SVG page that [`SEAL`] refuses. It sees what the markup names, and not what a script loads.
+pub fn refused(page: &str) -> Vec<String> {
+    static HIDDEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<!--.*?-->|(<script\b[^>]*>).*?</script>").expect("valid regex"));
+    static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?is)<([a-z]+)\b((?:"[^"]*"|'[^']*'|[^>"'])*)>"#).expect("valid regex"));
+    static ATTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?is)(?:^|[\s"'])([a-z:]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))"#).expect("valid regex"));
+    static STYLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<style\b[^>]*>(.*?)</style>").expect("valid regex"));
+    static CSS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)(?:@import\s+(?:url\()?|url\()\s*["']?([^"')\s;]+)"#).expect("valid regex"));
+    let inside = |url: &str| ["data:", "blob:", "#", "about:"].iter().any(|p| url.get(..p.len()).is_some_and(|u| u.eq_ignore_ascii_case(p)));
+    let library = |url: &str| {
+        let url = url.strip_prefix("https:").unwrap_or(url);
+        LIBRARIES.iter().any(|l| url.strip_prefix(&l["https:".len()..]).is_some_and(|rest| rest.starts_with('/')))
+    };
+    let mut found = BTreeSet::new();
+    let mut check = |url: &str, code: bool| {
+        let url = url.trim();
+        if !url.is_empty() && !inside(url) && !(code && library(url)) {
+            found.insert(url.to_string());
+        }
+    };
+    let page = HIDDEN.replace_all(page, "$1");
+    let mut css: Vec<String> = STYLE.captures_iter(&page).map(|c| c[1].to_string()).collect();
+    for tag in TAG.captures_iter(&page) {
+        let attrs: Vec<(String, &str)> = ATTR.captures_iter(tag.get(2).map_or("", |m| m.as_str())).map(|a| (a[1].to_ascii_lowercase(), a.get(2).or(a.get(3)).or(a.get(4)).map_or("", |m| m.as_str()))).collect();
+        let get = |name: &str| attrs.iter().find(|(n, _)| n == name).map(|(_, v)| *v);
+        css.extend(get("style").map(str::to_string));
+        let (names, code): (&[&str], bool) = match tag[1].to_ascii_lowercase().as_str() {
+            "script" => (&["src", "href", "xlink:href"], true),
+            "link" if get("rel").is_some_and(|r| r.to_ascii_lowercase().contains("stylesheet")) => (&["href"], true),
+            "img" | "video" | "audio" | "source" | "track" | "iframe" | "embed" | "input" => (&["src", "poster"], false),
+            "object" => (&["data"], false),
+            "image" => (&["href", "xlink:href"], false),
+            _ => continue,
+        };
+        names.iter().filter_map(|n| get(n)).for_each(|url| check(url, code));
+    }
+    for sheet in &css {
+        for c in CSS.captures_iter(sheet) {
+            // A font may come from a library's host and a picture may not. The address alone does not tell which it is.
+            check(&c[1], true);
+        }
+    }
+    found.into_iter().collect()
+}
+
 /// Houston's part of a sealed page: it tells the page around it which spot the person picked. Houston's own page imports
 /// the first file as a module.
 const SPOTS: &str = include_str!("../pages/app/src/lib/spots.js");
 const SEALED: &str = include_str!("sealed.js");
 
 /// The head of a sealed page: Houston's script goes right after the doctype, which must stay first. An SVG becomes a page.
-fn sealed_head(bytes: Vec<u8>, svg: bool) -> Vec<u8> {
+pub fn sealed_head(bytes: Vec<u8>, svg: bool) -> Vec<u8> {
     let script = format!("<script>(() => {{'use strict';\n{}{SEALED}}})();</script>", SPOTS.replace("export ", ""));
     let start = bytes.iter().position(|b| !b.is_ascii_whitespace() && ![0xef, 0xbb, 0xbf].contains(b)).unwrap_or(0);
     let starts = |at: usize, tag: &str| bytes.get(at..at + tag.len()).is_some_and(|b| b.eq_ignore_ascii_case(tag.as_bytes()));
@@ -213,19 +314,9 @@ fn sealed_head(bytes: Vec<u8>, svg: bool) -> Vec<u8> {
 
 /// An HTML or SVG file as a page that runs, sealed off from Houston.
 async fn sealed(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<String>, Query(q): Query<PathQuery>) -> Result<Response, ApiError> {
-    app.reader(&headers)?;
-    serving(&app, &node)?;
-    let path = path_arg(q.path)?;
-    let svg = path.to_ascii_lowercase().ends_with(".svg");
-    let piece = pieces(app, headers, node, path);
-    let (first, bytes) = piece(0).await?;
-    let (sent, size) = (bytes.len() as u64, first["size"].as_u64().unwrap_or(bytes.len() as u64));
-    let mut res = whole(sealed_head(bytes, svg), sent, size, piece);
-    let h = res.headers_mut();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
-    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(SEAL));
-    h.insert("cross-origin-resource-policy", HeaderValue::from_static("same-origin"));
-    Ok(res)
+    let svg = q.path.as_deref().is_some_and(|p| p.to_ascii_lowercase().ends_with(".svg"));
+    let html = HeaderMap::from_iter([(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"))]);
+    serve(app, headers, node, q.path, &SEAL, |_, bytes| (sealed_head(bytes, svg), html)).await
 }
 
 #[derive(Deserialize)]
@@ -274,7 +365,7 @@ async fn upload(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Pat
 #[cfg(test)]
 mod tests {
     use axum::body::to_bytes;
-    use axum::http::{Method, Request, StatusCode};
+    use axum::http::{Method, Request};
     use tower::ServiceExt;
 
     use super::*;
@@ -372,7 +463,7 @@ mod tests {
 
     /// The page's origin holds the sign-in. Without the seal, any HTML an agent writes could act as Tony.
     #[tokio::test]
-    async fn a_sealed_page_runs_in_an_origin_of_its_own_and_reaches_no_network() {
+    async fn a_sealed_page_runs_in_an_origin_of_its_own_and_reaches_no_network_but_two_library_hosts() {
         let site = site();
         let html = b"<!DOCTYPE html><script>go()</script>";
         for (name, bytes, starts) in [("a.html", html.as_slice(), "<!DOCTYPE html><script>"), ("b.html", b"<p>x</p>", "<script>"), ("c.svg", b"<?xml version='1.0'?><svg></svg>", "<!doctype html>")] {
@@ -386,11 +477,64 @@ mod tests {
             for rule in ["default-src 'none'", "connect-src 'none'", "form-action 'none'", "base-uri 'none'", "frame-ancestors 'self'"] {
                 assert!(policy.contains(&rule), "{rule}");
             }
-            assert!(!policy.iter().any(|r| r.contains("http") || (r.contains("'self'") && !r.starts_with("frame-ancestors"))), "{policy:?}");
+            assert!(!policy.iter().any(|r| r.contains("'self'") && !r.starts_with("frame-ancestors")), "{policy:?}");
+            for rule in &policy {
+                let hosts: Vec<&str> = rule.split(' ').filter(|w| w.contains('.') || w.contains("//") || w.contains('*')).collect();
+                let code = ["script-src ", "style-src ", "font-src "].iter().any(|r| rule.starts_with(r));
+                assert_eq!(hosts, if code { vec!["https://cdn.plot.ly", "https://cdnjs.cloudflare.com"] } else { vec![] }, "{rule}");
+            }
             assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
         }
+        let mut zipped = site.signed_in.clone();
+        zipped.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+        site.fake.script("mizar", "raw", vec![Ok(piece(html, html.len(), "a.html"))]);
+        let (_, h, body) = get_raw(&site, "/api/files/mizar/sealed?path=~/a.html", &zipped).await;
+        assert!(h[header::CONTENT_ENCODING] == "gzip" && body.len() > 18, "a browser asks for compression, and the page comes whole");
         let (_, h, _) = ask(&site, Method::GET, "/api/me", &site.signed_in, HOST, "").await;
         assert!(h[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains("frame-src 'self' https://auth.example.test;"), "the page may frame it");
+    }
+
+    #[test]
+    fn a_page_is_checked_for_addresses_that_the_seal_refuses() {
+        let page = r##"<!doctype html><link rel="icon" href="fav.ico"><link rel=stylesheet href=main.css>
+            <link rel="stylesheet" href="https://cdnjs.cloudflare.com/x.css"><script src="https://cdn.plot.ly/plotly-3.0.0.min.js" integrity="sha256-x" crossorigin="anonymous"></script>
+            <script src="//cdn.plot.ly/a.js"></script><script src="https://cdn.plot.ly.evil.test/a.js"></script><script>const t = '<img src="made.png">';</script>
+            <!-- <img src="old.png"> --><img alt="a > b" data-src="lazy.png" src='pics/a.png'><img src="data:image/png;base64,AA"><img src="https://cdn.plot.ly/logo.png">
+            <video poster="p.jpg" src="blob:x"></video><a href="https://example.test">out</a><use href="#mark"/>
+            <style>@import "print.css"; @font-face { src: url(https://cdnjs.cloudflare.com/f.woff2) } p { background: url('bg.png') }</style><p style="background:url(in.png);fill:url(#g)">see url(no.png)</p>"##;
+        assert_eq!(refused(page), ["bg.png", "https://cdn.plot.ly.evil.test/a.js", "https://cdn.plot.ly/logo.png", "in.png", "main.css", "p.jpg", "pics/a.png", "print.css"]);
+        assert_eq!(refused(r#"<svg><image xlink:href="photo.jpg"/></svg>"#), ["photo.jpg"]);
+    }
+
+    #[tokio::test]
+    async fn a_browser_that_holds_this_version_gets_no_content_and_the_same_policy() {
+        let site = site();
+        let version = |at: i64| {
+            let mut file = piece(b"<p>x</p>", 8, "a.html");
+            file["mtime"] = json!(at);
+            file
+        };
+        for route in ["raw", "sealed"] {
+            let uri = format!("/api/files/mizar/{route}?path=~/a.html");
+            say(&site, "raw", version(5));
+            let (_, first, _) = get_raw(&site, &uri, &site.signed_in).await;
+            assert_eq!(first[header::CACHE_CONTROL], "private, no-cache");
+            let mut held = site.signed_in.clone();
+            held.insert(header::IF_NONE_MATCH, first[header::ETAG].clone());
+            held.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+            site.fake.calls.lock().unwrap().clear();
+            let (status, h, body) = get_raw(&site, &uri, &held).await;
+            assert_eq!((status, body.len()), (StatusCode::NOT_MODIFIED, 0), "{route}");
+            for name in [header::ETAG, header::CACHE_CONTROL, header::CONTENT_SECURITY_POLICY] {
+                assert_eq!(h[&name], first[&name], "{route}: a browser puts these on the page it holds");
+            }
+            assert!(site.fake.calls.lock().unwrap().iter().filter(|c| c.1 == TOOL).all(|c| c.3["len"] == 1), "the node reads no content");
+            let mut out = held.clone();
+            out.remove(header::COOKIE);
+            assert_eq!(get_raw(&site, &uri, &out).await.0, StatusCode::UNAUTHORIZED);
+            say(&site, "raw", version(6));
+            assert_eq!(get_raw(&site, &uri, &held).await.0, StatusCode::OK, "{route}: a changed file comes whole");
+        }
     }
 
     #[tokio::test]

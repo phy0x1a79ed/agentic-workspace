@@ -1,6 +1,6 @@
 [package]
 name = "awm-plugin-social"
-description = "The platforms backend: the bot chat accounts, the queue each seat host pulls, and Tony's own mail, chats and drives."
+description = "The platforms backend: the bot chat accounts, the queue each seat host pulls, and Tony's own mail, chats, drives and calendar."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

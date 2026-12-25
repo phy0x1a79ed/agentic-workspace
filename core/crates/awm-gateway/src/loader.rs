@@ -93,6 +93,8 @@ pub struct PageSpec {
     pub name: String,
     pub dir: PathBuf,
     pub entry: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exhibit: Option<Vec<String>>,
 }
 
 /// One row of the name table: the plugin that owns a tool, and the node it runs on.
@@ -447,11 +449,14 @@ pub fn pages(plugin: &str, dir: &Path, decls: &[PageDecl], warnings: &mut Vec<St
         if Path::new(&rel).is_absolute() || Path::new(&rel).components().any(|c| c == std::path::Component::ParentDir) {
             return Err(format!("page {:?}: {rel:?} leaves the plugin folder", p.name));
         }
+        if let Some(bad) = p.exhibit.iter().flatten().find(|f| !awm_proto::valid_verb_name(f)) {
+            return Err(format!("page {:?}: exhibit names {bad:?}, which is no function", p.name));
+        }
         if !dir.join(&rel).join(&p.entry).is_file() {
             warnings.push(format!("plugin {plugin}: page {:?} has no built bundle at {rel}; not served", p.name));
             continue;
         }
-        pages.push(PageSpec { name: p.name.clone(), dir: inside(dir, &rel)?, entry: p.entry.clone() });
+        pages.push(PageSpec { name: p.name.clone(), dir: inside(dir, &rel)?, entry: p.entry.clone(), exhibit: p.exhibit.clone() });
     }
     Ok(pages)
 }

@@ -34,6 +34,8 @@ function kept<T>(key: string, fallback: T): T {
 
 /** Everything the page's parts share: what the server says, and what is open. */
 const SLIM = store('houston.slim');
+/** The group that each project's gallery last had open. */
+const GROUPS = 'houston.gallery.groups';
 
 class App {
   readonly api = new Api();
@@ -69,7 +71,10 @@ class App {
   /** Exhibits that a link named, by the link's own words. Null is one that is gone. */
   private linked = $state.raw<Record<string, Exhibit | null>>({});
   /** The open group of the gallery. Empty is the questions and approvals. */
-  group = $state('');
+  get group(): string { return this.opened[this.project] ?? ''; }
+  set group(id: string) { this.opened = { ...this.opened, [this.project]: id }; store(GROUPS).set(JSON.stringify(this.opened)); }
+  private opened = $state.raw<Record<string, string>>(kept(GROUPS, {}));
+  private project = $derived(this.gallery?.project ?? this.session?.project ?? '');
 
   desk = $state(false);
   home = $state(true);
@@ -121,7 +126,7 @@ class App {
   asking = $derived(new Set(this.open.filter((e) => e.waiting).map((e) => e.session)));
   running = $derived((this.work?.work ?? []).filter((w) => w.state === 'running'));
   sub = $derived(this.subs.at(-1) ?? null);
-  /** On a wide screen, a document takes the middle and the chat stands beside it. */
+  /** On a wide screen, a document takes all but the left column and the chat floats over it. */
   stage = $derived.by(() => {
     const s = this.sub;
     if (!this.desk || !s || s.kind === 'work') return false;
@@ -372,12 +377,11 @@ class App {
       this.gallery = null;
       this.galleryError = '';
       this.linked = {};
-      this.group = '';
       this.subs = [];
       this.conv = s ? new Conversation(this.api, s.node, s.id, said) : null;
       if (!this.isMachine) this.tty = false;
       if (s) {
-        if (this.desk) void this.loadWork();
+        if (this.desk || this.view) void this.loadWork();
         void this.loadPlan();
       }
     }

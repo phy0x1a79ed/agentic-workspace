@@ -1,5 +1,5 @@
-//! Tony's own accounts and drives in `social.toml`: each gmail account, each Slack account that
-//! is not a bot, and each `[bucket.<name>]`.
+//! Tony's own accounts, drives and calendars in `social.toml`: each gmail account, each Slack
+//! account that is not a bot, each `[bucket.<name>]` and each `[calendar.<name>]`.
 //!
 //! A table that does not parse is skipped with a note, so a bad entry never stops the bots.
 //! Who may use an account is the caller's trust (`own::admit`). The one key that widens it is a
@@ -9,6 +9,8 @@ use std::path::Path;
 
 use awm_chat::config::{err, opt_bool, opt_str, secret, tables, R};
 use toml::{Table, Value};
+
+use crate::own::google::Credentials;
 
 /// The chat sites read through alcor's browser. An account may not take one of these names.
 pub const SITES: [&str; 3] = ["slack", "teams", "discord"];
@@ -34,19 +36,23 @@ pub struct BucketConfig {
     pub root: String,
     /// A onedrive bucket's site in the browser config, `onedrive` unless named.
     pub site: String,
-    pub client_id: String,
-    pub client_secret: String,
-    pub refresh_token: String,
-    /// Where the refresh token is kept, for a reconnect to replace. None when it stands in the config.
-    pub token_file: Option<std::path::PathBuf>,
+    /// A google_drive bucket's sign-in.
+    pub google: Credentials,
     /// A lab drive: a cooperative session reads and adds to it with no grant.
     pub cooperative: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CalendarConfig {
+    pub name: String,
+    pub google: Credentials,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct Loaded {
     pub accounts: Vec<AccountConfig>,
     pub buckets: Vec<BucketConfig>,
+    pub calendars: Vec<CalendarConfig>,
 }
 
 /// Whether `[account.<name>]` is one of Tony's own: a gmail account, or a Slack one with no bot token.
@@ -54,7 +60,7 @@ pub fn is_own(platform: &str, token: &str) -> bool {
     platform == "gmail" || (platform == "slack" && !token.starts_with("xoxb-"))
 }
 
-/// Tony's accounts and drives from the parsed file, and one note per table skipped.
+/// Tony's accounts, drives and calendars from the parsed file, and one note per table skipped.
 pub fn load(data: &Table, cfg: &Path) -> (Loaded, Vec<String>) {
     let mut out = Loaded::default();
     let mut notes = vec![];
@@ -80,6 +86,17 @@ pub fn load(data: &Table, cfg: &Path) -> (Loaded, Vec<String>) {
                 match bucket(name, s, cfg) {
                     Ok(b) => out.buckets.push(b),
                     Err(e) => notes.push(format!("[bucket.{name}] skipped: {e}")),
+                }
+            }
+        }
+        Err(e) => notes.push(e.0),
+    }
+    match tables(data, "calendar", cfg, "calendars") {
+        Ok(ts) => {
+            for (name, s) in ts {
+                match google(s, cfg, &format!("[calendar.{name}]"), false) {
+                    Ok(google) => out.calendars.push(CalendarConfig { name: name.trim().to_string(), google }),
+                    Err(e) => notes.push(format!("[calendar.{name}] skipped: {e}")),
                 }
             }
         }
@@ -134,21 +151,21 @@ fn bucket(name: &str, s: &Table, cfg: &Path) -> R<BucketConfig> {
         }
         _ => return err(format!("{label}.kind must be google_drive or onedrive")),
     }
+    Ok(BucketConfig { name, kind: "google_drive".into(), root, site: String::new(), google: google(s, cfg, &label, true)?, cooperative })
+}
+
+/// A Google sign-in. Unless `signed_in` is required, its token file may be missing until the first one.
+fn google(s: &Table, cfg: &Path, label: &str, signed_in: bool) -> R<Credentials> {
     let client_id = match s.get("client_id").and_then(Value::as_str).map(str::trim) {
         Some(c) if !c.is_empty() => c.to_string(),
-        _ => return err(format!("{label}.client_id is required for google_drive buckets")),
+        _ => return err(format!("{label}.client_id is required for a Google sign-in")),
     };
-    Ok(BucketConfig {
-        name,
-        kind: "google_drive".into(),
-        root,
-        site: String::new(),
-        client_id,
-        client_secret: secret(s, "client_secret", cfg, &format!("{label}.client_secret"), true)?.unwrap_or_default(),
-        refresh_token: secret(s, "refresh_token", cfg, &format!("{label}.refresh_token"), true)?.unwrap_or_default(),
-        token_file: opt_str(s, "refresh_token_file", cfg, &label)?.filter(|_| !s.contains_key("refresh_token")).map(|f| cfg.parent().unwrap_or(Path::new(".")).join(f)),
-        cooperative,
-    })
+    let token_file = opt_str(s, "refresh_token_file", cfg, label)?.filter(|_| !s.contains_key("refresh_token")).map(|f| cfg.parent().unwrap_or(Path::new(".")).join(f));
+    let refresh_token = match &token_file {
+        Some(f) if !signed_in && !f.exists() => String::new(),
+        _ => secret(s, "refresh_token", cfg, &format!("{label}.refresh_token"), true)?.unwrap_or_default(),
+    };
+    Ok(Credentials { client_id, client_secret: secret(s, "client_secret", cfg, &format!("{label}.client_secret"), true)?.unwrap_or_default(), refresh_token, token_file })
 }
 
 #[cfg(test)]
@@ -196,6 +213,18 @@ root = "/sites/lab"
 cooperative = true
 [bucket.bad]
 kind = "dropbox"
+[bucket.unsigned]
+kind = "google_drive"
+client_id = "id"
+client_secret = "s"
+refresh_token_file = "none-yet"
+[calendar.tony]
+client_id = "id"
+client_secret = "s"
+refresh_token_file = "none-yet"
+[calendar.nowhere]
+client_id = "id"
+client_secret = "s"
 "#,
         )
         .unwrap();
@@ -203,6 +232,7 @@ kind = "dropbox"
         let (got, notes) = load(&data, &p);
         assert_eq!(got.accounts.iter().map(|a| (a.name.as_str(), a.token.as_str())).collect::<Vec<_>>(), [("gmail", "apppw"), ("tony-slack", "xoxc-1")]);
         assert_eq!(got.buckets.iter().map(|b| (b.name.as_str(), b.kind.as_str(), b.site.as_str(), b.cooperative)).collect::<Vec<_>>(), [("drive", "google_drive", "", false), ("lab", "onedrive", "sharepoint", true)]);
-        assert_eq!(notes.len(), 3, "nomail, teams and bad are skipped: {notes:?}");
+        assert_eq!(got.calendars.iter().map(|c| (c.name.as_str(), c.google.refresh_token.as_str(), c.google.token_file.clone())).collect::<Vec<_>>(), [("tony", "", Some(tmp.path().join("none-yet")))], "a calendar loads before its first sign-in");
+        assert_eq!(notes.len(), 5, "nomail, teams, bad, unsigned and nowhere are skipped: {notes:?}");
     }
 }

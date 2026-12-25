@@ -17,7 +17,9 @@ use serde_json::{json, Value};
 
 use crate::files;
 use crate::fleet;
+use crate::gate::Browser;
 use crate::http::{json_body, ApiError, App};
+use crate::sites::{address, Site};
 use crate::util::{kept, lock, new_id, now_ms, save};
 
 const CALL: Duration = Duration::from_secs(20);
@@ -35,6 +37,8 @@ pub enum Source {
     Exhibit { project: String, exhibit: String },
     /// A file of a node, outside the project.
     Node { node: String, path: String },
+    /// A plugin's page on Houston's own node, with its backend.
+    Site { plugin: String, page: String },
     /// A file of a scope's checkout. When that scope is gone the path is taken in the reader's own, then in the hub's.
     Scope { scope: String, path: String },
 }
@@ -309,6 +313,8 @@ pub struct Found {
     pub version: i64,
     pub size: u64,
     pub private: bool,
+    /// Set when the file is the document of a live site.
+    pub site: Option<Site>,
 }
 
 /// Which version of each exhibit the person last opened, by `<project>/<id>`, the pictures of the spots they commented on,
@@ -390,15 +396,19 @@ pub async fn anywhere(app: &App, node: &str, project: &str, pick: impl Fn(&Tree)
     Some((held, x))
 }
 
-/// The node and the paths where the content of `source` can be.
-async fn paths(app: &App, held: &Held, source: &Source) -> Option<(String, Vec<String>)> {
+/// The node and the paths where the content of `source` can be, and its live site when it is one.
+async fn paths(app: &App, held: &Held, source: &Source) -> Option<(String, Vec<String>, Option<Site>)> {
     let mut source = source.clone();
     let mut other: Option<Held> = None;
     for _ in 0..STEPS {
         let at = other.as_ref().unwrap_or(held);
         match source {
-            Source::Node { node, path } => return Some((node, vec![path])),
-            Source::Scope { scope, path } => return Some((at.node.clone(), at.candidates(&scope, &path))),
+            Source::Node { node, path } => return Some((node, vec![path], None)),
+            Source::Site { plugin, page } => {
+                let site = app.sites.get(&plugin, &page)?;
+                return Some((app.node.clone(), vec![site.document().to_string_lossy().into_owned()], Some(site)));
+            }
+            Source::Scope { scope, path } => return Some((at.node.clone(), at.candidates(&scope, &path), None)),
             Source::Exhibit { project, exhibit } => {
                 let (next, x) = anywhere(app, &at.node, &project, |t| t.get(&exhibit).cloned()).await?;
                 (source, other) = (x.source, Some(next));
@@ -411,10 +421,10 @@ async fn paths(app: &App, held: &Held, source: &Source) -> Option<(String, Vec<S
 /// What each source shows now. None: its file is gone, or its node does not answer.
 pub async fn locate<'a>(app: &App, held: &Held, sources: impl IntoIterator<Item = &'a Source>) -> Vec<Option<Found>> {
     let wanted = join_all(sources.into_iter().map(|s| paths(app, held, s))).await;
-    let nodes: BTreeSet<&String> = wanted.iter().flatten().map(|(node, _)| node).collect();
+    let nodes: BTreeSet<&String> = wanted.iter().flatten().map(|(node, ..)| node).collect();
     let asks = nodes.into_iter().map(|node| {
-        let of_node: Vec<usize> = (0..wanted.len()).filter(|i| wanted[*i].as_ref().is_some_and(|(n, _)| n == node)).collect();
-        let sets: Vec<&Vec<String>> = of_node.iter().filter_map(|i| wanted[*i].as_ref().map(|(_, p)| p)).collect();
+        let of_node: Vec<usize> = (0..wanted.len()).filter(|i| wanted[*i].as_ref().is_some_and(|(n, ..)| n == node)).collect();
+        let sets: Vec<&Vec<String>> = of_node.iter().filter_map(|i| wanted[*i].as_ref().map(|(_, p, _)| p)).collect();
         let args = json!({"paths": sets});
         async move { (node.clone(), of_node, on_node(app, node, "stat", args).await) }
     });
@@ -422,12 +432,14 @@ pub async fn locate<'a>(app: &App, held: &Held, sources: impl IntoIterator<Item 
     for (node, of_node, answer) in join_all(asks).await {
         let Ok(answer) = answer else { continue };
         for (i, f) in of_node.into_iter().zip(answer["files"].as_array().into_iter().flatten()) {
+            let site = wanted[i].as_ref().and_then(|(.., site)| site.clone());
             found[i] = f["path"].as_str().map(|path| Found {
                 node: node.clone(),
                 path: path.into(),
                 version: f["mtime"].as_i64().unwrap_or(0),
                 size: f["size"].as_u64().unwrap_or(0),
-                private: f["private"] == json!(true),
+                private: f["private"] == json!(true) || site.as_ref().is_some_and(|s| s.private),
+                site,
             });
         }
     }
@@ -459,10 +471,11 @@ pub async fn change<T>(app: &App, node: &str, project: &str, scope: &str, plan: 
     Ok(out)
 }
 
-fn row(app: &App, held: &Held, x: &Exhibit, found: Option<&Found>) -> Value {
+fn row(app: &App, browser: &Browser, held: &Held, x: &Exhibit, found: Option<&Found>) -> Value {
+    let site = found.and_then(|f| f.site.as_ref());
     json!({
         "id": x.id, "title": x.title, "group": x.group, "place": held.tree.place(x), "at": x.at,
-        "node": found.map(|f| &f.node), "path": found.map(|f| &f.path), "version": found.map(|f| f.version), "size": found.map(|f| f.size),
+        "node": found.map(|f| &f.node), "path": site.map(|s| address(&s.plugin, &s.page)).or_else(|| found.map(|f| f.path.clone())), "site": site.map(|s| s.url(app, browser)), "version": found.map(|f| f.version), "size": found.map(|f| f.size),
         "fresh": found.is_some_and(|f| app.exhibits.fresh(held, x, f.version)),
     })
 }
@@ -471,7 +484,7 @@ type Reply = Result<Json<Value>, ApiError>;
 
 /// What the scope of a session shows. A session of no project has no gallery.
 async fn gallery(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)): Path<(String, String)>) -> Reply {
-    app.reader(&headers)?;
+    let browser = app.reader(&headers)?;
     let target = app.target(&node, &id)?;
     let Some((project, scope)) = app.sessions.get(&target.node, &target.id).and_then(|s| s.project.zip(s.scope)) else {
         return Ok(Json(json!({"project": null, "scope": null, "groups": [], "exhibits": []})));
@@ -481,13 +494,13 @@ async fn gallery(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id
     let found = locate(&app, &held, shown.iter().map(|x| &x.source)).await;
     let groups = held.tree.groups.iter().filter(|g| shown.iter().any(|x| x.group == g.id));
     let groups: Vec<Value> = groups.map(|g| json!({"id": g.id, "title": g.title, "icon": awm_icons::get(&g.icon).map(|i| i.drawing)})).collect();
-    let exhibits: Vec<Value> = shown.iter().zip(&found).map(|(x, f)| row(&app, &held, x, f.as_ref())).collect();
+    let exhibits: Vec<Value> = shown.iter().zip(&found).map(|(x, f)| row(&app, &browser, &held, x, f.as_ref())).collect();
     Ok(Json(json!({"project": project, "scope": scope, "groups": groups, "exhibits": exhibits})))
 }
 
 /// One exhibit by its id or its place, for a link: from the session's scope, else from wherever the project holds it now.
 async fn one(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id, xid)): Path<(String, String, String)>) -> Reply {
-    app.reader(&headers)?;
+    let browser = app.reader(&headers)?;
     let target = app.target(&node, &id)?;
     let gone = || ApiError::new(404, "gone", "this exhibit is gone");
     let (project, scope) = place_of(&app, &target.node, &target.id).await.map_err(|_| gone())?;
@@ -497,7 +510,7 @@ async fn one(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id, xi
         None => anywhere(&app, &target.node, &project, |t| t.at(&xid).ok().cloned()).await.ok_or_else(gone)?,
     };
     let found = locate(&app, &held, [&x.source]).await.remove(0);
-    Ok(Json(row(&app, &held, &x, found.as_ref())))
+    Ok(Json(row(&app, &browser, &held, &x, found.as_ref())))
 }
 
 #[derive(Deserialize)]

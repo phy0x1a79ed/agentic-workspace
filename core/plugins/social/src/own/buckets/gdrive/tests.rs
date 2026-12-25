@@ -100,7 +100,7 @@ async fn token(State(s): State<St>, Form(f): Form<HashMap<String, String>>) -> A
         assert!(!f["code_verifier"].is_empty() && f["redirect_uri"] == "http://localhost:8765/");
         // `other` is the consent of an account that cannot open the drive, and `less` one with the drive left out.
         let token = if f["code"] == "other" { "r-other" } else { "r-test" };
-        let scope = if f["code"] == "less" { "openid" } else { SCOPE };
+        let scope = if f["code"] == "less" { "openid" } else { ACCESS.scope };
         return Json(json!({"access_token": "a", "refresh_token": token, "scope": scope})).into_response();
     }
     if f.get("grant_type").map(String::as_str) != Some("refresh_token") || f.get("refresh_token").map(String::as_str) != Some("r-test") {
@@ -289,6 +289,7 @@ async fn upload_chunk(State(s): State<St>, h: HeaderMap, AxPath(sid): AxPath<Str
 struct Stand {
     st: St,
     urls: Urls,
+    sign_in: google::Urls,
 }
 
 async fn stand(nodes: Vec<(&str, Node)>) -> Stand {
@@ -314,10 +315,13 @@ async fn stand(nodes: Vec<(&str, Node)>) -> Stand {
     let urls = Urls {
         api: format!("{base}/drive"),
         upload: format!("{base}/upload"),
-        token: format!("{base}/token"),
-        auth: format!("{base}/auth"),
     };
-    Stand { st, urls }
+    let sign_in = google::Urls { token: format!("{base}/token"), auth: format!("{base}/auth") };
+    Stand { st, urls, sign_in }
+}
+
+fn sign_in(token: &str, token_file: Option<std::path::PathBuf>) -> google::Credentials {
+    google::Credentials { client_id: "c-test".into(), client_secret: "s-test".into(), refresh_token: token.into(), token_file }
 }
 
 fn cfg(root: &str) -> BucketConfig {
@@ -326,17 +330,14 @@ fn cfg(root: &str) -> BucketConfig {
         kind: "google_drive".into(),
         root: root.into(),
         site: String::new(),
-        client_id: "c-test".into(),
-        client_secret: "s-test".into(),
-        refresh_token: "r-test".into(),
-        token_file: None,
+        google: sign_in("r-test", None),
         cooperative: false,
     }
 }
 
 impl Stand {
     fn bucket(&self, root: &str) -> GoogleDrive {
-        GoogleDrive::with_urls(cfg(root), self.urls.clone()).unwrap()
+        GoogleDrive::with_urls(cfg(root), self.urls.clone(), self.sign_in.clone()).unwrap()
     }
     fn where_is(&self, id: &str) -> (String, String, bool) {
         let mut st = self.st.lock().unwrap();
@@ -435,13 +436,13 @@ async fn a_dead_drive_is_signed_in_again_with_the_address_google_returned_to() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("g.token");
     std::fs::write(&file, "r-dead\n").unwrap();
-    let b = GoogleDrive::with_urls(BucketConfig { refresh_token: "r-dead".into(), token_file: Some(file.clone()), ..cfg("") }, s.urls.clone()).unwrap();
+    let b = GoogleDrive::with_urls(BucketConfig { google: sign_in("r-dead", Some(file.clone())), ..cfg("") }, s.urls.clone(), s.sign_in.clone()).unwrap();
     let kept = || std::fs::read_to_string(&file).unwrap();
     assert!(b.probe().await.unwrap_err().message.contains("invalid_grant"));
     assert!(b.reconnect(Some("http://localhost:8765/?code=x")).await.unwrap_err().message.contains("no reconnect is under way"));
 
     let url = b.reconnect(None).await.unwrap()["url"].as_str().unwrap().to_string();
-    assert!(url.contains("access_type=offline") && url.contains(&urlencoding::encode(SCOPE).into_owned()));
+    assert!(url.contains("access_type=offline") && url.contains(&urlencoding::encode(ACCESS.scope).into_owned()));
     let state = url.split("state=").nth(1).unwrap().split('&').next().unwrap();
     for (answer, why) in [
         (format!("https://evil.example/?state={state}&code=ok"), "starts with"),

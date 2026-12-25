@@ -1,6 +1,6 @@
 # The platforms backend (DECISIONS § tool-review/channels): the bot chat accounts (Slack,
-# Discord) and which node each seated chat belongs to, and Tony's own mail, chats and drives,
-# read, drafted and staged, never sent. Each seat host pulls its lines. channel is the one
+# Discord) and which node each seated chat belongs to, and Tony's own mail, chats, drives and
+# calendar, read, drafted and staged, never sent. Each seat host pulls its lines. channel is the one
 # caller of every chat and bucket verb, with the calling session's token.
 [plugin]
 name = "social"
@@ -18,7 +18,8 @@ service = "social"
 level = "private"
 verbs = [
     "accounts", "bucket_cp", "bucket_get", "bucket_ls", "bucket_mkdir", "bucket_mv", "bucket_put",
-    "bucket_reconnect", "bucket_rm", "bucket_search", "bucket_stat", "buckets", "channels", "chat_patch",
+    "bucket_reconnect", "bucket_rm", "bucket_search", "bucket_stat", "buckets", "calendar_add",
+    "calendar_change", "calendar_events", "calendar_reconnect", "calendars", "channels", "chat_patch",
     "download_attachments", "emit_probe", "fetch", "forward", "history", "lookup", "mount",
     "open_dm", "operator_add", "operator_remove", "operators", "react", "seat_act", "seat_pull",
     "seat_refresh", "seat_remote_control", "seat_report", "seats", "send", "tony_accounts",
@@ -75,8 +76,28 @@ user = false
 user = false
 
 
-# Tony's own accounts and drives (`own`): channel's `inbox` and `drive` kinds call them with the
-# session's token, and social admits by its trust.
+# Tony's own accounts, drives and calendar (`own`): channel's `inbox`, `drive` and `calendar`
+# kinds call them with the session's token, and social admits by its trust.
+[tool.verb.calendar_add]
+identity = true
+user = false
+
+[tool.verb.calendar_change]
+identity = true
+user = false
+
+[tool.verb.calendar_events]
+identity = true
+user = false
+
+[tool.verb.calendar_reconnect]
+identity = true
+user = false
+
+[tool.verb.calendars]
+identity = true
+user = false
+
 [tool.verb.bucket_cp]
 identity = true
 user = false

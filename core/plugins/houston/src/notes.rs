@@ -14,10 +14,17 @@ context. Ask about a word that makes no sense and that you cannot work out.";
 const COMMENT: &str = "The person tapped this spot of the exhibit and wrote the comment. When `picture` is set, the verb patch of the tool \
 exhibits gives the picture around the spot.";
 
+const HOUSTON: &str = "The person pointed at this spot of Houston's own page and wrote the comment, for you to fix. `path` leads to the element \
+in core/plugins/houston/pages/app, and `at` is the point in the window. Say where it stands with the verb comment_stage of the tool houston, by `id`: \
+fixing when you start, live once the fix runs on Houston, waiting with a question when you need an answer. The quote can come from a private session, \
+so keep it out of journals, commits and docs.";
+
 pub enum Note<'a> {
     Dictated,
     /// Where in an exhibit the person's comment points, as JSON.
     Comment(&'a str),
+    /// Where in Houston itself the person's comment points, as JSON.
+    Houston(&'a str),
     /// The handover of the session `id` of `node`.
     Seed { node: &'a str, id: &'a str, text: &'a str },
 }
@@ -27,6 +34,7 @@ impl Note<'_> {
         match self {
             Note::Dictated => format!("\n\n{OPEN} kind=\"dictated\">{DICTATED}{CLOSE}"),
             Note::Comment(spot) => format!("\n\n{OPEN} kind=\"comment\">{COMMENT}\n{}\n{CLOSE}", escaped(spot)),
+            Note::Houston(spot) => format!("\n\n{OPEN} kind=\"houston\">{HOUSTON}\n{}\n{CLOSE}", escaped(spot)),
             Note::Seed { node, id, text } => format!("\n\n{OPEN} kind=\"seed\" node=\"{node}\" session=\"{id}\">\n{}\n{CLOSE}", escaped(text)),
         }
     }

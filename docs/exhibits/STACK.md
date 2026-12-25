@@ -6,11 +6,13 @@ Track open questions about the information that manuscripts, figures and other p
 
 ## Current
 
-**stories**
+**manuscript**. Tony picked it on 2026-12-24, with figures folded in: “The main thing is now connected exhibits. There are smaller views or maybe an indexed exhibit that the main manuscript one can refernece so that the clicks on sentnces works and the clicks on figures can reference other foigures/tables”. He then set the general form: “soem system for an exhibit to partition itself and index the partitions. THen another exhibit can point to those partiions by its index and that gets displayed somehow”. This replaces the separate evidence index. Proposed: a page marks its parts, awm lists them, a link names one part, and the part opens in a floating window. On the window: “we already have floating windows like the chat, this can become one of those that gets doc'ed. I imagine for manuscript we will ahve margins with room. for figures, im imagining more of an infinite canvas type deal”. An accordion that opens the next exhibit to the right can chain, “but this is awkward for manuscript case”. Then one form for both: “maybe manuscript should be an infinite canvase aswell as a sort of tapestry. then windows can chain to the right. maybe then we can have just a seed exhibit within an exhibit space that can open multiple exhibits”. This replaces the margin and the separate figure canvas. Houston keeps the arrangement of a space, per exhibit. On two windows from one exhibit: “different sentences can open a different figure from the same exhibit, so the exhibit is opened twice”. Proposed: a window belongs to the link that opened it, and names one part.
 
 ## Waiting on the user
 
-- His impressions of the first version on his phone.
+- His impression of the exhibit space mock (`docs/exhibits/space-mock.html`, in the gallery under Design).
+- His word on the new banner and the fading chat glass.
+- His impressions of the live base view: a comment on a sentence, an image and a figure, the copy button of the reference site (x0327ad0c), and a comment on a 3D view there.
 
 ## Preferences
 
@@ -22,15 +24,14 @@ Track open questions about the information that manuscripts, figures and other p
 
 ## Stack
 
-- **stories** — current. “work out what the ideal end state should look like”
+- **stories** — “work out what the ideal end state should look like”
   - **data-analysis** — “how does this adapt to other use cases like data analysis questions?” Deferred with the piping: “We can worry about how they're created and how they connect later.” Proposed: an analysis answer is a small manuscript tree.
-  - **manuscript** — “one of the primary cases is writing a manuscript.” Toggle, tap a sentence, a side panel shows its tree of facts, decisions and deductions. A node opens as a figure (dataviz/standard templates), as data that can generate a figure, or as a document. A node can quote one decision from a document such as a DECISIONS.md.
+  - **manuscript** — current. “one of the primary cases is writing a manuscript.” Toggle, tap a sentence, a side panel shows its tree of facts, decisions and deductions. A node opens as a figure (dataviz/standard templates), as data that can generate a figure, or as a document. A node can quote one decision from a document such as a DECISIONS.md.
   - **design-doc** — an itemized list of the exhibits to design, as a design doc that is itself an exhibit.
   - **dex** — “the dex visualizer”. Revisit navigator journal c3a8e5b3-5433-433d-a430-0a9f433a88af for shared selections and dd9fc5fb-c3be-4209-bb1b-7445276ed7d9 for the move to scopeview.
   - **reading** — “pull relavent items near as it is scrolled”
 - **rough-edges** — what the first version left weak:
-  - A page that loads a library or a neighbour file from an address does not draw, because a sealed page has no network. Plotly figures need the library inside the file.
-  - Every open downloads images and pages again. Houston lets the browser keep no private file.
+  - A picture or data file beside a page does not load. `present` tells the agent.
   - A comment on an HTML element has no picture unless the element is a drawing.
 - **tree-exhibit** — the circular tree of all exhibits, as an exhibit of its own. Later.
 - **artifacts** — Exhibits replaces or unifies the artifact feature in one interface: visual pages and documents such as a plan doc.
@@ -46,6 +47,7 @@ None active.
 
 ## Side work
 
+- 2026-12-24 — Another session extends comments to all of Houston. Coordinate the overlap only: “implementation is out of scope. focus our our objectives”.
 - 2026-12-23 — Tony's Houston mock comments on the board, Home and Seats were done here: Reset all, frosted search, Seats changes. With Tony's OK, the Seats/Secretary work went to secretary/design as journal post 3dac90ed-b602-47bb-92d0-17edae1f166e in awm/feat-secretary. That session sat at a modal prompt and could not be messaged live. Mock version 1798081726-0885. houston-gui/redesign has retired with no successor.
 
 ## Closed
@@ -55,4 +57,6 @@ None active.
 - **gallery** — groups of ordered galleries, two zoom levels, a looping group bar. Replaces **overview**.
 - **first-version** — the eight answers that open planning: Tabler icons, shared scope gallery, own session's asks, real previews, everything in one build.
 - **present** — a project's files, a mask per scope, links with hidden ids.
-- **desk-layout** — the exhibit in the middle and the chat beside it.
+- **desk-layout** — the exhibit over the middle and right columns, and the chat in a floating panel.
+- **polish** — libraries from two hosts, a warning about what will not load, and files that the browser keeps.
+- **live-site** — a plugin's page with its backend as an exhibit, allowed by its own manifest.

@@ -26,7 +26,7 @@ No interview topic is open.
 The other Events, artifacts and files questions belong to the redesign: "a redesign is underway dont worry about this".
 
 State, 2026-12-22:
-- **Live:** awm release c6b69083, with messages that go in between steps on Codex and DeepSeek, long agent messages cut to four lines, the sender on waiting messages, a context bar that drops at a compaction, a line per subagent start and end, the task on the working line, take-back, the messages between steps and the multiline scroll fix, server-side chat drafts, weekly quota tracking and the slash menu. Houston runs on mizar as a core plugin at https://houston.tony-xy-liu.com; houston-node runs on mizar, altair, capella and lyra; stt runs on alcor as its own user with its own rootless Docker, signed in, "the dictation is ready". Cloud dev fd74055, release 11e0ca0. altair's plugin list was edited in place (its playbook would drop LOADOUT_WRITE); the copy before is `.awm/config.toml.pre-houston`. lyra's and capella's lists gained `cxh` and `houston-node` in place on 2026-12-20, with `DSH_OPENROUTER_PROVIDER = "morph/fp8"` in `[env]` as on mizar (copies `.awm/config.toml.pre-harnesses-20261220`); the cloud inventory holds neither, so a cloud awm_config run drops them.
+- **Live:** awm release ec2aae34, with messages that go in between steps on Codex and DeepSeek, long agent messages cut to four lines, the sender on waiting messages, a context bar that drops at a compaction, a line per subagent start and end, the task on the working line, take-back, the messages between steps and the multiline scroll fix, server-side chat drafts, weekly quota tracking and the slash menu. Houston runs on mizar as a core plugin at https://houston.tony-xy-liu.com; houston-node runs on mizar, altair, capella and lyra; stt runs on alcor as its own user with its own rootless Docker, signed in, "the dictation is ready". Cloud dev fd74055, release 11e0ca0. altair's plugin list was edited in place (its playbook would drop LOADOUT_WRITE); the copy before is `.awm/config.toml.pre-houston`. lyra's and capella's lists gained `cxh` and `houston-node` in place on 2026-12-20, with `DSH_OPENROUTER_PROVIDER = "morph/fp8"` in `[env]` as on mizar (copies `.awm/config.toml.pre-harnesses-20261220`); the cloud inventory holds neither, so a cloud awm_config run drops them.
 - **The train:** page-backends' merge e8c15460 is reverted on release and dev (4c15b561). One test assertion that needs its private plugins (417d5925) returns with their rework.
 - **Checked live from an agent:** harness-cc `work` and `read`; `plan_answer` and `work_stop` refuse an agent; houston-node lists no verbs to agents; `basic mine` answers.
 - **Not checked live:** anything behind the sign-in: chat, Events, plans, Files, the terminal, voice and Machines through the page. They need Tony's passkey in a browser.
@@ -39,7 +39,6 @@ Run Rust builds and tests on altair. The page's browser checks are in `~/.local/
 
 ## Waiting on the user
 
-- phone/bars: install Houston from Chrome's menu on the phone, and say whether the toolbar is gone.
 - Not confirmed by Tony: the scroll fix on his phone, and Take back on a live Codex or DeepSeek session.
 - Not checked live: a message that waits for a Codex session while cxh restarts, and a message to a busy DeepSeek session. A check needs a test session, which needs his OK.
 - weekly-quotas/display: where should Houston show the weekly figures?
@@ -213,6 +212,9 @@ Session journal-sync/plan reported on 2026-12-17: done, live in release 78566fd4
 - chat/subagent-lines: a subagent's start and end show outside the fold.
 - chat/compact-and-task: `/compact` shows before its compaction, and the working line names the task.
 - events/organization, with artifacts and files: handed to the redesign.
+- page/plan-and-question: the plan mark has its own row on a phone, and a question's whole title is in the text.
+- status/todos: a phone reads the to-do list again when the conversation changes under Status.
+- seats/wake: a session wakes from its summary, and a seat holds its lines and says why.
 - chat/false-dialog: an agent's own words no longer block a message as an open dialog.
 - phone/bars: the manifest and icons need no sign-in, so that Chrome can install Houston.
 - secretary/untagged: secretary/design made Tony's lines to the Secretary arrive as his own words.

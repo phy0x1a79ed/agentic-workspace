@@ -187,6 +187,8 @@ A page that saves needs a service, not a tool. Publish a tool only when an agent
 
 The portal sends each call and session straight to the service's socket, so an open page keeps working while the gateway restarts or stays down. Only a signed-in person reaches them.
 
+Add `exhibit = [<functions>]` to the `[[page]]` to let Houston show the page as an exhibit, with calls to those functions alone (`docs/harness-chat/API.md` § *Live sites*).
+
 **CAUTION** A service that publishes a tool answers no page call, because the call would skip the tool's level and mode checks.
 
 Keep the plugin of a private project in that project's own repository. Run `awm install <folder>` on it. The install records the project and scope that hold the folder, and sessions outside a private one do not see the plugin. Pass `--project` and `--scope` for a folder that no scope holds.

@@ -41,7 +41,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 
 **Design.**
 - The top bar holds back, the title over model and effort, and one arrow button. The arrow carries the count of waiting events. The bar hides on scroll down and returns on scroll up.
-- Two thin bars sit under the title: context in blue, then quota in purple. A tap shows their labels.
+- Two thin bars sit under the title: context in blue, then quota in purple. A tap shows their labels. On the desktop they sit at the foot of the title bar, which keeps its height, and take no click, because Status beside them has the numbers.
 - The quota bar shows the used part, then a paler part up to where the week will end. The paler part turns red when the forecast passes the limit. The label says to speed up, slow down or carry on.
 - The forecast compares the last 24 hours with the same 24 hours of past weeks, then scales the usual rest of the week by that ratio. Weighting only the coming day made a quiet Sunday read as too slow. A subscription with no past week falls back to its pace.
 - The arrow or the title pulls the bar down over the whole screen and opens Status. The arrow goes back to the chat, and a second pull opens the view that was last open. The back button does the same from the pulled-down view, and goes to the home page only from the chat. Tony, 2026-12-23, dropping the preview cards: "lets remove the summary cards and instead just open to the status view".
@@ -161,7 +161,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 **Tony's words.** "3, always". "can we move these to the top? and make them look more like desktop nav bar?" "desktop tabs should look lik ethis when they border the chat window". "scroll bar always visible". "lets go with 2", on the eyes.
 
 **Design.** This replaces `columns` in `docs/harness-chat/DECISIONS.md`.
-- Three columns show at all times from 1100 px: Sessions or Systems, the chat, then Status or Exhibits. The side columns are a shade darker, so no line divides them, and their edges drag. The phone's own parts are laid side by side by the class `desk`.
+- Three columns show from 1100 px: Sessions or Systems, the chat, then Status or Exhibits. An open exhibit covers the last two, as `docs/exhibits/DECISIONS.md` § desk-layout says. The side columns are a shade darker, so no line divides them, and their edges drag. The phone's own parts are laid side by side by the class `desk`.
 - One bar across the top holds the names of the views. A tab is as wide as its label, and the tabs of a column sit at its right. The left column folds away to its eyes, and the page remembers that. A tab with an arrow slides out of the column's edge, under the wheel's three buttons, while the mouse is near. When the column is folded, the tab slides out of the screen's left edge. An open tab beside the chat ends straight at the column's edge with one round corner. The Systems tab carries the name of the view that was open last, and a click opens that view. Its arrow opens a menu of them.
 - The model stands in a thin strip under the title. The strip blurs the chat behind it in three stacked panes.
 - New session keeps the message box at the bottom and puts machine, model and effort in the right column.

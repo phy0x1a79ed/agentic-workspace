@@ -6,7 +6,7 @@ This file is the operator's contract for the channel plugin: the role each host 
 
 ## Two halves, one binary
 
-A channel is a seat, a room, a machine, a bot chat, a peer session, one of Tony's inboxes or drives, or a site. Each kind is a module under `src/kinds/` that declares its actions, and `src/frame.rs` builds the six verbs from them. The binary serves the service `AWM_SERVICE_NAME` names.
+A channel is a seat, a room, a machine, a bot chat, a peer session, one of Tony's inboxes, drives or calendars, or a site. Each kind is a module under `src/kinds/` that declares its actions, and `src/frame.rs` builds the six verbs from them. The binary serves the service `AWM_SERVICE_NAME` names.
 
 | Service | Runs on | Keeps | Supervises |
 |---|---|---|---|

@@ -60,6 +60,7 @@ On an HTML page a tap must still work the page, so a button in the header switch
 - Icons are Tabler outline icons: 5,654, MIT, each with a category and tags in `icons.json` of the npm package `@tabler/icons`. The agent searches them by meaning, then names one explicitly for each group. awm never picks for it.
 - The gallery holds the project's exhibits that the scope's mask exposes. Every session in the scope shares it.
 - The first group, Questions and approvals, holds only the open session's own. It is the one group that differs between sessions of a scope.
+- The gallery opens on the group that was open last in the project, and the browser remembers it. Questions and approvals opens only in a project with no such group yet.
 - A new item goes to the top of its group unless the agent gives a position. An updated item keeps its place and carries a dot until Tony opens it.
 - Tony cannot rearrange or hide items. The agent keeps the order.
 - Cells show real previews: the image, the top of a document, and the HTML page itself, live and in small.
@@ -89,8 +90,46 @@ On an HTML page a tap must still work the page, so a button in the header switch
 
 **Question.** How does an exhibit show on a wide screen?
 
-**Tony's words.** The chat is a side column “like Twitch chat”.
+**Tony's words.** “When an exhibit opens, it takes up the entire space of the chat and the exhibit panel. This is one unified panel.” “The chat itself is like a blurred floating panel that can be moved around and is typically docked on the bottom right corner.” “new messages from the agent kind of scroll up, just like how Twitch chat works.” “holding down left Alt and then clicking on a spot would also kind of start a little message pop-up”.
 
-**Design.** An open exhibit, plan, report or review takes the middle, and the chat moves to the right column. A round button at the bottom right opens the message box over the page. Closing it gives the three columns back. Questions, approvals and background work stay in the right column.
+**Design.**
 
-**Landed.** `core/plugins/houston/pages/app/src/App.svelte` and the end of `app.css`.
+- An open exhibit, plan, report or review fills all but the left column. Closing it gives the three columns back. Questions, approvals and background work stay in the right column.
+- A round button at the bottom right opens the chat as a floating panel that blurs and darkens what is behind it. The panel holds the messages and the message box. Its title drags it, and it docks when dropped near the corner. The browser remembers its place. New messages push the others up.
+- A green dot on the button says that the agent wrote something while the panel was closed.
+- A comment is a pop-up beside its spot, and a bar at the bottom on a phone. Alt with a click opens it on any page, document or image. The button in the bar does the same for pages without Alt.
+
+**Landed.** `App.svelte`, the end of `app.css` and `panel/Comment.svelte`, all in `core/plugins/houston/pages/app/src/`, and `core/plugins/houston/src/sealed.js`.
+
+## polish, 2026-12-24
+
+**Question.** What does the base view need before new features?
+
+**Tony's words.** “Let's defer adding new features for now until the base exhibits view is solid.”
+
+**Design.**
+
+- A page may load libraries from `cdn.plot.ly` and `cdnjs.cloudflare.com`, and nothing else from anywhere. A host that serves files of any user, such as jsDelivr, would let a page load anything.
+- `present` still works when a page names something that will not load. It names each address and says how to fix it.
+- The browser keeps pages and pictures on its disk, and asks Houston before each use. Sign-out clears them. The daily end of a sign-in does not.
+- A tap on a group always ends on that group, also when the gallery refreshes on the way.
+
+**Landed.** `core/plugins/houston/src/files.rs` and `exhibits_tool.rs`. `docs/harness-chat/API.md` § Exhibits has the rules.
+
+## live-site (2026-12-24)
+
+**Question.** Can a page with files and a backend of its own be an exhibit?
+
+**Tony's words.** “All we have is allow it, from the infrastructure side. They will have to build the page and hook it up themselves.”
+
+**Decision.**
+
+- The plugin's manifest allows its page and names the functions it may call. Houston and awm's repository hold no list of sites, so a private plugin stays unnamed here.
+- The gateway enforces the list: a service admits Houston for those functions alone.
+- The site runs sealed. A ticket in the path stands in for the cookie that a sealed frame cannot send. The ticket is worked out from the sign-in, so it needs no store and no renewal, and it ends with the sign-in.
+- The site reaches its own path and no library host.
+- The gallery shows the site's `preview.png`, and never runs the site there.
+- A comment works in the site and in the frames inside it.
+- Houston's page fetches a site's files for it, because Chrome gives a sealed frame a new, empty cache on each open. The page hands over files of that site alone. A real origin per site would cache scripts and pictures too, and needs a name and a certificate of its own.
+
+**Landed.** `core/plugins/houston/src/sites.rs`, and the page's `exhibit` in the gateway. `docs/harness-chat/API.md` § Live sites says what a page has to do.

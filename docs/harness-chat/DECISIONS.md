@@ -539,7 +539,7 @@ How do the browser's bars stop hiding and showing while Tony scrolls on his phon
 
 Tony: "Current behaviour is fine. Only the chrome bars are annoying." So Houston's own title bar keeps hiding on scroll. Houston opens as an installed app, which has no Chrome toolbar.
 
-Chrome offered him only a shortcut. It reads the web manifest without cookies, and Houston answered 401. The manifest and the three icons now need no sign-in. They hold the name, the colours and the icon. Every other file still needs the sign-in. Whether this was the whole cause shows only on his phone. An app of our own that wraps the page stays the fallback.
+Chrome offered him only a shortcut. It reads the web manifest without cookies, and Houston answered 401. The manifest and the three icons now need no sign-in. They hold the name, the colours and the icon. Every other file still needs the sign-in. With them open, Houston installed from Chrome on his phone (Tony, 2026-12-24), so no app of our own is needed.
 
 **Where it landed.** `OPEN` in `houston/src/web.rs`.
 
@@ -557,3 +557,46 @@ Before it types, the Claude reader looks for dialog words below the prompt box. 
 - A refusal quotes the line that was taken for a dialog.
 
 **Where it landed.** `Screen::dialog` in `cch/src/control.rs`, `modal_on_screen` in `cch/src/guards.rs`.
+
+## seats/wake, 2026-12-24
+
+Why did the Secretary's chat hang after a long sleep, and Tony's messages arrive late at a new Secretary?
+
+Tony: "The secretary's chat doesn't behave well when paused. It just hangs and my messages get dropped". He picked "A": the Secretary wakes from a summary.
+
+Claude Code asks how to resume an old, large conversation: from a summary, or in full. No page showed that question, and it held every message back. After two minutes the seat replaced the agent, and the conversation was gone.
+
+- When a message goes to a session that shows this question with the cursor on the summary, the Claude harness picks the summary and then types the message. This holds for every Claude session, because none shows the question to anyone. No other question is answered.
+- A Houston seat never replaces its agent because of an open question. It holds the lines, tries again every 15 seconds, and shows the question in the chat. Discord and Slack seats still replace the agent, because nobody there can answer it.
+- The chat shows each line that the agent has not taken, with the reason, also after a reload.
+- A resume of a stopped Claude session now types the message that came with it. `claude respawn` takes no prompt, so that message was lost before.
+
+**Where it landed.** `answer_resume` and `wake_message` in `cch/src/control.rs`, `pump` in `channel/src/seat/engine.rs`, `holdOf` in the page's `home/seats.ts`.
+
+## status/todos, 2026-12-24
+
+Tony: "Todo list is no longer showing under status for mobile". On a phone the page read the session's work only when Status opened. When the conversation changed or loaded later, the list stayed empty. It now reads the work again then. A list whose items are all done still goes away, because Claude Code deletes it.
+
+**Where it landed.** `select` in the page's `lib/state.svelte.ts`.
+
+## page/plan-and-question, 2026-12-24
+
+Tony: "Plan indicator poorly placed" and "Full question is not readable -> should be part of content rather than the banner. It doesn't have to stay as a frozen header".
+
+- On a phone, Planning and Plan ready stand in a row of their own under the bars. The title and the model keep the whole line. The desktop bar keeps them beside the title.
+- The page of a question, plan or review names its kind and time in the bar. The whole title opens the text and scrolls with it, unless the text already starts with it.
+
+**Where it landed.** `TopBar.svelte`, `SubPanel.svelte` and `Doc.svelte`.
+
+## comments-on-houston, 2026-12-24
+
+How does Tony point at something wrong in Houston and get it fixed?
+
+Tony: "I want houston to have a feature where I can click on a spot, write a comment and that goes to an agent that gets fixed." On the agent: "need a constant houston support seat", with the session harness-chat/houston-support-opus as the example of how it works. On the machinery of exhibits: "you will use the same system for the live houston page."
+
+- Alt and a click opens the exhibits comment box on any part of the page. A tab at the right edge does it on every screen, and moves up and down.
+- Every comment goes to one seat with an agent of its own. The example session stays as it is.
+- The list shows each comment as sent, being fixed, live or waiting for an answer. Tony marks a fix as good or not fixed.
+- A comment carries no picture, because a page cannot picture itself.
+
+**Where it landed.** `fixes.rs`, the page's `point/`, and `SUPPORT.md`.

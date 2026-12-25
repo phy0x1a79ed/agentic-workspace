@@ -50,11 +50,16 @@ const AUTO_COMPACT: u64 = 400_000;
 
 static CROSS_SESSION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s)\A<(?:cross-session|agent)-message([^>]*)>(.*?)</(?:cross-session|agent)-message>").expect("valid regex"));
+/// The label Claude Code puts on a message that joins the queue and leaves off when the message is taken.
+static HOP_CHAIN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"\A(<(?:cross-session|agent)-message[^>]*?) hop-chain="[^"]*""#).expect("valid regex"));
 static FROM_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"from-name="([^"]*)""#).expect("valid regex"));
 static FROM_ADDR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\bfrom="([^"]*)""#).expect("valid regex"));
 /// Who a line is from. A peer's line comes through channel, which names the peer after itself.
 static SENDER_LINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\A(?:from channel@[A-Za-z0-9_.-]+(?: \([a-z]+\))?: )?from ([^\n@]+)@[A-Za-z0-9_.-]+(?: \[[^\]]*\])?(?: \([a-z]+\))?: ").expect("valid regex"));
+/// The brief that awm types into a session that moved to another scope.
+static BRIEF_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\AThe brief of [^\s/]+/[^\s:]+: ").expect("valid regex"));
 static TASK_HEADER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\AYour task, from the session (\S+)(?: \([^)]*\))?:\n\n").expect("valid regex"));
 /// How a background agent ended, in the notice of its end. An agent that only waits on its own work has not ended.
@@ -205,7 +210,7 @@ fn classify(raw: &str, origin: &Origin) -> Said {
     }
     let body = unwrapped(raw);
     let envelope = body.starts_with("<system-reminder>") || body.starts_with("<task-notification>");
-    if origin.meta || envelope || !matches!(origin.kind, "" | "human") {
+    if origin.meta || envelope || !matches!(origin.kind, "" | "human") || BRIEF_LINE.is_match(&body) {
         return system(&body);
     }
     let (header, body) = match TASK_HEADER.captures(&body) {
@@ -578,7 +583,7 @@ impl Queue {
 
     fn operation(&mut self, entry: &Map<String, Value>) {
         let waiting = &mut self.waiting;
-        let content = text(entry.get("content")).filter(|c| !c.is_empty()).map(|c| unwrapped(&c));
+        let content = text(entry.get("content")).filter(|c| !c.is_empty()).map(|c| HOP_CHAIN.replace(&unwrapped(&c), "$1").into_owned());
         match str_of(entry.get("operation")) {
             "enqueue" => waiting.push(Waiting { text: content, at: stamp_ms(entry) }),
             "dequeue" => self.left += 1,
@@ -1127,6 +1132,7 @@ mod tests {
             user("u2", json!(notice("killed", "Agent \"c\" was stopped by Claude", ""))),
             user("u3", json!(notice("completed", "Agent \"d\" is waiting on its own background work", ""))),
             user("u4", json!(notice("completed", "Background command \"Agent \"e\" finished\" completed (exit code 0)", ""))),
+            user("u5", json!("The brief of awm/dev: For the redux work.")),
         ]);
         let page = fx.read(json!({"limit": 100})).await;
         let items = page["items"].as_array().unwrap();
@@ -1136,7 +1142,7 @@ mod tests {
             "agent:failed|b|Agent \"b\" failed: stalled",
             "agent:stopped|c|Agent \"c\" was stopped by Claude",
         ]);
-        assert_eq!(items[5..].iter().map(|i| i["from"].as_str().unwrap()).collect::<Vec<_>>(), ["system", "system"]);
+        assert_eq!(items[5..].iter().map(|i| i["from"].as_str().unwrap()).collect::<Vec<_>>(), ["system", "system", "system"]);
     }
 
     #[tokio::test]
@@ -1235,6 +1241,9 @@ mod tests {
         assert_eq!(left(fx.read_as(Some(pid), json!({})).await), ["older"]);
         fx.append(&[queue("enqueue", Some("/cd /w")), queue("dequeue", None), assistant("a1", json!([{"type": "text", "text": "x"}]))]);
         assert_eq!(left(fx.read_as(Some(pid), json!({})).await), ["older"], "a command that left no prompt");
+        let sent = |label: &str| format!("<cross-session-message from=\"uds:/x\"{label} from-name=\"peer/one\">\nping\n</cross-session-message>");
+        fx.append(&[queue("enqueue", Some(&sent(" hop-chain=\"4bc6\""))), queue("remove", Some(&sent("")))]);
+        assert_eq!(left(fx.read_as(Some(pid), json!({})).await), ["older"], "a label only the enqueue carries");
     }
 
     #[tokio::test]

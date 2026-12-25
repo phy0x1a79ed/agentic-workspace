@@ -3,6 +3,7 @@
   import { problem } from '../lib/api';
   import { app } from '../lib/state.svelte';
   import { store } from '../lib/format';
+  import { holdOf } from '../home/seats';
   import Icon from '../ui/Icon.svelte';
   import { scrollbar } from '../ui/scrollbar';
   import type { Conversation } from './conversation.svelte';
@@ -36,17 +37,29 @@
     : folded);
   const shown = $derived(rows.slice(from));
   const waiting = $derived(compactsItself(conv.items) ? conv.queued.filter((q) => !isCompact(q.text)) : conv.queued);
+  const hold = $derived(holdOf(app.seatRow));
+  /** The seat's undelivered lines that this page did not send itself, as after a reload. */
+  const owed = $derived((app.seatRow?.waiting ?? []).filter((w) => !conv.pending.some((p) => p.text.trim() === w.text.trim())));
+  $effect(() => {
+    if (!app.seatRow?.waiting?.length) return;
+    const again = setTimeout(() => void app.loadSeats(), 3000);
+    return () => clearTimeout(again);
+  });
   const busy = $derived(conv.state === 'busy');
   const lastFold = $derived(rows.at(-1)?.kind === 'fold' ? rows.at(-1)!.key : '');
-  const tail = $derived(`${rows.length}:${conv.live.map((l) => l.text.length)}:${waiting.length}:${conv.pending.length}:${busy}:${rows.at(-1)?.key}:${(rows.at(-1) as { steps?: unknown[] } | undefined)?.steps?.length}`);
+  const tail = $derived(`${rows.length}:${conv.live.map((l) => l.text.length)}:${waiting.length}:${conv.pending.length}:${owed.length}:${hold}:${busy}:${rows.at(-1)?.key}:${(rows.at(-1) as { steps?: unknown[] } | undefined)?.steps?.length}`);
 
   const isEnd = () => !!box && box.scrollHeight - box.scrollTop - box.clientHeight < NEAR_END;
   // What the page moves by itself neither hides the top bar nor brings up the way down.
   let last = 0;
   function toEnd() {
     if (!box) return;
+    const was = box.scrollTop;
     box.scrollTop = box.scrollHeight;
     last = box.scrollTop;
+    // In the floating chat what is there slides up to make room for what is new.
+    const by = last - was;
+    if (app.stage && by > 0 && by < box.clientHeight) box.animate([{ transform: `translateY(${by}px)` }, { transform: 'none' }], { duration: 220, easing: 'ease-out' });
   }
 
   function toRow({ key, off = 0 }: { key?: string; off?: number }): boolean {
@@ -74,6 +87,7 @@
     await tick();
     if (at < 0 || !toRow(saved!)) toEnd();
     atEnd = isEnd();
+    void earlier();
   }
 
   // Follow the end while the reader is there, also when the message box or the keyboard takes room.
@@ -92,6 +106,7 @@
       wide = box.clientWidth;
       if (atEnd) toEnd();
       else if (turned && place.get()) toRow(JSON.parse(place.get()!));
+      void earlier();
     });
     resized.observe(box);
     return () => resized.disconnect();
@@ -113,16 +128,23 @@
     const before = box.scrollHeight - box.scrollTop;
     await change();
     await tick();
-    box.scrollTop = box.scrollHeight - before;
+    box.scrollTop = atEnd ? box.scrollHeight : box.scrollHeight - before;
     last = box.scrollTop;
   }
 
+  /** Brings in older rows until some wait above the view. A page of tool steps can fold into too few rows to scroll. */
   async function earlier() {
     if (loadingOlder || !ready) return;
     loadingOlder = true;
     try {
-      if (from > 0) await keepPosition(() => { from = Math.max(0, from - 40); });
-      else if (conv.start) await keepPosition(() => conv.loadOlder());
+      while (box?.clientHeight && box.scrollTop < 500 && (from > 0 || conv.start)) {
+        if (from > 0) await keepPosition(() => { from = Math.max(0, from - 40); });
+        else {
+          let got = 0;
+          await keepPosition(async () => { got = await conv.loadOlder(); });
+          if (!got) break;
+        }
+      }
     } finally {
       loadingOlder = false;
     }
@@ -141,7 +163,7 @@
       from = rows.length - START_ROWS;
       void tick().then(toEnd);
     }
-    if (y < 500) void earlier();
+    void earlier();
     clearTimeout(saveTimer);
     saveTimer = setTimeout(savePlace, 250);
   }
@@ -186,13 +208,17 @@
       <button onclick={force}>Send now</button>
     </div>
   {/if}
+  {#each owed as w, i (i)}
+    <div class="mine wait"><Said message={w.text} dictated={w.dictated} {node} /><small>{hold}</small></div>
+  {/each}
   {#each conv.pending as p (p.key)}
     <div class="mine wait">
       <Said message={p.text} dictated={p.dictated} {node} />
       {#if p.status === 'failed'}
         <small class="bad">Not sent: {p.error}</small>
         <div class="turn"><button onclick={() => conv.dismiss(p.key)}>Remove</button><button onclick={() => conv.retry(p.key)}>Try again</button></div>
-      {:else if p.status === 'feedback'}<small>Sent as feedback on the plan</small>{/if}
+      {:else if p.status === 'feedback'}<small>Sent as feedback on the plan</small>
+      {:else if p.status === 'sent' && hold}<small>{hold}</small>{/if}
     </div>
   {/each}
   {#if busy}<WorkLine {conv} {rows} />{/if}
