@@ -98,10 +98,11 @@
 </div>
 
 <style>
-  .picture { flex: 1; min-height: 0; position: relative; overflow: hidden; display: grid; grid-template: 100% / 100%; place-items: center; cursor: zoom-in; touch-action: pan-x; user-select: none; -webkit-user-select: none; }
+  .picture { flex: 1; min-height: 0; container-type: size; position: relative; overflow: hidden; display: grid; grid-template: 100% / 100%; place-items: center; cursor: zoom-in; touch-action: pan-x; user-select: none; -webkit-user-select: none; }
   .zoomed { cursor: grab; touch-action: none; }
   .zoomed.held { cursor: grabbing; }
-  .sheet-of { position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); max-width: 100%; max-height: 100%; }
-  img { max-width: 100%; max-height: 100%; object-fit: contain; }
+  .sheet-of { position: relative; display: grid; }
+  /* Sized by the picture's frame, because the sheet has to be just as wide as the image: the zoom, the pan and the mark count on it. */
+  img { max-width: 100cqw; max-height: 100cqh; }
   button { position: absolute; right: 14px; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); min-height: 40px; padding: 0 18px; border-radius: 20px; background: var(--s3); }
 </style>

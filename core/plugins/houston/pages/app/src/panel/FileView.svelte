@@ -17,6 +17,8 @@
   const version = $derived(exhibit?.version ?? null);
   const title = $derived(exhibit?.title ?? basename(path));
   let text = $state<string | null>(null);
+  /** Over a wide exhibit the banner names the session, so the exhibit carries its own name. A page has its own. */
+  const named = $derived(app.stage && !(text ?? '').trimStart().replace(/^#+\s*/, '').startsWith(title));
   let why = $state('');
   $effect(() => {
     void version;
@@ -64,6 +66,7 @@
 <svelte:window onkeydown={alt} onkeyup={alt} />
 {#if kind === 'picture'}
   <Picture src={app.api.rawUrl(node, path, false, version)} alt={title} {mark} onspot={(spot, img) => { const r = img.getBoundingClientRect(); open(pictureAt(spot, img), spot, r.left + spot[0] * r.width, r.top + spot[1] * r.height); }} />
+  {#if app.stage}<p class="name">{title}</p>{/if}
 {:else if kind === 'page'}
   <div class="page" class:over={!!pick && !app.desk} bind:this={page}>
     <Sealed src={exhibit?.site ?? app.api.sealedUrl(node, path, version)} {title} {picking} onpick={(p, spot) => { const r = page!.getBoundingClientRect(); open(p, spot, r.left + spot[0], r.top + spot[1]); }} />
@@ -72,6 +75,7 @@
 {:else}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div id="smsgs" bind:this={box} onclick={tapped}>
+    {#if named && text !== null}<h2>{title}</h2>{/if}
     {#if why}<p class="note">{why}</p>{:else if text === null}<p class="note">Loading</p>
     {:else if kind === 'markdown'}<div class="it"><Markdown {text} /></div>
     {:else}<pre>{text}</pre>{/if}
@@ -80,6 +84,7 @@
 {#if pick}<Comment quote={pick.quote} {at} {send} bind:words onclose={close} />{/if}
 
 <style>
+  .name { flex: none; margin: 0; padding: 10px 24px 14px; font-weight: 600; }
   .page { flex: 1; min-height: 0; position: relative; overflow: hidden; }
   /* A page may scale to its frame, so the comment lies over it and the spot stays where it is. */
   .over + :global(.cm) { position: absolute; inset: auto 0 0; }
