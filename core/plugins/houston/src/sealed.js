@@ -1,5 +1,5 @@
 // Houston's part of a sealed page. The page around it switches picking on; a tap then sends the spot, and a picture when
-// the spot is on a drawing. It talks to its parent alone and changes nothing until it is asked. files.rs wraps it in a function
+// the spot is on a drawing. A click with Alt held does so at any time. It talks to its parent alone and changes nothing until it is asked. files.rs wraps it in a function
 // together with spots.js.
 const up = (m) => parent.postMessage({ houston: true, ...m }, '*');
 let on = false, box = null, waiting = null;
@@ -59,15 +59,38 @@ function plain(el, x, y) {
   return { spot: { kind: drawn ? 'drawing' : 'element', data, name: name || undefined }, quote: name || (drawn ? 'a spot in the drawing' : el.tagName.toLowerCase()) };
 }
 
-// Plotly makes its own click of a touch, with no place in it.
-let down = [0, 0];
-addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; }, true);
+const picks = (e) => on || e.altKey;
+const plotOf = (e) => (e.target instanceof Element ? e.target.closest('.js-plotly-plot') : null);
+const stop = (e) => { e.preventDefault(); e.stopImmediatePropagation(); };
 
+// Safari on a phone makes no click of a tap on plain text, so the press itself is the tap. A scroll cancels it.
+let down = [0, 0], press = null, took = 0;
+addEventListener('pointerdown', (e) => {
+  down = [e.clientX, e.clientY];
+  press = null;
+  if (!picks(e) || e.button || !e.isPrimary || plotOf(e) || !(e.target instanceof Element)) return;
+  press = e.target;
+  stop(e);
+}, true);
+addEventListener('pointercancel', () => { press = null; }, true);
+addEventListener('pointerup', (e) => {
+  const el = press;
+  press = null;
+  if (!el) return;
+  stop(e);
+  took = e.timeStamp;
+  const [x, y] = down;
+  if (Math.hypot(e.clientX - x, e.clientY - y) < 12) void pick(el, x, y, plain(el, x, y));
+}, true);
+// The page hears nothing of a press that picks.
+for (const name of ['mousedown', 'mouseup', 'click']) addEventListener(name, (e) => { if (!plotOf(e) && (picks(e) || e.timeStamp - took < 500)) stop(e); }, true);
+for (const name of ['touchstart', 'touchmove']) addEventListener(name, (e) => { if (on && !plotOf(e)) e.stopImmediatePropagation(); }, { capture: true, passive: true });
+
+// Plotly says which mark a click is on, a moment after the click. Of a touch it makes a click of its own, with no place in it.
 addEventListener('click', (e) => {
-  if (!on || !(e.target instanceof Element)) return;
-  const el = e.target, [x, y] = e.isTrusted ? [e.clientX, e.clientY] : down, plot = el.closest('.js-plotly-plot');
-  if (!plot) { e.preventDefault(); e.stopImmediatePropagation(); void pick(el, x, y, plain(el, x, y)); return; }
-  // Plotly says which mark a click is on, a moment after the click.
+  const plot = plotOf(e);
+  if (!plot || !picks(e)) return;
+  const el = e.target, [x, y] = e.isTrusted ? [e.clientX, e.clientY] : down;
   if (plot.on && !plot.houston) { plot.houston = true; plot.on('plotly_click', (d) => { if (waiting && d.points?.[0]) { const go = waiting; waiting = null; go(mark(d.points[0])); } }); }
   const go = (found) => void pick(el, x, y, found);
   waiting = go;
@@ -75,10 +98,15 @@ addEventListener('click', (e) => {
   setTimeout(() => { if (waiting === go) { waiting = null; go(near ? mark(near) : plain(el, x, y)); } }, 120);
 }, true);
 
+function aim(shown) {
+  document.documentElement.style.cursor = shown ? 'crosshair' : '';
+  if (!shown) { box?.remove(); box = null; }
+}
 addEventListener('pointermove', (e) => {
-  if (!on || e.pointerType !== 'mouse' || !(e.target instanceof Element)) return;
+  if (e.pointerType !== 'mouse' || !(e.target instanceof Element)) return;
+  if (!picks(e)) { if (box) aim(false); return; }
   const r = e.target.getBoundingClientRect();
-  if (!box) { box = document.createElement('div'); document.documentElement.append(box); }
+  if (!box) { aim(true); box = document.createElement('div'); document.documentElement.append(box); }
   box.style.cssText = `position:fixed;z-index:2147483647;pointer-events:none;border-radius:4px;box-shadow:0 0 0 2px #3b82f6;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px`;
 }, true);
 
@@ -86,8 +114,9 @@ addEventListener('message', (e) => {
   if (e.source !== parent || !e.data || e.data.houston !== true) return;
   if ('pick' in e.data) {
     on = !!e.data.pick;
-    document.documentElement.style.cursor = on ? 'crosshair' : '';
-    if (!on) { box?.remove(); box = null; }
+    aim(on);
   }
 });
 addEventListener('keydown', (e) => { if (e.key === 'Escape') up({ escape: true }); });
+// A bare Alt would move the focus to the browser's menu.
+addEventListener('keyup', (e) => { if (e.key === 'Alt') { e.preventDefault(); if (!on) aim(false); } });

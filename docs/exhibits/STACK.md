@@ -55,4 +55,4 @@ None active.
 - **gallery** — groups of ordered galleries, two zoom levels, a looping group bar. Replaces **overview**.
 - **first-version** — the eight answers that open planning: Tabler icons, shared scope gallery, own session's asks, real previews, everything in one build.
 - **present** — a project's files, a mask per scope, links with hidden ids.
-- **desk-layout** — the exhibit in the middle and the chat beside it.
+- **desk-layout** — the exhibit over the middle and right columns, and the chat in a floating panel.

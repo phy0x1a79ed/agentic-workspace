@@ -2,7 +2,7 @@
   import { app } from '../lib/state.svelte';
   import type { Pick } from '../lib/types';
 
-  /** An HTML or SVG file that runs in an origin of its own. While `picking`, a tap in it marks a spot. */
+  /** An HTML or SVG file that runs in an origin of its own. While `picking`, a tap in it marks a spot, and a click with Alt held always does. */
   let { src, title, picking = false, onpick }: { src: string; title: string; picking?: boolean; onpick: (p: Pick, at: [number, number]) => void } = $props();
   let frame: HTMLIFrameElement;
   let ready = $state(false);
@@ -11,7 +11,7 @@
   function heard(e: MessageEvent) {
     if (e.source !== frame.contentWindow || e.data?.houston !== true) return;
     if (e.data.escape) app.pop();
-    if (picking && e.data.pick && typeof e.data.pick.spot === 'object') {
+    if (e.data.pick && typeof e.data.pick.spot === 'object') {
       const { spot, quote, x, y } = e.data.pick;
       onpick({ spot, quote: String(quote), picture: typeof e.data.picture === 'string' ? e.data.picture : null }, [Number(x), Number(y)]);
     }

@@ -149,6 +149,7 @@ fn pieces(app: Arc<App>, headers: HeaderMap, node: String, path: String) -> Piec
 /// `head`, which stands for the first `sent` bytes of the file, and then the rest as the browser takes it.
 fn whole(head: Vec<u8>, sent: u64, size: u64, piece: Piece) -> Response {
     let length = head.len() as u64 + size.saturating_sub(sent);
+    // Compression polls once more after the end, which an unfused unfold answers with a panic that cuts the page short.
     let mut res = Body::from_stream(futures_util::stream::unfold((Some(head), sent, piece), move |(held, offset, piece)| async move {
         if let Some(head) = held {
             return Some((Ok(Bytes::from(head)), (None, offset, piece)));
@@ -160,7 +161,7 @@ fn whole(head: Vec<u8>, sent: u64, size: u64, piece: Piece) -> Response {
             Ok((_, bytes)) if !bytes.is_empty() => { let next = offset + bytes.len() as u64; Some((Ok(Bytes::from(bytes)), (None, next, piece))) }
             _ => Some((Err(std::io::Error::other("the file changed while it was sent")), (None, size, piece))),
         }
-    }))
+    }).fuse())
     .into_response();
     res.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from(length));
     res
@@ -389,6 +390,11 @@ mod tests {
             assert!(!policy.iter().any(|r| r.contains("http") || (r.contains("'self'") && !r.starts_with("frame-ancestors"))), "{policy:?}");
             assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
         }
+        let mut zipped = site.signed_in.clone();
+        zipped.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+        site.fake.script("mizar", "raw", vec![Ok(piece(html, html.len(), "a.html"))]);
+        let (_, h, body) = get_raw(&site, "/api/files/mizar/sealed?path=~/a.html", &zipped).await;
+        assert!(h[header::CONTENT_ENCODING] == "gzip" && body.len() > 18, "a browser asks for compression, and the page comes whole");
         let (_, h, _) = ask(&site, Method::GET, "/api/me", &site.signed_in, HOST, "").await;
         assert!(h[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains("frame-src 'self' https://auth.example.test;"), "the page may frame it");
     }

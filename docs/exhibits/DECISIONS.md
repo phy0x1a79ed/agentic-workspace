@@ -89,8 +89,13 @@ On an HTML page a tap must still work the page, so a button in the header switch
 
 **Question.** How does an exhibit show on a wide screen?
 
-**Tony's words.** The chat is a side column “like Twitch chat”.
+**Tony's words.** “When an exhibit opens, it takes up the entire space of the chat and the exhibit panel. This is one unified panel.” “The chat itself is like a blurred floating panel that can be moved around and is typically docked on the bottom right corner.” “new messages from the agent kind of scroll up, just like how Twitch chat works.” “holding down left Alt and then clicking on a spot would also kind of start a little message pop-up”.
 
-**Design.** An open exhibit, plan, report or review takes the middle, and the chat moves to the right column. A round button at the bottom right opens the message box over the page. Closing it gives the three columns back. Questions, approvals and background work stay in the right column.
+**Design.**
 
-**Landed.** `core/plugins/houston/pages/app/src/App.svelte` and the end of `app.css`.
+- An open exhibit, plan, report or review fills all but the left column. Closing it gives the three columns back. Questions, approvals and background work stay in the right column.
+- A round button at the bottom right opens the chat as a floating panel that blurs and darkens what is behind it. The panel holds the messages and the message box. Its title drags it, and it docks when dropped near the corner. The browser remembers its place. New messages push the others up.
+- A green dot on the button says that the agent wrote something while the panel was closed.
+- A comment is a pop-up beside its spot, and a bar at the bottom on a phone. Alt with a click opens it on any page, document or image. The button in the bar does the same for pages without Alt.
+
+**Landed.** `App.svelte`, the end of `app.css` and `panel/Comment.svelte`, all in `core/plugins/houston/pages/app/src/`, and `core/plugins/houston/src/sealed.js`.
