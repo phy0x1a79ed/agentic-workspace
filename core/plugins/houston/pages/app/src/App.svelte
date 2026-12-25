@@ -56,7 +56,7 @@
     near = (Math.abs(e.clientX - (app.slim ? 0 : left)) < 70 && Math.abs(e.clientY - FOLD) < 60) || (app.slim && e.clientX < 16);
   }
   /** Over an exhibit the chat floats in a panel of its own, which the round button opens. It docks in the bottom right corner. */
-  const DOCK = 16, SNAP = 48;
+  const DOCK = 16, SNAP = 48, BAR = 46;
   const spotOf = store('houston.chat');
   let saying = $state(false);
   let panel: HTMLElement;
@@ -70,7 +70,7 @@
   $effect(() => { void app.conv; read = untrack(() => newest); });
   let held: { x: number; y: number; right: number; bottom: number } | null = null;
   function grab(e: PointerEvent) {
-    if (!app.stage || e.button || !(e.target instanceof Element) || !e.target.closest('#top') || e.target.closest('.pm')) return;
+    if (!app.stage || e.button || !(e.target instanceof Element) || !e.target.closest('#grip')) return;
     const r = panel.getBoundingClientRect();
     held = { x: e.clientX, y: e.clientY, right: innerWidth - r.right, bottom: innerHeight - r.bottom };
     panel.setPointerCapture(e.pointerId);
@@ -78,7 +78,7 @@
   function drag(e: PointerEvent) {
     if (!held) return;
     const fit = (v: number, most: number) => Math.round(Math.max(0, Math.min(most, v)));
-    gap = { right: fit(held.right + held.x - e.clientX, innerWidth - panel.offsetWidth), bottom: fit(held.bottom + held.y - e.clientY, innerHeight - panel.offsetHeight) };
+    gap = { right: fit(held.right + held.x - e.clientX, innerWidth - panel.offsetWidth), bottom: fit(held.bottom + held.y - e.clientY, innerHeight - BAR - panel.offsetHeight) };
   }
   function drop() {
     if (!held) return;
@@ -105,9 +105,9 @@
 
 <div id="frame" class:desk={app.desk} class:slim={app.desk && app.slim} class:fresh={app.fresh} class:shell={app.tty && !app.isMachine} class:shell2={app.tty} class:under={!chatShown} class:stage={app.stage} class:saying
   style:--wl="{app.slim ? 0 : left}px" style:--wr="{right}px" style:--foot="{app.sizes.foot}px" style:--h="{app.sizes.top}px">
+  <TopBar />
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div id="chat" bind:this={panel} inert={app.stage && !saying} style:--cx="{gap.right}px" style:--cy="{gap.bottom}px" onpointerdown={grab} onpointermove={drag} onpointerup={drop} onpointercancel={drop}>
-  <TopBar />
   {#if app.fresh}
     <NewChat />
   {:else if app.selected && app.conv}
@@ -129,7 +129,7 @@
     {/if}
     {#if app.desk}<TerminalDock />{/if}
   </div>
-  {#if app.stage}<button id="hush" aria-label="Close the chat" onclick={() => say(false)}><Icon name="x" /></button>{/if}
+  {#if app.stage}<div id="grip"></div><button id="hush" aria-label="Close the chat" onclick={() => say(false)}><Icon name="x" /></button>{/if}
   </div>
   <PullDown />
   <SubPanel />
