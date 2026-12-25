@@ -33,10 +33,13 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, parent?: Node, text?:
 function link(parent: Node, href: string, label: string | null): void {
   if (href.startsWith('x:')) {
     // The page opens it, and says its current name under the pointer.
-    const b = el('button', parent);
-    b.type = 'button';
+    // A button would not wrap within its sentence.
+    const b = el('span', parent);
     b.className = 'xl';
+    b.role = 'link';
+    b.tabIndex = 0;
     b.dataset.x = href.slice(2).trim();
+    b.onkeydown = (e) => { if (e.key === 'Enter') b.click(); };
     inline(label ?? href, b);
     return;
   }

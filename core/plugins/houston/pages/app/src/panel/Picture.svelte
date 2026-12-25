@@ -4,8 +4,8 @@
   // An image that zooms at the fingers, the wheel or a double tap, and pans while it is zoomed.
   /** `onspot` gets a single tap, or at once a click with Alt held, as shares of the image's width and height. `mark` shows such a place. */
   /** `cut` is the only area that shows. `lit` is an area with a line around it. A tap on an area of `areas` that leads somewhere is for `onlink`, unless `picking`. */
-  let { src, alt, mark = null, areas = [], cut = [0, 0, 1, 1], lit = null, picking = false, ratio = $bindable(0), onspot, onlink }: {
-    src: string; alt: string; mark?: [number, number] | null; areas?: Area[]; cut?: Area['at']; lit?: Area['at'] | null; picking?: boolean; ratio?: number;
+  let { src, alt, mark = null, areas = [], cut = [0, 0, 1, 1], lit = null, picking = false, still = false, ratio = $bindable(0), onspot, onlink }: {
+    src: string; alt: string; mark?: [number, number] | null; areas?: Area[]; cut?: Area['at']; lit?: Area['at'] | null; picking?: boolean; /** Leaves the wheel to the canvas until it is zoomed. */ still?: boolean; ratio?: number;
     onspot?: (at: [number, number], img: HTMLImageElement) => void; onlink?: (a: Area) => void;
   } = $props();
   const across = $derived((v: number) => `${((v - cut[0]) / cut[2]) * 100}%`), down_ = $derived((v: number) => `${((v - cut[1]) / cut[3]) * 100}%`);
@@ -33,10 +33,12 @@
     y = clamp(ny, Math.max(0, (sheet.offsetHeight * scale - box.clientHeight) / 2));
   }
 
+  /** How large the canvas around it draws it. */
+  const k0 = () => box.getBoundingClientRect().width / box.offsetWidth || 1;
   /** Zoom by `k` and keep what is under the screen point there, moved by `dx`, `dy`. */
   function zoom(k: number, cx: number, cy: number, dx = 0, dy = 0) {
     const r = box.getBoundingClientRect();
-    const px = cx - r.left - r.width / 2, py = cy - r.top - r.height / 2;
+    const px = (cx - r.left - r.width / 2) / k0(), py = (cy - r.top - r.height / 2) / k0();
     const s = Math.max(1, Math.min(scale * k, Math.max(8, full() * 4)));
     place(s, px + dx - (px - x) * (s / scale), py + dy - (py - y) * (s / scale));
   }
@@ -53,7 +55,7 @@
     const was = fingers.get(e.pointerId);
     if (!was) return;
     const now: [number, number] = [e.clientX, e.clientY];
-    const dx = now[0] - was[0], dy = now[1] - was[1];
+    const dx = (now[0] - was[0]) / k0(), dy = (now[1] - was[1]) / k0();
     moved += Math.hypot(dx, dy);
     const other = [...fingers].find(([id]) => id !== e.pointerId)?.[1];
     fingers.set(e.pointerId, now);
@@ -89,7 +91,9 @@
   /** These two must be able to stop the browser's own zoom and swipe, so they are not passive. */
   function gestures(node: HTMLElement) {
     const wheel = (e: WheelEvent) => {
+      if (still && scale === 1) return;
       e.preventDefault();
+      e.stopPropagation();
       const px = e.deltaMode ? e.deltaY * 16 : e.deltaY;
       zoom(Math.exp(-clamp(px, 100) * (e.ctrlKey ? 0.01 : 0.002)), e.clientX, e.clientY);
     };

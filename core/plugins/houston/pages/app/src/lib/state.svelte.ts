@@ -316,7 +316,7 @@ class App {
     if (!s) return undefined;
     try {
       const x = await this.api.exhibit(s.node, s.id, ref);
-      if (this.selected === s) this.linked = { ...this.linked, [ref]: x, [x.id]: x };
+      if (this.selected === s) this.linked = { ...this.linked, [x.id]: { ...x, part: null }, [ref]: x };
       return x;
     } catch (e) {
       if (!(e instanceof ApiError) || e.status !== 404) return undefined;
@@ -324,10 +324,15 @@ class App {
       return null;
     }
   }
-  async openExhibit(ref: string): Promise<void> {
+  /** The exhibit that a link leads to. It says so when there is none. */
+  async lookUp(ref: string): Promise<Exhibit | null> {
     const x = this.exhibit(ref) ?? (await this.readExhibit(ref));
+    if (!x) this.toast(x === null ? 'This exhibit is gone' : 'The exhibit did not load');
+    return x ?? null;
+  }
+  async openExhibit(ref: string): Promise<void> {
+    const x = await this.lookUp(ref);
     if (x) this.push({ kind: 'exhibit', ref: x.id, part: x.part });
-    else this.toast(x === null ? 'This exhibit is gone' : 'The exhibit did not load');
   }
   /** Takes the dot away, here and on the person's other devices. */
   seen(x: Exhibit): void {

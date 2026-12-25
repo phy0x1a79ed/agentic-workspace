@@ -1,4 +1,5 @@
-import type { EventEntry, EventKind } from './types.ts';
+import { kindOf } from './attached.ts';
+import type { EventEntry, EventKind, Exhibit } from './types.ts';
 import type { IconName } from './icons.ts';
 
 export const kindName: Record<EventKind, string> = { question: 'Question', report: 'Doc', review: 'Review', plan: 'Plan', approval: 'Approval' };
@@ -12,3 +13,6 @@ export function answerOf(e: EventEntry): string {
   if (e.state === 'dismissed') return e.kind === 'question' ? 'No answer needed' : '';
   return e.kind === 'plan' || e.kind === 'review' || e.kind === 'approval' ? 'Approved' : '';
 }
+
+/** Whether what shows takes taps itself, so that a comment on a spot needs a button. */
+export const takesTaps = (path: string, x?: Exhibit | null): boolean => !!x?.site || kindOf(path) === 'page' || !!x?.parts?.some((p) => p.link);

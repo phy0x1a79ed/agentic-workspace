@@ -5,7 +5,7 @@
   import { kindOf } from '../lib/attached';
   import { basename } from '../lib/paths';
   import { pictureAt, textAt } from '../lib/spot';
-  import type { Exhibit, Link, Pick, Places, Wheel } from '../lib/types';
+  import type { Exhibit, XLink, Pick, Places, Wheel } from '../lib/types';
   import Markdown from '../chat/Markdown.svelte';
   import Comment from './Comment.svelte';
   import Picture from './Picture.svelte';
@@ -13,11 +13,12 @@
 
   /** A file in full, from the chat or as an exhibit. A tap on a spot opens a comment on it. A page takes taps itself, so there it does so only while `picking` or with Alt held. */
   /** `part` is the part to show: with a line around it, or alone when `cut`. A tap on a link to an exhibit is for `onlink`. `onmoved` hears when a link or the part may stand elsewhere. */
-  let { node, path, exhibit, picking = false, part = null, cut = false, bare = false, size = $bindable([0, 0]), onlink, onmoved, onwheel, ontouched, box = $bindable() }: {
+  let { node, path, exhibit, picking = false, part = null, cut = false, bare = false, size = $bindable([0, 0]), called = $bindable(''), onlink, onmoved, onwheel, ontouched, box = $bindable() }: {
     node: string; path: string; exhibit?: Exhibit; picking?: boolean; part?: string | null; cut?: boolean;
     /** In a window, which has its own heading. */ bare?: boolean;
     /** The width and height that suit what shows, in a window. A height of 0 is as high as the text. */ size?: [number, number];
-    onlink?: (l: Link) => void; onmoved?: () => void; onwheel?: (w: Wheel) => void; ontouched?: () => void; box?: HTMLElement;
+    /** What the part is called. */ called?: string;
+    onlink?: (l: XLink) => void; onmoved?: () => void; onwheel?: (w: Wheel) => void; ontouched?: () => void; box?: HTMLElement;
   } = $props();
   const kind = $derived(exhibit?.site ? 'page' : kindOf(path));
   const version = $derived(exhibit?.version ?? null);
@@ -57,7 +58,7 @@
   $effect(() => { if (!picking && kind === 'page') close(); });
 
   /** `x:#part` is a part of the same exhibit. */
-  const follow = (l: Link) => { if (onlink) onlink(l); else void app.openExhibit(l.ref.startsWith('#') && exhibit ? exhibit.id + l.ref : l.ref); };
+  const follow = (l: XLink) => { if (onlink) onlink(l); else void app.openExhibit(l.ref.startsWith('#') && exhibit ? exhibit.id + l.ref : l.ref); };
 
   // --- Parts and links. Every kind of content tells where they are on the screen.
   let picture: Picture | undefined = $state();
@@ -73,22 +74,26 @@
   let clip = $state(0);
   const shrunk = $derived(shown ? Math.min(1, clip / shown[2] || 1) : 1);
   const links = () => [...(box?.querySelectorAll<HTMLElement>('.md [data-x]') ?? [])];
-  /** Where a link shows on the screen, when it is there. */
-  export function rectOf(l: Link): DOMRect | null {
-    if (kind === 'picture') { const a = areas.filter((a) => a.link === l.ref)[l.n]; return a && picture ? picture.rectOf(a.at) : null; }
-    if (kind !== 'page') return links().filter((e) => e.dataset.x === l.ref)[l.n]?.getBoundingClientRect() ?? null;
+  /** From a place in the page's frame to one on the screen. */
+  function onScreen([x, y, w, h]: [number, number, number, number]): DOMRect {
+    const f = frame!.getBoundingClientRect(), k = f.width / frame!.offsetWidth;
+    return new DOMRect(f.left + x * k, f.top + y * k, w * k, h * k);
+  }
+  /** Where a link is on the screen, a box for each row of its words. None when it does not show, and null when it is not there. */
+  export function rectsOf(l: XLink): DOMRect[] | null {
+    if (kind === 'picture') { const a = areas.filter((a) => a.link === l.ref)[l.n]; return a && picture ? [picture.rectOf(a.at)] : null; }
+    if (kind !== 'page') { const a = links().filter((e) => e.dataset.x === l.ref)[l.n]; return a ? [...a.getClientRects()] : null; }
     if (!places || !frame) return null;
-    const r = places.links.find((o) => o.ref === l.ref && o.n === l.n)?.rect ?? (l.n < 0 && l.spot ? [l.spot[0] - places.scroll[0], l.spot[1] - places.scroll[1], l.spot[2], l.spot[3]] : null);
-    if (!r) return null;
-    const f = frame.getBoundingClientRect(), k = f.width / frame.offsetWidth;
-    return new DOMRect(f.left + r[0] * k, f.top + r[1] * k, r[2] * k, r[3] * k);
+    const r = places.links.find((o) => o.ref === l.ref && o.n === l.n)?.rect ?? (l.n < 0 && l.spot ? [l.spot[0] - places.scroll[0], l.spot[1] - places.scroll[1], l.spot[2], l.spot[3]] as [number, number, number, number] : null);
+    return r && [onScreen(r)];
   }
   $effect(() => { void [places, high, clip, ratio, text]; onmoved?.(); });
   $effect(() => {
     if (kind === 'picture') size = ratio ? [ratio > 1 ? 560 : 400, (ratio > 1 ? 560 : 400) / ratio] : [400, 300];
-    else if (kind === 'page') size = cut ? (shown ? [shown[2], shown[3] * shrunk] : [400, 200]) : [760, 560];
-    else size = [kind === 'markdown' ? 400 : 560, 0];
+    else if (kind === 'page') { if (!cut) size = [760, 560]; else if (shown) size = [shown[2], shown[3] * shrunk]; }
+    else size = [kind === 'markdown' ? 480 : 600, 0];
   });
+  $effect(() => { if (kind === 'page' || kind === 'picture') called = (kind === 'page' ? places?.part?.title : area?.title) || part || ''; });
   /** Shows the part of a document: alone, or with a line around it. A row or an item shows with its table or list. */
   let drawn = $state(0);
   $effect(() => {
@@ -101,10 +106,11 @@
     const own = top ? [top as Element] : [];
     if (top && top === at && level(top) < 9) for (let next = top.nextElementSibling; next && level(next) > level(top); next = next.nextElementSibling) own.push(next);
     lost = !!part && !at;
+    called = (at && level(at) < 9 ? at.textContent : at?.dataset.kind?.replace(/^./, (c) => c.toUpperCase())) || part || '';
     md.classList.toggle('cut', cut && !!at);
     for (const e of md.children) e.classList.toggle('in', own.includes(e));
     if (at && (!cut || at !== top)) at.classList.add('lit');
-    if (at && !cut) at.scrollIntoView({ block: 'center' });
+    if (at && !cut && drawn === 1) at.scrollIntoView({ block: 'center' });
     onmoved?.();
     return () => at?.classList.remove('lit');
   });
@@ -131,13 +137,13 @@
 
 <svelte:window onkeydown={alt} onkeyup={alt} />
 {#if kind === 'picture'}
-  <Picture bind:this={picture} bind:ratio src={app.api.rawUrl(node, path, false, version)} alt={title} {mark} {areas} {picking} cut={cut ? area?.at : undefined} lit={cut ? null : area?.at} onlink={(a) => follow({ ref: a.link!, n: areas.filter((o) => o.link === a.link).indexOf(a) })} onspot={(spot, img) => { const r = img.getBoundingClientRect(); open(pictureAt(spot, img), spot, r.left + spot[0] * r.width, r.top + spot[1] * r.height); }} />
+  <Picture bind:this={picture} bind:ratio src={app.api.rawUrl(node, path, false, version)} alt={title} {mark} {areas} {picking} still={bare} cut={cut ? area?.at : undefined} lit={cut ? null : area?.at} onlink={(a) => follow({ ref: a.link!, n: areas.filter((o) => o.link === a.link).indexOf(a) })} onspot={(spot, img) => { const r = img.getBoundingClientRect(); open(pictureAt(spot, img), spot, r.left + spot[0] * r.width, r.top + spot[1] * r.height); }} />
   {#if app.stage && !bare}<p class="name">{title}</p>{/if}
 {:else if kind === 'page'}
   <div class="page" class:over={!!pick && !app.desk} bind:this={page} bind:clientWidth={clip} style:--part={shown ? `${shown[2]}px` : undefined}>
     <div class="frame" bind:this={frame} style:width={cut ? `${WIDE}px` : undefined} style:height={cut ? `${high}px` : undefined} style:transform={shown ? `scale(${shrunk}) translate(${-shown[0]}px, ${-shown[1]}px)` : undefined}>
-      <Sealed src={exhibit?.site ?? app.api.sealedUrl(node, path, version)} {title} {picking} exhibit={exhibit?.id} watch={{ part, cut, hands: bare }} onlink={follow} onplaces={(p) => { places = p; }} {onwheel} {ontouched}
-        onpick={(p, spot) => { const r = frame!.getBoundingClientRect(), k = r.width / frame!.offsetWidth; open(p, spot, r.left + spot[0] * k, r.top + spot[1] * k); }} />
+      <Sealed src={exhibit?.site ?? app.api.sealedUrl(node, path, version)} {title} {picking} exhibit={exhibit?.id} watch={{ part, cut, hands: !!onwheel }} onlink={follow} onplaces={(p) => { places = p; }} onwheel={onwheel && ((w) => { const { x, y } = onScreen([w.x, w.y, 0, 0]); onwheel({ ...w, x, y }); })} {ontouched}
+        onpick={(p, spot) => { const { x, y } = onScreen([...spot, 0, 0]); open(p, spot, x, y); }} />
       {#if places?.part && !(cut && places.part.rect.join() === places.part.shown.join())}{@const [x, y, w, h] = places.part.rect}<i class="lit" style:left="{x}px" style:top="{y}px" style:width="{w}px" style:height="{h}px"></i>{/if}
       {#if mark}<i class="spot" style:left="{mark[0]}px" style:top="{mark[1]}px"></i>{/if}
     </div>

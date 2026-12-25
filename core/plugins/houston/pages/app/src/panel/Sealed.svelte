@@ -1,10 +1,10 @@
 <script lang="ts">
   import { problem } from '../lib/api';
   import { app } from '../lib/state.svelte';
-  import type { Link, Pick, Places, StatePush, Watch, Wheel } from '../lib/types';
+  import type { XLink, Pick, Places, StatePush, Watch, Wheel } from '../lib/types';
 
   /** An HTML or SVG file that runs in an origin of its own. While `picking`, a tap in it marks a spot, and a click with Alt held always does. */
-  let { src, title, picking = false, exhibit, watch, onpick, onlink, onplaces, onwheel, ontouched }: { src: string; title: string; picking?: boolean; exhibit?: string; watch: Watch; onlink: (l: Link) => void; onplaces: (p: Places) => void; onwheel?: (w: Wheel) => void; ontouched?: () => void; onpick: (p: Pick, at: [number, number]) => void } = $props();
+  let { src, title, picking = false, exhibit, watch, onpick, onlink, onplaces, onwheel, ontouched }: { src: string; title: string; picking?: boolean; exhibit?: string; watch: Watch; onlink: (l: XLink) => void; onplaces: (p: Places) => void; onwheel?: (w: Wheel) => void; ontouched?: () => void; onpick: (p: Pick, at: [number, number]) => void } = $props();
   let frame: HTMLIFrameElement;
   let ready = $state(false);
   $effect(() => { if (ready) frame.contentWindow?.postMessage({ houston: true, pick: picking }, '*'); });
