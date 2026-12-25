@@ -6,11 +6,11 @@ Track open questions about the information that manuscripts, figures and other p
 
 ## Current
 
-**manuscript**. Tony picked it on 2026-12-24, with figures folded in: “The main thing is now connected exhibits. There are smaller views or maybe an indexed exhibit that the main manuscript one can refernece so that the clicks on sentnces works and the clicks on figures can reference other foigures/tables”. He then set the general form: “soem system for an exhibit to partition itself and index the partitions. THen another exhibit can point to those partiions by its index and that gets displayed somehow”. This replaces the separate evidence index. Proposed: a page marks its parts, awm lists them, a link names one part, and the part opens in a floating window. On the window: “we already have floating windows like the chat, this can become one of those that gets doc'ed. I imagine for manuscript we will ahve margins with room. for figures, im imagining more of an infinite canvas type deal”. An accordion that opens the next exhibit to the right can chain, “but this is awkward for manuscript case”. Then one form for both: “maybe manuscript should be an infinite canvase aswell as a sort of tapestry. then windows can chain to the right. maybe then we can have just a seed exhibit within an exhibit space that can open multiple exhibits”. This replaces the margin and the separate figure canvas.
+**manuscript**. Tony picked it on 2026-12-24, with figures folded in: “The main thing is now connected exhibits. There are smaller views or maybe an indexed exhibit that the main manuscript one can refernece so that the clicks on sentnces works and the clicks on figures can reference other foigures/tables”. He then set the general form: “soem system for an exhibit to partition itself and index the partitions. THen another exhibit can point to those partiions by its index and that gets displayed somehow”. This replaces the separate evidence index. Proposed: a page marks its parts, awm lists them, a link names one part, and the part opens in a floating window. On the window: “we already have floating windows like the chat, this can become one of those that gets doc'ed. I imagine for manuscript we will ahve margins with room. for figures, im imagining more of an infinite canvas type deal”. An accordion that opens the next exhibit to the right can chain, “but this is awkward for manuscript case”. Then one form for both: “maybe manuscript should be an infinite canvase aswell as a sort of tapestry. then windows can chain to the right. maybe then we can have just a seed exhibit within an exhibit space that can open multiple exhibits”. This replaces the margin and the separate figure canvas. Houston keeps the arrangement of a space, per exhibit. On two windows from one exhibit: “different sentences can open a different figure from the same exhibit, so the exhibit is opened twice”. Proposed: a window belongs to the link that opened it, and names one part.
 
 ## Waiting on the user
 
-- Whether the arrangement of an exhibit space is kept.
+- His impression of the exhibit space mock (`docs/exhibits/space-mock.html`, in the gallery under Design).
 - His word on the new banner and the fading chat glass.
 - His impressions of the live base view: a comment on a sentence, an image and a figure, the copy button of the reference site (x0327ad0c), and a comment on a 3D view there.
 
@@ -47,6 +47,7 @@ None active.
 
 ## Side work
 
+- 2026-12-24 — Another session extends comments to all of Houston. Coordinate the overlap only: “implementation is out of scope. focus our our objectives”.
 - 2026-12-23 — Tony's Houston mock comments on the board, Home and Seats were done here: Reset all, frosted search, Seats changes. With Tony's OK, the Seats/Secretary work went to secretary/design as journal post 3dac90ed-b602-47bb-92d0-17edae1f166e in awm/feat-secretary. That session sat at a modal prompt and could not be messaged live. Mock version 1798081726-0885. houston-gui/redesign has retired with no successor.
 
 ## Closed
