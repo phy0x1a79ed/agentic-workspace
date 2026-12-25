@@ -11,7 +11,7 @@ Track open questions about the information that manuscripts, figures and other p
 ## Waiting on the user
 
 - The first item of the next set.
-- His impressions of the live base view: a comment on a sentence, an image and a figure, the "Copy #" button in Avatar references, and a comment on a 3D view there.
+- His impressions of the live base view: a comment on a sentence, an image and a figure, the copy button of the reference site (x0327ad0c), and a comment on a 3D view there.
 
 ## Preferences
 
