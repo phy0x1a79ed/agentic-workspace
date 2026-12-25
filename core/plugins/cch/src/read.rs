@@ -58,6 +58,8 @@ static FROM_ADDR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\bfrom="([^"]
 /// Who a line is from. A peer's line comes through channel, which names the peer after itself.
 static SENDER_LINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\A(?:from channel@[A-Za-z0-9_.-]+(?: \([a-z]+\))?: )?from ([^\n@]+)@[A-Za-z0-9_.-]+(?: \[[^\]]*\])?(?: \([a-z]+\))?: ").expect("valid regex"));
+/// The brief that awm types into a session that moved to another scope.
+static BRIEF_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\AThe brief of [^\s/]+/[^\s:]+: ").expect("valid regex"));
 static TASK_HEADER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\AYour task, from the session (\S+)(?: \([^)]*\))?:\n\n").expect("valid regex"));
 /// How a background agent ended, in the notice of its end. An agent that only waits on its own work has not ended.
@@ -208,7 +210,7 @@ fn classify(raw: &str, origin: &Origin) -> Said {
     }
     let body = unwrapped(raw);
     let envelope = body.starts_with("<system-reminder>") || body.starts_with("<task-notification>");
-    if origin.meta || envelope || !matches!(origin.kind, "" | "human") {
+    if origin.meta || envelope || !matches!(origin.kind, "" | "human") || BRIEF_LINE.is_match(&body) {
         return system(&body);
     }
     let (header, body) = match TASK_HEADER.captures(&body) {
@@ -1130,6 +1132,7 @@ mod tests {
             user("u2", json!(notice("killed", "Agent \"c\" was stopped by Claude", ""))),
             user("u3", json!(notice("completed", "Agent \"d\" is waiting on its own background work", ""))),
             user("u4", json!(notice("completed", "Background command \"Agent \"e\" finished\" completed (exit code 0)", ""))),
+            user("u5", json!("The brief of awm/dev: For the redux work.")),
         ]);
         let page = fx.read(json!({"limit": 100})).await;
         let items = page["items"].as_array().unwrap();
@@ -1139,7 +1142,7 @@ mod tests {
             "agent:failed|b|Agent \"b\" failed: stalled",
             "agent:stopped|c|Agent \"c\" was stopped by Claude",
         ]);
-        assert_eq!(items[5..].iter().map(|i| i["from"].as_str().unwrap()).collect::<Vec<_>>(), ["system", "system"]);
+        assert_eq!(items[5..].iter().map(|i| i["from"].as_str().unwrap()).collect::<Vec<_>>(), ["system", "system", "system"]);
     }
 
     #[tokio::test]
