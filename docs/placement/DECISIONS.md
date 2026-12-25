@@ -87,3 +87,5 @@
 - A failed save is logged and the award still goes out. A full disk and then a restart can award a job twice. Refusing awards on a full disk would stop the market.
 
 **Also fixed.** A link that dropped failed every promise still in line, and the window of a finished round could close a re-posted one.
+
+**Landed.** Live in release 59946f83 (b336875b, 600ac2ff). The market process was killed with three jobs running. Two settled with their results, and the third stopped on a cancel given before its provider was back.

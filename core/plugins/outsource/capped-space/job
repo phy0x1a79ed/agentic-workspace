@@ -1,0 +1,63 @@
+#!/usr/bin/python3
+"""Run a job's command as the space's user inside its slice: job <pid> <command>...
+
+The work dir is the cwd. The job ends with process <pid>, the provider's handle on it, because a
+cancel kills that process and cannot signal this one.
+"""
+import os, pathlib, pwd, select, shutil, subprocess, sys
+
+USER, ROOT = "outsource-job", pathlib.Path("/srv/outsource")
+
+owner = os.pidfd_open(int(sys.argv[1]))
+work = pathlib.Path.cwd().resolve()
+assert work.parent == ROOT / "work", f"{work} is not a work dir of the space"
+unit = f"outsource-job-{work.name}"
+tony = work.stat().st_uid
+job = pwd.getpwnam(USER).pw_uid
+tmp = ROOT / "tmp" / work.name
+
+
+def give(uid):
+    for d in work, *(p for p in work.rglob("*") if not p.is_symlink()):
+        os.chown(d, uid, -1, follow_symlinks=False)
+
+
+shutil.rmtree(tmp, ignore_errors=True)
+tmp.mkdir(mode=0o700)
+os.chown(tmp, job, -1)
+for d in work, *(p for p in work.rglob("*") if p.is_dir() and not p.is_symlink()):
+    d.chmod(0o2775)  # what the job makes stays in the provider's group
+give(job)
+props = [
+    "UMask=0002",
+    "OOMPolicy=continue",  # the kernel ends the process, and the job reports it
+    "ProtectHome=yes",
+    "ProtectSystem=strict",
+    f"ReadWritePaths={work} {ROOT}/home",
+    f"BindPaths={tmp}:/tmp {tmp}:/var/tmp",  # /tmp is on the system disk
+    f"BindReadOnlyPaths={ROOT}/resolve:/run/systemd/resolve",  # /etc/resolv.conf links into it
+    # The internet, and nothing on this host, its LAN or its tailnet.
+    "IPAddressDeny=127.0.0.0/8 ::1/128 169.254.0.0/16 fe80::/10 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7",
+]
+run = subprocess.Popen(
+    ["systemd-run", "--quiet", "--wait", "--pipe", "--collect", f"--unit={unit}", "--slice=outsource.slice"]
+    + [f"--uid={USER}", f"--gid={USER}", f"--working-directory={work}", f"--setenv=OUTSOURCE_PROMISE={work.name[:36]}"]
+    + [a for p in props for a in ("-p", p)]
+    + ["--"] + sys.argv[2:],
+    stdin=subprocess.DEVNULL,
+)
+done = os.pidfd_open(run.pid)
+ready, _, _ = select.select([owner, done], [], [])
+if done not in ready:
+    subprocess.run(["systemctl", "kill", "--signal=KILL", unit])
+code = run.wait()
+disk = os.statvfs(work)
+full = disk.f_bavail < disk.f_blocks // 100
+shutil.rmtree(tmp, ignore_errors=True)
+if code and full:  # its files would fail every later job too
+    for p in work.iterdir():
+        if p.name not in ("run.sh", "log", "pid", "stats"):
+            shutil.rmtree(p) if p.is_dir() and not p.is_symlink() else p.unlink()
+    print("the job filled this provider's disk space", flush=True)
+give(tony)
+sys.exit(code)

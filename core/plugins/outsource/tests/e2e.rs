@@ -111,6 +111,13 @@ fn an_entry_reaches_its_own_providers_and_another_node_through_attach() {
         assert_eq!(listing[0], &json!(["out.txt"]));
     }
 
+    // `run` waits for the end and brings back the exit code and what was printed; a rerun is reused.
+    let ran = outsource(home, &["run", "--command", "echo $((6 * 7)); echo oops >&2"]);
+    assert_eq!((&ran["exit"], &ran["output"], &ran["reused"]), (&json!(0), &json!("42\noops\n"), &Value::Null), "{ran}");
+    assert_eq!(outsource(home, &["run", "--command", "echo $((6 * 7)); echo oops >&2", "--to", ran["provider"].as_str().unwrap()])["reused"], true);
+    let failed = outsource(home, &["run", "--command", "echo no; exit 3"]);
+    assert_eq!((&failed["exit"], &failed["output"]), (&json!(3), &json!("no\n")), "{failed}");
+
     // The vocabulary is kept under HOME by the node's providers.
     assert!(outsource(home, &["properties"])["properties"]["db"].is_object());
     outsource(home, &["property_add", "--name", "organism", "--description", "source organism", "--values", "Human"]);
@@ -129,5 +136,5 @@ fn an_entry_reaches_its_own_providers_and_another_node_through_attach() {
         .iter()
         .map(|t| t["name"].as_str().unwrap().to_string())
         .collect();
-    assert_eq!(names, ["offer", "prep", "import", "property_add", "preset_add", "properties", "status", "cancel", "dispose", "review"]);
+    assert_eq!(names, ["run", "offer", "prep", "import", "property_add", "preset_add", "image_add", "properties", "status", "cancel", "dispose", "review"]);
 }

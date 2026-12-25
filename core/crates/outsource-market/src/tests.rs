@@ -212,7 +212,7 @@ async fn a2_version_ranges_and_place_gate_offers() {
     far.bid(&id, None).await;
     let st = c.status(&id).await;
     let (b_lo, b_hi, v) = (SUPPORTED[1] + 1, SUPPORTED[1] + 2, outsource_proto::V);
-    assert_eq!((failed_name(&st), failed_message(&st)), (raise::NO_BIDS, format!("no bids (b: speaks v{b_lo}..v{b_hi}, the offer is v{v})").as_str()));
+    assert_eq!((failed_name(&st), failed_message(&st)), (raise::NO_BIDS, format!("no bids (b: speaks v{b_lo}..v{b_hi}, the offer is v{v}; a: no; far: no)").as_str()));
 
     // A register from a later contract this build cannot read still names its party as left out.
     let mut later = Envelope::new("next", "market", &Msg::Register(RegisterArgs {
@@ -411,7 +411,7 @@ async fn fanout_prefilters_by_facts_and_property_filters() {
     // Directed below the gate: refused before sending, with the reason.
     let id = c.offer(set(json!({"to": "sockeye"}))).await;
     let st = c.status(&id).await;
-    assert_eq!((failed_name(&st), failed_message(&st)), (raise::NO_BIDS, "no eligible provider (sockeye: needs clearance 1)"));
+    assert_eq!((failed_name(&st), failed_message(&st)), (raise::NO_BIDS, "no eligible provider. To fix: set clearance 1 if this is research, and sockeye can take it (sockeye: needs clearance 1)"));
     assert!(sockeye.none_pending());
 
     // A job that needs internet or more cpus than a cluster allows never goes there.

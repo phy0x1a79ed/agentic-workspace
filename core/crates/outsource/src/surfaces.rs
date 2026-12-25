@@ -2,9 +2,13 @@
 
 use crate::client::Client;
 use crate::offer::{self, Site};
-use outsource_proto::{Caller, Msg, OfferArgs, CALLER_VERBS};
+use outsource_proto::{raise, raise_msg, Caller, Msg, OfferArgs, Phase, PromiseStatus, PropertiesArgs, RunStats, CALLER_VERBS};
 use serde_json::{json, Value};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// How long `run` waits for its job: inside the 60 s a Codex session gives a tool call.
+const RUN_WAIT: Duration = Duration::from_secs(45);
 
 /// Builds the typed message for a caller verb, refusing provider verbs and unknown args. An
 /// `offer` or `prep` is compiled from its transform shape and carries `caller`.
@@ -30,8 +34,64 @@ pub fn shown(reply: Msg) -> Result<Value, Value> {
 
 /// Runs a caller verb; an offer's materials are read at `site`.
 pub async fn invoke(client: &Client, verb: &str, args: Value, site: &Site, caller: Option<Caller>) -> Result<Value, Value> {
-    let msg = verb_msg(verb, args, site, caller).await.map_err(|e| json!({"selector": "raise", "args": {"name": "BadArgs", "message": e}}))?;
-    shown(client.ask(msg).await.map_err(|e| json!({"selector": "raise", "args": {"name": "Unavailable", "message": e}}))?)
+    match verb {
+        "run" => run(client, args, site, caller).await,
+        _ => ask(client, verb, args, site, caller).await,
+    }
+}
+
+fn raised(name: &str, message: impl Into<String>) -> Value {
+    serde_json::to_value(raise_msg(name, message)).expect("msg serializes")
+}
+
+async fn ask(client: &Client, verb: &str, mut args: Value, site: &Site, caller: Option<Caller>) -> Result<Value, Value> {
+    if let Some(image) = args.get("image").and_then(Value::as_str).filter(|i| verb == "offer" && !i.contains("://")) {
+        args["image"] = address(client, image).await?.into();
+    }
+    let msg = verb_msg(verb, args, site, caller).await.map_err(|e| raised(raise::BAD_ARGS, e))?;
+    shown(client.ask(msg).await.map_err(|e| raised("Unavailable", e))?)
+}
+
+/// The full address of an image given by its ready name or as `python:3.12-slim`.
+async fn address(client: &Client, image: &str) -> Result<String, Value> {
+    if image.contains([':', '/']) {
+        return Ok(format!("docker://{image}"));
+    }
+    let vocab = shown(client.ask(Msg::Properties(PropertiesArgs {})).await.map_err(|e| raised("Unavailable", e))?)?;
+    vocab["images"][image]["container"].as_str().map(String::from).ok_or_else(|| {
+        let known: Vec<&str> = vocab["images"].as_object().into_iter().flatten().map(|(k, _)| k.as_str()).collect();
+        raised(raise::BAD_ARGS, format!("no ready image {image:?}; known: [{}]; or give an address with its version, e.g. python:3.12-slim", known.join(", ")))
+    })
+}
+
+/// Posts `command` as an offer and waits for its end, so the reply reads like an ssh call's.
+async fn run(client: &Client, mut args: Value, site: &Site, caller: Option<Caller>) -> Result<Value, Value> {
+    let began = Instant::now();
+    let bad = |e: String| raised(raise::BAD_ARGS, e);
+    let given = args.as_object_mut().ok_or_else(|| bad("run takes an object".into()))?;
+    for (short, long, default) in [("command", "protocol", None), ("files", "requires", Some(json!([]))), ("out", "produces", Some(json!([])))] {
+        let value = given.remove(short).or(default).ok_or_else(|| bad(format!("run needs a {short}")))?;
+        if given.insert(long.into(), value).is_some() {
+            return Err(bad(format!("run takes {short}, not {long}")));
+        }
+    }
+    let posted = ask(client, "offer", args, site, caller).await?;
+    let promise = posted["promise"].as_str().ok_or_else(|| raised("Unavailable", format!("no promise in {posted}")))?;
+    let ended = client.ended(promise, RUN_WAIT.saturating_sub(began.elapsed())).await.map_err(|e| raised("Unavailable", format!("{promise}: {e}")))?;
+    match ended {
+        Some(PromiseStatus { phase: Phase::Settled { provider, stats, error, .. }, .. }) => {
+            let RunStats { exit, log, exec_s, .. } = stats.unwrap_or_default();
+            let mut out = json!({"promise": promise, "provider": provider, "exit": exit, "output": log.unwrap_or_default()});
+            match error {
+                Some(e) => out["error"] = e.into(),
+                None if exec_s.is_none() => out["reused"] = true.into(),
+                None => {}
+            }
+            Ok(out)
+        }
+        Some(PromiseStatus { phase: Phase::Failed { name, message }, .. }) => Err(raised(&name, message)),
+        _ => Ok(json!({"promise": promise, "running": true, "next": "not done yet: poll `status` with this promise"})),
+    }
 }
 
 /// The verbs MCP and HTTP expose: every caller verb but the CLI-only ones.
@@ -142,7 +202,7 @@ pub fn http_router(client: Arc<Client>) -> axum::Router {
                 if !remote_verbs().any(|v| v.name == verb) {
                     return (StatusCode::NOT_FOUND, Json(json!({"selector": "doesNotUnderstand", "args": {"selector": verb}})));
                 }
-                match invoke(&client, &verb, body.get("args").cloned().unwrap_or(json!({})), &Site::here(), None).await {
+                match invoke(&client, &verb, body.get("args").cloned().unwrap_or(json!({})), &Site::afar(), None).await {
                     Ok(v) => (StatusCode::OK, Json(v)),
                     Err(e) => (StatusCode::UNPROCESSABLE_ENTITY, Json(e)),
                 }

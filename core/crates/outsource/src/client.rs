@@ -1,51 +1,81 @@
 //! A caller's end of a link to the market: asks matched to replies, events on a channel.
 
-use outsource_proto::{Envelope, Msg};
+use outsource_proto::{Envelope, Msg, PromiseStatus, WatchArgs};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
-type Pending = Arc<Mutex<HashMap<String, oneshot::Sender<Msg>>>>;
+/// Who waits on what comes in: replies by the ask's id, final phases by promise, and the taker of
+/// every other send.
+#[derive(Default)]
+struct Waiters {
+    replies: HashMap<String, oneshot::Sender<Msg>>,
+    finals: HashMap<String, oneshot::Sender<PromiseStatus>>,
+    events: Option<mpsc::UnboundedSender<Msg>>,
+}
 
 pub struct Client {
     name: String,
     tx: mpsc::UnboundedSender<Envelope>,
-    pending: Pending,
-    events: Mutex<Option<mpsc::UnboundedReceiver<Msg>>>,
+    waiters: Arc<Mutex<Waiters>>,
 }
 
 impl Client {
     pub fn new(name: &str, tx: mpsc::UnboundedSender<Envelope>, mut rx: mpsc::UnboundedReceiver<Envelope>) -> Self {
-        let pending: Pending = Arc::default();
-        let (ev_tx, ev_rx) = mpsc::unbounded_channel();
-        let p = pending.clone();
+        let waiters: Arc<Mutex<Waiters>> = Arc::default();
+        let shared = waiters.clone();
         tokio::spawn(async move {
             while let Some(env) = rx.recv().await {
                 let Ok(msg) = env.msg() else { continue };
-                match env.reply_to.as_ref().and_then(|id| p.lock().unwrap().remove(id)) {
-                    Some(waiter) => {
-                        let _ = waiter.send(msg);
-                    }
-                    None => {
-                        let _ = ev_tx.send(msg);
+                let mut w = shared.lock().unwrap();
+                if let Some(waiter) = env.reply_to.as_ref().and_then(|id| w.replies.remove(id)) {
+                    let _ = waiter.send(msg);
+                    continue;
+                }
+                if let Msg::Event(s) = &msg {
+                    if let Some(waiter) = s.phase.is_final().then(|| w.finals.remove(&s.promise)).flatten() {
+                        let _ = waiter.send(s.clone());
                     }
                 }
+                if let Some(events) = &w.events {
+                    let _ = events.send(msg);
+                }
             }
-            p.lock().unwrap().clear();
+            *shared.lock().unwrap() = Waiters::default();
         });
-        Client { name: name.into(), tx, pending, events: Mutex::new(Some(ev_rx)) }
+        Client { name: name.into(), tx, waiters }
     }
 
     pub async fn ask(&self, msg: Msg) -> Result<Msg, String> {
         let env = Envelope::new(&self.name, "market", &msg);
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().unwrap().insert(env.id.clone(), tx);
+        self.waiters.lock().unwrap().replies.insert(env.id.clone(), tx);
         self.tx.send(env).map_err(|_| "market link closed".to_string())?;
         rx.await.map_err(|_| "market link closed".to_string())
     }
 
-    /// The sends that are not replies (`event`s after a `watch`). Taken once.
+    /// The sends that are not replies (`event`s after a `watch`), from this call on. Taken once.
     pub fn events(&self) -> Option<mpsc::UnboundedReceiver<Msg>> {
-        self.events.lock().unwrap().take()
+        let mut w = self.waiters.lock().unwrap();
+        if w.events.is_some() {
+            return None;
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        w.events = Some(tx);
+        Some(rx)
+    }
+
+    /// Waits up to `limit` for `promise` to end; `None` when it has not.
+    pub async fn ended(&self, promise: &str, limit: Duration) -> Result<Option<PromiseStatus>, String> {
+        let (tx, rx) = oneshot::channel();
+        self.waiters.lock().unwrap().finals.insert(promise.into(), tx);
+        let wait = async {
+            self.ask(Msg::Watch(WatchArgs { promises: vec![promise.into()] })).await?;
+            rx.await.map_err(|_| "market link closed".to_string())
+        };
+        let ended = tokio::time::timeout(limit, wait).await;
+        self.waiters.lock().unwrap().finals.remove(promise);
+        ended.ok().transpose()
     }
 }

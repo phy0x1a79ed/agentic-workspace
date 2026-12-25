@@ -1,0 +1,4 @@
+#!/bin/sh
+# apptainer inside the space's caps: a job is in the slice already, the provider's own calls are not.
+[ "$(id -un)" = outsource-job ] && exec /usr/bin/apptainer "$@"
+exec sudo -E systemd-run --quiet --scope --collect --slice=outsource.slice --uid="$(id -u)" --gid="$(id -g)" /usr/bin/apptainer "$@"

@@ -8,7 +8,7 @@ mod store;
 mod tests;
 
 use outsource_proto::{
-    fold_type, raise, raise_msg, vocab, AwardArgs, BidArgs, Caller, DnuArgs, DisposeArgs, Envelope, Fact, Facts, Id, ImportArgs, Ingress, Msg, OfferArgs, OfferSet,
+    fold_type, raise, raise_msg, vocab, AwardArgs, BidArgs, Caller, DnuArgs, DisposeArgs, Envelope, Fact, Facts, Id, ImageAddArgs, ImportArgs, Ingress, Msg, OfferArgs, OfferSet,
     Outcome, Phase, PresetAddArgs, PromiseId, PromiseRef, PromiseStatus, PropSet, PropertyAddArgs, ProviderId, ReviewArgs, RunStats, Scoring, SettleArgs,
     RoomArgs, StartedArgs, Step, TransferArgs, CPUS, EXEC, LEGS, DEFAULT_EST_S, MEM_MB, RETURN, SPEED, STAGE, UTILIZATION, WAIT,
 };
@@ -579,6 +579,13 @@ impl Inner {
                 }
                 Err(e) => raise_msg(raise::BAD_ARGS, e),
             },
+            Msg::ImageAdd(ImageAddArgs { name, description, container }) => match self.vocab.add_image(&name, &description, &container) {
+                Ok(()) => {
+                    self.share_vocab();
+                    ok()
+                }
+                Err(e) => raise_msg(raise::BAD_ARGS, e),
+            },
             Msg::Vocab(a) => {
                 if self.vocab.merge(&a).unwrap_or(true) {
                     self.share_vocab();
@@ -589,7 +596,14 @@ impl Inner {
             Msg::Cancel(r) => self.cancel(&r.promise),
             Msg::Review(a) => self.review(a),
             Msg::Watch(a) => {
-                self.watchers.push(Watch { link, to: env.from.clone(), promises: a.promises });
+                // A promise that already ended has its last event now.
+                let (ended, open): (Vec<_>, Vec<_>) = a.promises.iter().cloned().partition(|id| self.promises.get(id).is_some_and(|p| p.phase.is_final()));
+                for id in &ended {
+                    self.send(link, Envelope::new(&self.name, &env.from, &Msg::Event(self.event(id))));
+                }
+                if ended.is_empty() || !open.is_empty() {
+                    self.watchers.push(Watch { link, to: env.from.clone(), promises: open });
+                }
                 ok()
             }
             Msg::Bid(a) => self.bid(a),
@@ -630,13 +644,18 @@ impl Inner {
         true
     }
 
+    fn event(&self, id: &str) -> PromiseStatus {
+        let p = &self.promises[id];
+        PromiseStatus { promise: id.into(), phase: p.phase.clone(), life: None, caller: p.caller.clone() }
+    }
+
     /// Keeps a promise's new phase, then tells the watchers.
     fn publish(&self, id: &str) {
         let p = &self.promises[id];
         if let Some(dir) = &self.dir {
             store::write(&promises_dir(dir).join(format!("{id}.json")), p);
         }
-        let status = PromiseStatus { promise: id.into(), phase: p.phase.clone(), life: None, caller: p.caller.clone() };
+        let status = self.event(id);
         for w in self.watchers.iter().filter(|w| w.promises.is_empty() || w.promises.iter().any(|p| p == id)) {
             self.send(w.link, Envelope::new(&self.name, &w.to, &Msg::Event(status.clone())));
         }
@@ -689,6 +708,11 @@ impl Inner {
         }
         self.publish(id);
         if self.promises[id].phase.is_final() {
+            self.watchers.retain_mut(|w| {
+                let all = w.promises.is_empty();
+                w.promises.retain(|p| p != id);
+                all || !w.promises.is_empty()
+            });
             if let Some(b) = self.promises[id].batch.clone() {
                 self.learn_batch(&b);
             }
@@ -730,11 +754,16 @@ impl Inner {
     }
 
     /// Fails with `StagingFailed` when an award broke before its job started, else `NoBids`,
-    /// naming each provider the round left out and each award that broke.
+    /// naming first the changes that would each let a provider take the job, then each provider the
+    /// round left out and each award that broke.
     fn no_bids(&mut self, id: &str, why: &str) {
         let p = &self.promises[id];
         let earlier: Vec<String> = p.excluded.iter().map(|(p, m)| format!("{p} could not stage: {m}")).collect();
         let mut message = why.to_string();
+        let fixes = self.fixes(p);
+        if !fixes.is_empty() {
+            message += &format!(". To fix: {}", fixes.join("; or "));
+        }
         if !p.left_out.is_empty() {
             message += &format!(" ({})", p.left_out.join("; "));
         }
@@ -743,6 +772,23 @@ impl Inner {
         }
         let name = if earlier.is_empty() { raise::NO_BIDS } else { raise::STAGING_FAILED };
         self.fail(id, name, &message);
+    }
+
+    /// Each single change that would let some provider take `p`, with who could then.
+    fn fixes(&self, p: &Promise) -> Vec<String> {
+        let mut by_change: BTreeMap<(u32, String), Vec<&str>> = BTreeMap::new();
+        for (pid, pr) in self.asked(p) {
+            let speaks = (pr.versions[0]..=pr.versions[1]).contains(&p.v);
+            if let (true, Some(Err(_)), Some(change)) = (speaks, self.may_bid(pid, pr, p), pr.facts.fix(&p.set)) {
+                by_change.entry(change).or_default().push(pid);
+            }
+        }
+        by_change.into_iter().map(|((_, change), who)| format!("{change}, and {} can take it", who.join(" or "))).collect()
+    }
+
+    /// The providers here now that `p` is addressed to.
+    fn asked<'a>(&'a self, p: &'a Promise) -> impl Iterator<Item = (&'a ProviderId, &'a Prov)> {
+        self.providers.iter().filter(|(pid, pr)| pr.link.is_some() && p.set.to.as_ref().is_none_or(|to| to == *pid))
     }
 
     /// The weights an offer's scoring names.
@@ -883,7 +929,7 @@ impl Inner {
         let window = window_ms(&p.set);
         let p = &self.promises[id];
         let (mut eligible, mut left_out) = (BTreeSet::new(), vec![]);
-        for (pid, pr) in self.providers.iter().filter(|(pid, pr)| pr.link.is_some() && p.set.to.as_ref().is_none_or(|to| to == *pid)) {
+        for (pid, pr) in self.asked(p) {
             match self.may_bid(pid, pr, p) {
                 None => {}
                 Some(Ok(())) => {
@@ -1014,6 +1060,9 @@ impl Inner {
             }
         }
         if open && p.eligible.contains(&a.provider) && !p.bids.contains_key(&a.provider) {
+            if a.values.is_none() {
+                p.left_out.push(format!("{}: {}", a.provider, a.reason.as_deref().unwrap_or("declined")));
+            }
             p.bids.insert(a.provider, a.values);
             self.check_complete(&a.promise);
         }

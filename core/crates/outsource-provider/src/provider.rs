@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot, watch, Notify, OnceCell};
 
 pub type DoneRx = mpsc::UnboundedReceiver<Done>;
@@ -25,8 +25,15 @@ const LOCAL_BANDWIDTH: f64 = 1e9;
 const SPEED_FILE: &str = "speed.json";
 /// The benchmark's name among the running jobs.
 const BENCH: &str = "bench";
-/// How long a finished promise and its work dirs stay. Held materials and pulled images stay.
+/// How long a finished promise and its work dirs stay. Held materials stay.
 const PRUNE_AFTER_S: u64 = 7 * 86400;
+/// Days a pulled image stays after the last job that ran in it.
+const IMAGE_KEEP_DAYS: u32 = 14;
+const IMAGE_SWEEP: Duration = Duration::from_secs(24 * 3600);
+/// Bytes of an image whose registry did not say, and the bytes a second one is pulled at, unpacked
+/// and checked, until this provider has pulled one.
+const IMAGE_BYTES: f64 = 500e6;
+const PULL_RATE: f64 = 10e6;
 /// The variables a job reads its granted cores from.
 const THREAD_VARS: [&str; 7] = ["OUTSOURCE_CPUS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS", "RAYON_NUM_THREADS", "CARGO_BUILD_JOBS"];
 
@@ -80,6 +87,8 @@ struct Saved {
     instances: BTreeMap<Id, Instance>,
     reviews: BTreeMap<String, Vec<Review>>,
     held: Vec<PromiseId>,
+    #[serde(default)]
+    pull_rate: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -89,6 +98,7 @@ struct SavedView<'a> {
     instances: &'a BTreeMap<Id, Instance>,
     reviews: &'a BTreeMap<String, Vec<Review>>,
     held: &'a [PromiseId],
+    pull_rate: Option<f64>,
 }
 
 #[derive(Default)]
@@ -106,8 +116,13 @@ pub(crate) struct State {
     tasks: HashMap<PromiseId, tokio::task::AbortHandle>,
     /// One per running entry; dropping the sender wakes everyone waiting on it.
     waiters: HashMap<u64, watch::Sender<()>>,
-    /// Environment ids this process has pulled on the host, so a job skips the call.
-    pulled: HashSet<String>,
+    /// The file names of the images on the host, as the last script that touched them listed them.
+    images: HashSet<String>,
+    images_swept: Option<Instant>,
+    /// Bytes a second of past pulls, the newest weighing half.
+    pull_rate: Option<f64>,
+    /// What a job does before it is launched.
+    doing: HashMap<PromiseId, &'static str>,
 }
 
 pub(crate) struct Inner {
@@ -131,6 +146,8 @@ pub(crate) struct Inner {
     cargo_ver: OnceCell<String>,
     /// Notified when no job runs or waits here.
     idle: Notify,
+    /// Woken when held jobs get their room.
+    turns: watch::Sender<()>,
     /// Kept in `speed.json`; mizar's until `seed_speed` measures this provider.
     speed: Mutex<Profile>,
 }
@@ -173,16 +190,40 @@ fn add(leg: &mut Option<f64>, since: Instant) {
 
 type JobWaiters = Arc<Mutex<HashMap<PromiseId, oneshot::Sender<End>>>>;
 
-/// A step's environment: a container to pull and cache under the `.env` id, or an image staged
-/// as one of the step's own materials, by its name.
-struct Env {
-    id: Id,
-    image: Image,
+/// A step's environment: a container to pull, with its size when the caller's node knew it, or an
+/// image staged as one of the step's own materials, by its name.
+enum Image {
+    Pull { container: String, bytes: Option<f64> },
+    Staged(String),
 }
 
-enum Image {
-    Pull(String),
-    Staged(String),
+/// The file that keeps a container's image: one per container line, whoever asks for it.
+fn sif_name(container: &str) -> String {
+    format!("{}.sif", instance_id(&[("container".to_string(), container.to_string())].into()))
+}
+
+/// A line that prints the end of what the job in `workdir` printed.
+fn log_end(workdir: &Path) -> String {
+    format!("tail -n 80 {} 2>/dev/null | tail -c 4000", q(&workdir.join("log").to_string_lossy()))
+}
+
+fn images_in(listing: &str) -> HashSet<String> {
+    listing.lines().filter(|l| l.ends_with(".sif")).map(String::from).collect()
+}
+
+/// The end of a failed run's output, past apptainer's progress lines.
+fn last_lines(text: &str) -> String {
+    let lines: Vec<&str> = text.trim().lines().filter(|l| !l.starts_with("INFO:")).collect();
+    lines[lines.len().saturating_sub(5)..].join("\n")
+}
+
+/// What a step runs as: the `(route, shell line)` copies that fetch its inputs, its `run.sh`, and
+/// the path of an image staged with its materials.
+#[derive(Default)]
+struct Compiled {
+    fetch: Vec<(String, String)>,
+    script: String,
+    sif: Option<String>,
 }
 
 type Resolved = HashMap<Id, Id>;
@@ -330,6 +371,7 @@ impl Provider {
             instances: saved.instances,
             reviews: saved.reviews,
             held: saved.held,
+            pull_rate: saved.pull_rate,
             index: Index::from_entries(saved.entries),
             ..Default::default()
         };
@@ -347,6 +389,7 @@ impl Provider {
             facts,
             cargo_ver: OnceCell::new(),
             idle: Notify::new(),
+            turns: watch::channel(()).0,
             speed: Mutex::new(Profile::load(&state_dir.join(SPEED_FILE)).unwrap_or_default()),
             state_dir,
         });
@@ -354,7 +397,10 @@ impl Provider {
         let me = Provider { inner };
         me.resume();
         let i = me.inner.clone();
-        tokio::spawn(async move { i.prune().await });
+        tokio::spawn(async move {
+            i.sweep_images().await;
+            i.prune().await
+        });
         me
     }
 
@@ -443,7 +489,7 @@ impl Provider {
         self.inner.offer_room();
     }
 
-    /// Picks up every promise not yet final: a held one waits its turn again, any other runs.
+    /// Picks up every promise not yet final: a held one stages and waits its turn again, any other runs.
     fn resume(&self) {
         {
             let mut guard = self.inner.state.lock().unwrap();
@@ -456,7 +502,7 @@ impl Provider {
                 }
                 st.running.insert(p.clone(), (Instant::now(), r.load));
             }
-            for p in st.running.keys().cloned().collect::<Vec<_>>() {
+            for p in st.running.keys().chain(&st.held).cloned().collect::<Vec<_>>() {
                 self.inner.spawn_run(st, p);
             }
         }
@@ -575,6 +621,7 @@ impl Inner {
             instances: &st.instances,
             reviews: &st.reviews,
             held: &st.held,
+            pull_rate: st.pull_rate,
         };
         if let Err(e) = crate::backend::write_json(&self.state_dir.join("state.json"), &view) {
             tracing::error!("persisting state failed: {e}");
@@ -725,12 +772,13 @@ impl Inner {
         }
     }
 
-    /// Seconds a bid adds for pulling the step's environment, zero when cached, staged or absent.
-    fn pull_secs(&self, step: &Step) -> Result<f64, String> {
-        Ok(match self.env_of(step)? {
-            Some(Env { id, image: Image::Pull(_) }) if !(self.host.is_local() && self.sif(&id).exists()) => self.cfg.env_pull_secs,
-            _ => 0.0,
-        })
+    /// Seconds a bid adds for pulling the step's environment, zero when held, staged or absent.
+    fn pull_secs(&self, st: &State, step: &Step) -> Result<f64, String> {
+        let Some(Image::Pull { container, bytes }) = self.env_of(step)? else { return Ok(0.0) };
+        if st.images.contains(&sif_name(&container)) {
+            return Ok(0.0);
+        }
+        Ok(bytes.unwrap_or(IMAGE_BYTES) / st.pull_rate.unwrap_or(PULL_RATE))
     }
 
     fn fetch_cost(&self, st: &State, set: &OfferSet, inputs: &[Id], made: &HashSet<Id>, pushes: Pushes) -> Result<f64, String> {
@@ -787,7 +835,7 @@ impl Inner {
             match step.op.as_str() {
                 "prep" => {
                     let lacks = inputs.iter().any(|i| !made.contains(i) && !st.instances.contains_key(i) && self.held_here(set, i).is_none());
-                    let pull = self.pull_secs(step)?;
+                    let pull = self.pull_secs(&st, step)?;
                     if lacks || pull > 0.0 {
                         all_hit = false;
                         all_done = false;
@@ -825,7 +873,7 @@ impl Inner {
                         all_done = false;
                         runs = true;
                         exec += load.runtime_s;
-                        stage += self.fetch_cost(&st, set, &inputs, &made, pushes)? + self.pull_secs(step)?;
+                        stage += self.fetch_cost(&st, set, &inputs, &made, pushes)? + self.pull_secs(&st, step)?;
                     }
                 }
                 other => return Err(format!("unknown op {other}")),
@@ -889,13 +937,14 @@ impl Inner {
         let load = st.open.remove(&a.promise).unwrap_or_else(|| self.load_of(&a.set));
         st.held.push(a.promise.clone());
         let phase = Phase::Awarded { provider: self.cfg.id.clone() };
-        st.promises.insert(a.promise, PromiseRec { set: a.set, phase, load, entry: entry.into(), ended: None });
+        st.promises.insert(a.promise.clone(), PromiseRec { set: a.set, phase, load, entry: entry.into(), ended: None });
+        self.spawn_run(&mut st, a.promise);
         self.start_held(st);
     }
 
-    /// Starts the held jobs in turn, oldest first, while the next one fits; a job that takes no
-    /// room starts at once. Persists `st`.
-    fn start_held(self: &Arc<Self>, mut st: MutexGuard<State>) {
+    /// Gives the held jobs their room in turn, oldest first, while the next one fits; a job that
+    /// takes no room has it at once. Persists `st`.
+    fn start_held(&self, mut st: MutexGuard<State>) {
         let free = |st: &State, p: &PromiseId| st.promises[p].load.cores == 0;
         while let Some(i) = st.held.iter().position(|p| free(&st, p)).or_else(|| (!st.held.is_empty()).then_some(0)) {
             let load = st.promises[&st.held[i]].load;
@@ -903,9 +952,9 @@ impl Inner {
                 break;
             }
             let p = st.held.remove(i);
-            st.running.insert(p.clone(), (Instant::now(), load));
-            self.spawn_run(&mut st, p);
+            st.running.insert(p, (Instant::now(), load));
         }
+        self.turns.send_replace(());
         if st.running.is_empty() && st.held.is_empty() {
             self.idle.notify_one();
         }
@@ -937,19 +986,59 @@ impl Inner {
         idle
     }
 
+    /// Copies the inputs and readies the environment of a job that waits for room, so a broken image
+    /// ends it now, not at its turn. It claims nothing that another job could wait on. The run
+    /// repeats the steps, finds them done, and reports an input that fails to copy.
+    async fn stage_early(&self, promise: &str, set: &OfferSet) -> Result<(), String> {
+        for (idx, step) in set.steps.iter().enumerate().filter(|(_, s)| s.op == "task") {
+            let workdir = self.workdir(promise, idx);
+            let compiled = self.compile_task(set, step, &Resolved::new(), &workdir, &set.resources);
+            let Compiled { fetch, sif, .. } = compiled.unwrap_or_default();
+            self.doing(promise, "copying inputs");
+            let copied = self.fetch(fetch).await;
+            if copied.is_ok() {
+                self.ready_env(promise, step, sif).await?;
+            }
+        }
+        self.state.lock().unwrap().doing.remove(promise);
+        Ok(())
+    }
+
+    /// Waits until `promise` has its room.
+    async fn turn(&self, promise: &str) {
+        let mut turns = self.turns.subscribe();
+        while self.state.lock().unwrap().held.iter().any(|h| h == promise) {
+            let _ = turns.changed().await;
+        }
+    }
+
+    /// Stops this process's task for `promise`, wakes whoever waits on what it was making, and
+    /// frees its room.
+    fn drop_run(&self, st: &mut State, promise: &str) {
+        if let Some(h) = st.tasks.remove(promise) {
+            h.abort();
+        }
+        for eid in st.index.remove_owned(promise) {
+            st.waiters.remove(&eid);
+        }
+        st.doing.remove(promise);
+        st.running.remove(promise);
+        st.held.retain(|h| h != promise);
+    }
+
     /// Gives up a held award, which then never runs here; one already started stays.
-    fn on_release(self: &Arc<Self>, env: &Envelope, r: PromiseRef) {
+    fn on_release(&self, env: &Envelope, r: PromiseRef) {
         let mut st = self.state.lock().unwrap();
-        let held = st.held.iter().position(|h| *h == r.promise);
-        if let Some(i) = held {
-            st.held.remove(i);
+        let held = st.held.contains(&r.promise);
+        if held {
+            self.drop_run(&mut st, &r.promise);
             if let Some(rec) = st.promises.get_mut(&r.promise) {
                 rec.phase = Phase::Failed { name: raise::RELEASED.into(), message: "moved to another provider".into() };
                 rec.ended = Some(unix_now());
             }
             self.start_held(st);
         }
-        self.reply_env(env.reply(&Msg::Return(json!(held.is_some()))));
+        self.reply_env(env.reply(&Msg::Return(json!(held))));
     }
 
     /// Under the lock that marks it running, so a cancel always finds the task.
@@ -963,7 +1052,19 @@ impl Inner {
     async fn run_promise(self: Arc<Self>, promise: PromiseId) {
         let Some((set, handed)) = self.state.lock().unwrap().promises.get(&promise).map(|r| (r.set.clone(), matches!(r.phase, Phase::Started { .. }))) else { return };
         let mut run = Run { handed, ..Run::default() };
-        let outcome = match self.execute(&promise, &set, &mut run).await {
+        let ran = async {
+            let held = self.state.lock().unwrap().held.contains(&promise);
+            if held {
+                if let Err(e) = self.stage_early(&promise, &set).await {
+                    self.hand_over(&promise, &mut run);
+                    return Err(e);
+                }
+                self.turn(&promise).await;
+            }
+            self.execute(&promise, &set, &mut run).await
+        }
+        .await;
+        let outcome = match ran {
             Ok(o) => o,
             Err(error) if run.handed => Outcome::Kept { facts: vec![], sizes: BTreeMap::new(), listing: BTreeMap::new(), stats: Some(run.stats), error: Some(error) },
             Err(message) => Outcome::Broken { message },
@@ -984,6 +1085,8 @@ impl Inner {
         let entry = {
             let mut st = self.state.lock().unwrap();
             st.running.remove(&promise);
+            st.held.retain(|h| *h != promise);
+            st.doing.remove(&promise);
             st.tasks.remove(&promise);
             let entry = match st.promises.get_mut(&promise) {
                 Some(r) if !r.phase.is_final() => {
@@ -999,6 +1102,7 @@ impl Inner {
         self.send(&entry, Msg::Settle(SettleArgs { promise, provider: self.cfg.id.clone(), outcome }));
         self.offer_room();
         self.prune().await;
+        self.sweep_images().await;
     }
 
     /// Offers the room no held job here takes to the entries.
@@ -1179,8 +1283,15 @@ impl Inner {
                         resolved.insert(rid.clone(), sid.clone());
                         ids.push(sid);
                     }
-                    let st = self.state.lock().unwrap();
-                    ids.extend(typed_outputs(step).into_iter().map(|t| t.0).filter(|id| st.instances.contains_key(id)));
+                    let made_in = {
+                        let st = self.state.lock().unwrap();
+                        let made_in = ids.first().and_then(|id| st.instances.get(id)).map(|n| n.path.clone());
+                        ids.extend(typed_outputs(step).into_iter().map(|t| t.0).filter(|id| st.instances.contains_key(id)));
+                        made_in
+                    };
+                    if let Some(dir) = made_in.filter(|_| step.op == "task") {
+                        run.stats.merge(&RunStats { exit: Some(0), log: Some(self.host.sh(&log_end(&dir)).await.unwrap_or_default()), ..RunStats::default() });
+                    }
                     return Ok(ids);
                 }
                 Act::Wait(mut rx) => while rx.changed().await.is_ok() {},
@@ -1220,42 +1331,43 @@ impl Inner {
         run: &mut Run,
     ) -> Result<Vec<(Id, Instance)>, String> {
         let t = Instant::now();
-        let workdir = self.work_dir.join(format!("{promise}-{idx}"));
+        let workdir = self.workdir(promise, idx);
         let load = self.load_now(&self.state.lock().unwrap(), promise, set);
         let res = set.resources.granted(load.cores);
-        let (fetch, script) = match step.op.as_str() {
-            "cargo" => (vec![], self.compile_cargo(step, &res)?),
+        let Compiled { fetch, script, sif } = match step.op.as_str() {
+            "cargo" => Compiled { script: self.compile_cargo(step, &res)?, ..Compiled::default() },
             _ => self.compile_task(set, step, resolved, &workdir, &res)?,
         };
-        self.fetch(fetch).await.map_err(|e| format!("staging inputs: {e}"))?;
-        self.hand_over(promise, run);
-        if let (Some(Env { id, image: Image::Pull(container) }), Some(apptainer)) = (self.env_of(step)?, &self.apptainer) {
-            if !self.state.lock().unwrap().pulled.contains(&id) {
-                self.pull(&id, &container, apptainer).await?;
-                self.state.lock().unwrap().pulled.insert(id);
-            }
+        // A job launched before a restart holds its inputs, which may be the job's own files by now.
+        if !(self.host.is_local() && workdir.join("run.sh").exists()) {
+            self.doing(promise, "copying inputs");
+            self.fetch(fetch).await.map_err(|e| format!("staging inputs: {e}"))?;
+            self.hand_over(promise, run);
+            self.ready_env(promise, step, sif).await?;
         }
+        self.state.lock().unwrap().doing.remove(promise);
+        self.hand_over(promise, run);
         add(&mut run.stats.stage_s, t);
         let mut vars = template_vars(&res);
-        vars.insert("cmd".into(), RUN_SH.into());
-        let cmd = match &self.cfg.wrap {
-            Some(w) => fill(w, &vars).map_err(|e| format!("wrap: {e}"))?,
-            None => RUN_SH.into(),
-        };
+        let mut cmd = RUN_SH.to_string();
+        for (name, _) in res.asked() {
+            if let Some(w) = self.cfg.wrap.get(name) {
+                vars.insert("cmd".into(), cmd);
+                cmd = fill(w, &vars).map_err(|e| format!("wrap.{name}: {e}"))?;
+            }
+        }
         let t = Instant::now();
         let mem_mb = res.mem_mb();
         let end = self.exec(JobSpec { promise: promise.into(), workdir: workdir.clone(), script, res, cmd, runtime_s: load.runtime_s }).await;
         add(&mut run.stats.exec_s, t);
         let End { code, reason } = end?;
-        let (stats, log) = (q(&workdir.join("stats").to_string_lossy()), q(&workdir.join("log").to_string_lossy()));
-        let out = self.host.sh(&format!("cat {stats} 2>/dev/null; echo '#log'; tail -n 5 {log} 2>/dev/null; true")).await.unwrap_or_default();
-        let (stats, tail) = out.split_once("#log\n").unwrap_or((&out, ""));
-        if let Some(measured) = parse_stats(stats) {
-            run.stats.merge(&measured);
-        }
+        let stats = q(&workdir.join("stats").to_string_lossy());
+        let out = self.host.sh(&format!("cat {stats} 2>/dev/null; echo '#log'; {}", log_end(&workdir))).await.unwrap_or_default();
+        let (stats, log) = out.split_once("#log\n").unwrap_or((&out, ""));
+        run.stats.merge(&RunStats { exit: Some(code), log: Some(log.into()), ..parse_stats(stats).unwrap_or_default() });
         if code != 0 {
             let why = reason.map(|r| format!("{r} (mem_mb asked for: {mem_mb}): ")).unwrap_or_default();
-            return Err(format!("{why}{} exited {code}: {}", step.op, tail.trim()));
+            return Err(format!("{why}{} exited {code}: {}", step.op, last_lines(log)));
         }
         let slots = step.slot_ids();
         if step.op == "cargo" {
@@ -1308,19 +1420,21 @@ impl Inner {
         if let Some(n) = st.instances.get(id) {
             return Ok(n.path.to_string_lossy().into_owned());
         }
-        if let Some(path) = self.held_here(set, id) {
-            return Ok(path.to_string());
-        }
-        let Some(Source { route: Some(route), path, .. }) = self.nearest(set, id, 0.0, &|_| false) else {
-            return Err(format!("cannot stage {id}: no route to a holder"));
+        let (route, from) = if let Some(path) = self.held_here(set, id) {
+            ("", path.to_string())
+        } else {
+            let Some(Source { route: Some(route), path, .. }) = self.nearest(set, id, 0.0, &|_| false) else {
+                return Err(format!("cannot stage {id}: no route to a holder"));
+            };
+            let src = src.or(path).ok_or_else(|| format!("cannot stage {id}: no path in its fact or spec"))?;
+            if is_local_route(route) { ("", src.to_string()) } else { (route, format!("{route}:{src}")) }
         };
-        let src = src.or(path).ok_or_else(|| format!("cannot stage {id}: no path in its fact or spec"))?;
-        if is_local_route(route) {
-            return Ok(src.to_string());
+        if route.is_empty() && !self.cfg.isolated {
+            return Ok(from);
         }
         let dest = fetched.to_string_lossy().into_owned();
         let parent = q(&fetched.parent().unwrap_or(Path::new(".")).to_string_lossy());
-        fetch.push((route.to_string(), format!("mkdir -p {parent} && rsync -a {} {}", q(&format!("{route}:{src}")), q(&dest))));
+        fetch.push((route.to_string(), format!("mkdir -p {parent} && rsync -a {} {}", q(&from), q(&dest))));
         Ok(dest)
     }
 
@@ -1332,49 +1446,112 @@ impl Inner {
     }
 
     /// The environment a task runs in, if its spec names one. Declines without apptainer.
-    fn env_of(&self, step: &Step) -> Result<Option<Env>, String> {
+    fn env_of(&self, step: &Step) -> Result<Option<Image>, String> {
         let Some(env) = step.spec.get("env") else { return Ok(None) };
         if self.apptainer.is_none() {
             return Err("no apptainer".into());
         }
-        let stage = env["stage"].as_str().ok_or("env names no stage")?;
-        let id = step.spec["stage"][stage]["id"].as_str().ok_or_else(|| format!("env stage {stage} has no id"))?;
-        let image = match (env["image"].as_str(), env["container"].as_str()) {
-            (Some(name), _) => Image::Staged(name.into()),
-            (None, Some(c)) => Image::Pull(c.into()),
-            (None, None) => return Err("env names no container".into()),
-        };
-        Ok(Some(Env { id: id.to_string(), image }))
+        match (env["image"].as_str(), env["container"].as_str()) {
+            (Some(name), _) => Ok(Some(Image::Staged(name.into()))),
+            (None, Some(c)) => Ok(Some(Image::Pull { container: c.into(), bytes: env["bytes"].as_f64() })),
+            (None, None) => Err("env names no container".into()),
+        }
     }
 
-    /// Where the pulled image for an environment id is cached.
-    fn sif(&self, id: &str) -> PathBuf {
-        self.work_dir.with_file_name("env").join(format!("{id}.sif"))
+    fn workdir(&self, promise: &str, idx: usize) -> PathBuf {
+        self.work_dir.join(format!("{promise}-{idx}"))
     }
 
-    /// Export that keeps apptainer's scratch and cache beside the images, never in /tmp or $HOME
-    /// (a compute node may not write there).
+    fn image_dir(&self) -> PathBuf {
+        self.work_dir.with_file_name("env")
+    }
+
+    /// Export that keeps apptainer's scratch beside the images, never in /tmp or $HOME (a compute
+    /// node may not write there), and keeps no layers, a second copy of every image.
     fn apptainer_env(&self, tmp: Option<&Path>) -> String {
-        let dir = self.work_dir.with_file_name("env");
-        let tmp = tmp.map_or_else(|| dir.join("tmp"), Path::to_path_buf);
-        format!("export APPTAINER_TMPDIR={} APPTAINER_CACHEDIR={}", q(&tmp.to_string_lossy()), q(&dir.join("cache").to_string_lossy()))
+        let tmp = tmp.map_or_else(|| self.image_dir().join("tmp"), Path::to_path_buf);
+        format!("export APPTAINER_TMPDIR={} APPTAINER_DISABLE_CACHE=1", q(&tmp.to_string_lossy()))
     }
 
-    async fn pull(&self, id: &str, container: &str, apptainer: &Path) -> Result<(), String> {
-        let script = format!("set -e\n{}\n", self.pull_lines(id, container, apptainer).join("\n"));
-        self.host.sh_long("", &script).await.map(drop).map_err(|e| format!("pulling {container}: {e}"))
+    fn doing(&self, promise: &str, what: &'static str) {
+        self.state.lock().unwrap().doing.insert(promise.into(), what);
     }
 
-    /// Shell lines that pull the environment's image into the cache unless it is there, one pull
-    /// per image at a time. They run on the host itself (a cluster's login node), because compute
-    /// nodes may have no route to the registry.
-    fn pull_lines(&self, id: &str, container: &str, apptainer: &Path) -> Vec<String> {
-        let (app, sif) = (q(&apptainer.to_string_lossy()), q(&self.sif(id).to_string_lossy()));
-        vec![
+    /// Makes the step's environment ready on the host itself (a cluster's login node, because
+    /// compute nodes may have no route to the registry): pulls its image unless it is held, and
+    /// starts `bash` in it, which every job needs. An image that fails is not kept. `staged` is the
+    /// path of an image that came with the materials, when the job's own copy is there to check.
+    async fn ready_env(&self, promise: &str, step: &Step, staged: Option<String>) -> Result<(), String> {
+        let (Some(image), Some(apptainer)) = (self.env_of(step)?, &self.apptainer) else { return Ok(()) };
+        let app = q(&apptainer.to_string_lossy());
+        let check = |sif: &str| format!("{app} exec --containall {sif} bash -c true");
+        let (container, bytes) = match image {
+            Image::Staged(name) => {
+                let Some(staged) = staged else { return Ok(()) };
+                self.doing(promise, "checking image");
+                let line = check(&q(&staged));
+                return self.host.sh(&format!("{}\n{line}\n", self.apptainer_env(None))).await.map(drop).map_err(|e| format!("starting {name}: {}", last_lines(&e.to_string())));
+            }
+            Image::Pull { container, bytes } => (container, bytes),
+        };
+        self.doing(promise, "pulling image");
+        let dir = self.image_dir();
+        let name = sif_name(&container);
+        let held = self.state.lock().unwrap().images.contains(&name);
+        let sif = q(&dir.join(name).to_string_lossy());
+        let build = format!("s=$(date +%s); {app} pull --force \"$t\" {} >&2 && {} && echo \"pulled $(($(date +%s) - s))\"", q(&container), check("\"$t\""));
+        let script = [
+            "set -e".into(),
             self.apptainer_env(self.cfg.apptainer_tmp.as_deref()),
-            "mkdir -p \"$APPTAINER_TMPDIR\" \"$APPTAINER_CACHEDIR\"".into(),
-            once(&sif, &format!("{app} pull --force \"$t\" {}", q(container))),
-        ]
+            "mkdir -p \"$APPTAINER_TMPDIR\"".into(),
+            format!("mkdir -p {}", q(&dir.to_string_lossy())),
+            // The sweep counts the days from here.
+            format!("touch -c {sif}"),
+            once(&sif, &build),
+            self.list_images(),
+        ];
+        let script = script.join("\n") + "\n";
+        // Nothing to copy when it is held, so no wait behind the host's copies.
+        let ran = if held { self.host.sh(&script).await } else { self.host.sh_long("", &script).await };
+        let out = ran.map_err(|e| format!("pulling {container}: {}", last_lines(&e.to_string())))?;
+        let mut st = self.state.lock().unwrap();
+        st.images = images_in(&out);
+        let took = out.lines().find_map(|l| l.strip_prefix("pulled ")?.parse::<f64>().ok());
+        if let (Some(secs), Some(bytes)) = (took, bytes) {
+            let rate = bytes / secs.max(1.0);
+            st.pull_rate = Some(st.pull_rate.map_or(rate, |old| (old + rate) / 2.0));
+            self.persist(&st);
+        }
+        Ok(())
+    }
+
+    fn list_images(&self) -> String {
+        format!("cd {} 2>/dev/null && ls || true", q(&self.image_dir().to_string_lossy()))
+    }
+
+    /// Once a day, deletes each image that no job ran in for `IMAGE_KEEP_DAYS`, under the lock its
+    /// pull takes, and learns which images the host holds.
+    async fn sweep_images(&self) {
+        {
+            let mut st = self.state.lock().unwrap();
+            if self.apptainer.is_none() || st.images_swept.is_some_and(|t| t.elapsed() < IMAGE_SWEEP) {
+                return;
+            }
+            st.images_swept = Some(Instant::now());
+        }
+        let old = format!("-mtime +{IMAGE_KEEP_DAYS}");
+        let script = format!(
+            "cd {} 2>/dev/null || exit 0\nfind . -maxdepth 1 -name '*.sif' {old} | while read -r f; do ( flock 9; [ -z \"$(find \"$f\" {old})\" ] || rm -f \"$f\" ) 9>\"$f.lock\"; done\n{}\n",
+            q(&self.image_dir().to_string_lossy()),
+            self.list_images()
+        );
+        match self.host.sh(&script).await {
+            Ok(out) => self.state.lock().unwrap().images = images_in(&out),
+            Err(e) => {
+                tracing::warn!("{}: sweeping images: {e}", self.cfg.id);
+                self.state.lock().unwrap().images_swept = None;
+            }
+        }
     }
 
     /// The first lines of every job: the granted cores in the thread variables, then the
@@ -1385,13 +1562,11 @@ impl Inner {
         ["set -e".to_string(), "cd \"$(dirname \"$0\")\"".to_string(), format!("export {exports}")].into_iter().chain(self.cfg.prelude.iter().cloned()).collect()
     }
 
-    /// The `(route, shell line)` copies that fetch the task's inputs here, run before handover, and
-    /// its `run.sh`.
-    fn compile_task(&self, set: &OfferSet, step: &Step, resolved: &Resolved, workdir: &Path, res: &Resources) -> Result<(Vec<(String, String)>, String), String> {
+    fn compile_task(&self, set: &OfferSet, step: &Step, resolved: &Resolved, workdir: &Path, res: &Resources) -> Result<Compiled, String> {
         let script = step.spec["script"].as_str().ok_or("task needs a script")?;
         let env = self.env_of(step)?;
         let (mut fetch, mut lines) = (vec![], self.job_head(res));
-        let (mut opts, mut targets) = (vec![], HashMap::new());
+        let (mut opts, mut targets, mut staged) = (vec![], HashMap::new(), None);
         let st = self.state.lock().unwrap();
         for (name, item) in step.spec["stage"].as_object().into_iter().flatten() {
             let id = resolve(resolved, item["id"].as_str().ok_or_else(|| format!("stage {name} has no id"))?);
@@ -1406,9 +1581,12 @@ impl Inner {
         }
         match (env, &self.apptainer) {
             (Some(env), Some(apptainer)) => {
-                let sif = match env.image {
-                    Image::Pull(_) => self.sif(&env.id).to_string_lossy().into_owned(),
-                    Image::Staged(name) => targets.get(name.as_str()).cloned().ok_or_else(|| format!("env image {name} is not among the materials"))?,
+                let sif = match env {
+                    Image::Pull { container, .. } => self.image_dir().join(sif_name(&container)).to_string_lossy().into_owned(),
+                    Image::Staged(name) => {
+                        staged = targets.get(name.as_str()).cloned();
+                        staged.clone().ok_or_else(|| format!("env image {name} is not among the materials"))?
+                    }
                 };
                 let vars = template_vars(res);
                 for (name, _) in res.asked() {
@@ -1421,7 +1599,7 @@ impl Inner {
             }
             _ => lines.push(script.to_string()),
         }
-        Ok((fetch, lines.join("\n") + "\n"))
+        Ok(Compiled { fetch, script: lines.join("\n") + "\n", sif: staged })
     }
 
     fn compile_cargo(&self, step: &Step, res: &Resources) -> Result<String, String> {
@@ -1560,15 +1738,13 @@ impl Inner {
         let items = stage_sources(step, resolved);
         let ids = items.iter().map(|i| i.0.clone()).collect();
         self.receive(promise, set, items, true).await?;
-        if let (Some(Env { id, image: Image::Pull(container) }), Some(apptainer)) = (self.env_of(step)?, &self.apptainer) {
-            self.pull(&id, &container, apptainer).await?;
-        }
+        self.ready_env(promise, step, None).await?;
         Ok(ids)
     }
 
     /// The first lines of a script run on the host: stop at the first failure, in the step's work dir.
     fn script_head(&self, promise: &str, idx: usize) -> Vec<String> {
-        let w = q(&self.work_dir.join(format!("{promise}-{idx}")).to_string_lossy());
+        let w = q(&self.workdir(promise, idx).to_string_lossy());
         vec!["set -e".to_string(), format!("mkdir -p {w} && cd {w}")]
     }
 
@@ -1589,7 +1765,7 @@ impl Inner {
             let items = ids.iter().map(|id| (id.clone(), step.spec["src"][id].as_str().map(String::from), stage_pairs(&Value::Null, id))).collect();
             self.receive(promise, set, items, false).await?;
         }
-        let workdir = self.work_dir.join(format!("{promise}-{idx}"));
+        let workdir = self.workdir(promise, idx);
         let mut lines = self.script_head(promise, idx);
         let (mut placed, mut pulls, mut fetch) = (vec![], vec![], vec![]);
         {
@@ -1673,16 +1849,18 @@ impl Inner {
     // ---- caller verbs --------------------------------------------------------------------
 
     async fn on_status(&self, env: &Envelope, r: PromiseRef) {
-        let (rec, ahead) = {
+        let (rec, before) = {
             let st = self.state.lock().unwrap();
-            (st.promises.get(&r.promise).map(|p| (p.phase.clone(), p.set.steps.iter().all(Step::is_move))), st.held.iter().position(|h| *h == r.promise))
+            let ahead = st.held.iter().position(|h| *h == r.promise);
+            let before = st.doing.get(&r.promise).map(|doing| json!({"backend": "provider", "doing": doing, "ahead": ahead}));
+            (st.promises.get(&r.promise).map(|p| (p.phase.clone(), p.set.steps.iter().all(Step::is_move))), before.or_else(|| ahead.map(|n| json!({"backend": "held", "ahead": n}))))
         };
         let Some((phase, moves_only)) = rec else {
             return self.reply_env(env.reply(&raise_msg(raise::UNKNOWN_PROMISE, r.promise)));
         };
         let life = match (phase.is_final(), moves_only) {
             (true, _) => None,
-            _ if ahead.is_some() => Some(json!({"backend": "held", "ahead": ahead})),
+            _ if before.is_some() => before,
             (false, true) => Some(json!({"backend": "place"})),
             (false, false) => Some(self.backend.life(&r.promise).await),
         };
@@ -1701,15 +1879,8 @@ impl Inner {
                 rec.phase = Phase::Failed { name: raise::CANCELLED.into(), message: "cancelled".into() };
                 rec.ended = Some(unix_now());
             }
-            if let Some(h) = st.tasks.remove(&r.promise) {
-                h.abort();
-            }
-            for eid in st.index.remove_owned(&r.promise) {
-                st.waiters.remove(&eid);
-            }
             st.open.remove(&r.promise);
-            st.running.remove(&r.promise);
-            st.held.retain(|h| *h != r.promise);
+            self.drop_run(&mut st, &r.promise);
             self.persist(&st);
         }
         self.jobs.lock().unwrap().remove(&r.promise);

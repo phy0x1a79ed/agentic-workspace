@@ -194,7 +194,9 @@ Resume handles: worktree `/home/tony/agentic_workspace/projects/awm/outsource`, 
 
 ### Live state
 
-T17 done, all live checks passed. Release ccf2a8dc is on every node. Capella was turned off at about 09:11 local. Left: T18 debrief.
+T1-T18 done. Tony's follow-up 1 (no reliability in the score) is live, release 86f71025, journal b291aa7f. Lyra is offline and takes it at its next refresh. Capella stays UP (Tony: "Can you start capella? And leave it up").
+
+Follow-up 2 (the market keeps its promises across a restart) is live on all seven nodes, release 59946f83, live check passed. Nothing pending.
 
 ### Run log
 
@@ -217,3 +219,10 @@ T17 done, all live checks passed. Release ccf2a8dc is on every node. Capella was
 - 2026-12-22 09:05: Woke capella, rolled ccf2a8dc out to it. It seeded core 2.84, parallel 1.34, memory 1.35, disk 1.30 (lyra 2.00 / 1.05 / 1.24 / 0.61).
 - 2026-12-22 09:08: Mixed 18-job batch, no `to`: all settled in 118 s, no errors. lyra ran 9, capella 6, alcor 2, mizar 1. Capella registered mid-batch and took four waiting jobs from lyra; seven moves in all, in both directions. Whenever jobs waited, capella's 16 cores were full and lyra had at most 2 free, too few to finish a waiting job sooner. The market then learned capella -0.051 and lyra +0.051 (log2 of time), the direction the CPU seconds showed.
 - 2026-12-22 09:10: Test materials removed: live/r, the shared input on sockeye, the samplers and every .outsource-pre-release copy (all made by this session). Provider idle CPU is zero.
+- 2026-12-22 12:27: Release 86f71025 live. The restart orphaned three construction/patch3-solver jobs; all three later settled clean and their results were copied to mizar.
+- 2026-12-22 19:38: gen3d/buckle-drift posted 18 jobs with `to: sockeye`, clearance 1. `to` keeps them off capella and altair.
+- 2026-12-22 20:05: Follow-up 2 F1-F5 committed. Deviations: one file per promise (~/.outsource/promises/), holders.json, all rounds (new ones too) held 30 s after a restart. Found and fixed: any dropped link failed every promise in line (NoBids); a finished round window could close a re-posted promise. Each fix has a test that fails without it.
+- 2026-12-22 20:02: F6 review, 7 findings. Fixed: a cancel given while the provider is away was lost; a lost award blamed the provider; redial backoff outlasted the 30 s hold; an unreadable promise file was moved aside; prune forgot held/ and placed results; the open timer started after a step that can fail. Rejected: refusing awards when a save fails (a full disk would stop the market).
+- 2026-12-22 20:04: release = 59946f83, pushed, NOT rolled out. $CLAUDE_JOB_DIR/tmp/idle-rollout.sh runs in the background: waits for no live job, places the build, rechecks, restarts outsource. Then F7 live check, debrief journal.
+- 2026-12-22 23:09: Release 59946f83 live. The idle waiter missed the idle market from 21:38 to 23:05: it read a blank line as a live job.
+- 2026-12-22 23:13: F7 passed. Killed the market process on mizar (SIGKILL) with three jobs running. status answered 1.7 s later, a job on sockeye and one on altair settled with results delivered, a cancel given during the hold stopped its job on altair, and a job posted during the hold waited and then ran on capella.

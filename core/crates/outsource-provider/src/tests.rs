@@ -21,7 +21,7 @@ impl Mkt {
         let (p_tx, rx) = unbounded_channel();
         let serving = tokio::spawn(Hosted::new(providers, vocab::Vocab::seeded()).serve(Link { tx: p_tx, rx: p_rx }));
         let m = Mkt { tx, rx, serving };
-        m.send("providers", Msg::Vocab(VocabArgs { properties: Default::default(), consumables: Default::default(), presets: Default::default() }));
+        m.send("providers", Msg::Vocab(VocabArgs { properties: Default::default(), consumables: Default::default(), presets: Default::default(), images: Default::default() }));
         m
     }
 
@@ -190,13 +190,13 @@ fn write_library(root: &Path, files: &[(&str, &str, &str)]) -> PathBuf {
     index
 }
 
-/// An apptainer that logs its arguments and `APPTAINER_TMPDIR`, makes `pull` wait while `<dir>/hold` exists then write the image, and runs `exec` plainly.
+/// An apptainer that logs its arguments and `APPTAINER_TMPDIR`, makes `pull` wait while `<dir>/hold` exists then write the image, and runs `exec` plainly, except in an image of a `nobash` container.
 fn fake_apptainer(dir: &Path) -> (PathBuf, PathBuf) {
     let (log, fake) = (dir.join("apptainer.log"), dir.join("apptainer"));
     std::fs::write(
         &fake,
         format!(
-            "#!/bin/sh\necho \"$@\" tmp=$APPTAINER_TMPDIR >> {log}\ncase \"$1\" in pull) while [ -e {hold} ]; do sleep 0.05; done; shift; [ \"$1\" = --force ] && shift; echo sif > \"$1\";; exec) shift; while :; do case \"$1\" in --bind) shift 2;; --*) shift;; *) break;; esac; done; shift; exec \"$@\";; esac\n",
+            "#!/bin/sh\necho \"$@\" tmp=$APPTAINER_TMPDIR >> {log}\ncase \"$1\" in pull) while [ -e {hold} ]; do sleep 0.05; done; shift; [ \"$1\" = --force ] && shift; echo \"$2\" > \"$1\";; exec) shift; while :; do case \"$1\" in --bind) shift 2;; --*) shift;; *) break;; esac; done; if grep -q nobash \"$1\"; then echo no bash >&2; exit 255; fi; shift; exec \"$@\";; esac\n",
             log = log.display(),
             hold = dir.join("hold").display()
         ),
@@ -483,14 +483,14 @@ async fn an_award_that_does_not_fit_is_held_until_room_frees() {
 }
 
 /// The job gets its granted cores in the thread variables and runs under the provider's prelude
-/// and wrap; it is handed over (`started`) before it settles, with each leg timed.
+/// and the wraps of the resources it counts; it is handed over (`started`) before it settles, with each leg timed.
 #[tokio::test]
 async fn a_job_runs_with_its_grant_prelude_and_wrap_and_times_its_legs() {
     let d = tempfile::tempdir().unwrap();
     let mut c = cfg(d.path(), "p");
     c.prelude = vec!["export FROM_PRELUDE=yes".into()];
-    c.wrap = Some("env WRAPPED={cpus} {cmd}".into());
-    let mut set = set_of(vec![task(&[("contract", "threads")], "echo $OUTSOURCE_CPUS $OMP_NUM_THREADS $FROM_PRELUDE $WRAPPED > out.txt", vec![])]);
+    c.wrap = [("cpus", "env WRAPPED={cpus} {cmd}"), ("gpu", "false {cmd}")].map(|(k, v)| (k.into(), v.into())).into();
+    let mut set = set_of(vec![task(&[("contract", "threads")], "echo $OUTSOURCE_CPUS $OMP_NUM_THREADS $FROM_PRELUDE $WRAPPED | tee out.txt", vec![])]);
     set.resources = serde_json::from_value(json!({"cpus": {"min": 2, "max": 3}})).unwrap();
     let mut m = Mkt::start(vec![Provider::local(c)]);
     m.bid("p", "j", &set).await;
@@ -506,6 +506,11 @@ async fn a_job_runs_with_its_grant_prelude_and_wrap_and_times_its_legs() {
     assert_eq!(std::fs::read_to_string(dir.join("out.txt")).unwrap().trim(), "3 3 yes 3");
     let stats = stats_of(&o).unwrap();
     assert!(stats.stage_s.is_some() && stats.exec_s.is_some(), "{stats:?}");
+    // The settle carries what the job printed, and so does a result reused from it.
+    assert_eq!((stats.exit, stats.log.as_deref()), (Some(0), Some("3 3 yes 3\n")));
+    let again = m.run("p", "again", &set).await;
+    let stats = stats_of(&again).unwrap();
+    assert_eq!((stats.exec_s, stats.exit, stats.log.as_deref()), (None, Some(0), Some("3 3 yes 3\n")));
 }
 
 #[tokio::test]
@@ -729,7 +734,7 @@ async fn cargo_kind_builds_through_git_and_records_the_cargo_version() {
 }
 
 #[tokio::test]
-async fn env_task_pulls_once_prices_the_pull_and_runs_the_protocol_inside() {
+async fn env_tasks_share_one_image_by_container_price_its_pull_and_run_inside() {
     let d = tempfile::tempdir().unwrap();
     let (log, fake) = fake_apptainer(d.path());
     let mut c = cfg(d.path(), "p");
@@ -738,38 +743,39 @@ async fn env_task_pulls_once_prices_the_pull_and_runs_the_protocol_inside() {
     c.apptainer_flags = [("gpu".into(), "--nv".into())].into();
     c.consumables = [("gpu".into(), 1)].into();
     let p = Provider::local(c);
-    let ids = p.import(&write_library(&d.path().join("lib"), &[("e.env", "1", "container: docker://x/y:1\n")])).await.unwrap();
+    let ids = p.import(&write_library(&d.path().join("lib"), &[("e.env", "1", "container: docker://x/y:1\n"), ("f.env", "1", "container: docker://x/y:1\n")])).await.unwrap();
     // A material the caller's own provider holds is named by a `start` fact alone.
     let data = d.path().join("data.txt");
     std::fs::write(&data, "mine").unwrap();
-    let job = |tag: &str, script: &str| {
-        let mut s = task(&[("job", tag)], "", [ids.clone(), vec!["data".into()]].concat());
-        s.spec = json!({"script": script, "stage": {"e.env": {"id": ids[0]}, "data.txt": {"id": "data"}}, "outputs": ["out.txt"],
-                        "env": {"stage": "e.env", "container": "docker://x/y:1"}});
+    let job = |tag: &str, env: usize, script: &str| {
+        let mut s = task(&[("job", tag)], "", vec![ids[env].clone(), "data".into()]);
+        s.spec = json!({"script": script, "stage": {"e.env": {"id": ids[env]}, "data.txt": {"id": "data"}}, "outputs": ["out.txt"],
+                        "env": {"stage": "e.env", "container": "docker://x/y:1", "bytes": 1_000_000_000}});
         let mut set = set_of(vec![s]);
         set.start = vec![Fact::at_path("data", "p", &data.to_string_lossy())];
         set
     };
     let mut m = Mkt::start(vec![p]);
-    let cold = time(&m.bid("p", "cold", &job("a", "cat data.txt > out.txt")).await);
-    assert_eq!(cold, 130.0, "default estimate plus the uncached pull");
+    let cold = time(&m.bid("p", "cold", &job("a", 0, "cat data.txt > out.txt")).await);
+    assert_eq!(cold, 110.0, "the estimate plus the image's size at the default rate");
     let lost = Phase::Failed { name: raise::CANCELLED.into(), message: String::new() };
     m.send("p", Msg::Event(PromiseStatus { promise: "cold".into(), phase: lost, life: None, caller: None }));
-    let o = m.run("p", "a", &job("a", "cat data.txt > out.txt")).await;
+    let o = m.run("p", "a", &job("a", 0, "cat data.txt > out.txt")).await;
     let dir = kept(&o).0.iter().find_map(Fact::path).map(PathBuf::from).unwrap();
     assert_eq!(std::fs::read_to_string(dir.join("out.txt")).unwrap().trim(), "mine");
-    let mut gpu = job("b", "echo b > out.txt");
+    let mut gpu = job("b", 1, "echo b > out.txt");
     gpu.resources = Resources::of([("gpu", 1)]);
     let warm = time(&m.bid("p", "warm", &gpu).await);
-    assert_eq!(warm, 10.0, "the image is cached under the env material's id");
+    assert_eq!(warm, 10.0, "another folder's `.env` with the same container finds the image held");
     m.run("p", "b", &gpu).await;
 
     let log = std::fs::read_to_string(&log).unwrap();
     let pulls: Vec<_> = log.lines().filter(|l| l.starts_with("pull")).collect();
     assert!(pulls.len() == 1 && pulls[0].ends_with(&format!("docker://x/y:1 tmp={}", d.path().join("local-tmp").display())), "{log}");
     let execs: Vec<_> = log.lines().filter(|l| l.starts_with("exec")).collect();
-    assert!(execs.len() == 2 && !execs[0].contains("--nv"), "{log}");
-    assert!(execs[1].starts_with("exec --nv ") && execs[1].contains(&format!("{}.sif bash -c echo b > out.txt", ids[0])), "{log}");
+    assert!(execs.len() == 3 && execs[0].contains("--containall") && execs[0].contains("bash -c true") && !execs[1].contains("--nv"), "{log}");
+    let sif = instance_id(&ty(&[("container", "docker://x/y:1")]));
+    assert!(execs[2].starts_with("exec --nv ") && execs[2].contains(&format!("{sif}.sif bash -c echo b > out.txt")), "{log}");
 }
 
 #[tokio::test]
@@ -782,7 +788,7 @@ async fn concurrent_env_jobs_pull_one_image_once_with_apptainer_dirs_under_the_p
     let ids = p.import(&write_library(&d.path().join("lib"), &[("e.env", "1", "container: docker://x/y:1\n")])).await.unwrap();
     let job = |tag: &str| {
         let mut s = task(&[("job", tag)], "", ids.clone());
-        s.spec = json!({"script": "echo $APPTAINER_CACHEDIR $APPTAINER_TMPDIR > out.txt", "stage": {"e.env": {"id": ids[0]}}, "outputs": ["out.txt"],
+        s.spec = json!({"script": "echo $APPTAINER_DISABLE_CACHE $APPTAINER_TMPDIR > out.txt", "stage": {"e.env": {"id": ids[0]}}, "outputs": ["out.txt"],
                         "env": {"stage": "e.env", "container": "docker://x/y:1"}});
         set_of(vec![s])
     };
@@ -803,10 +809,41 @@ async fn concurrent_env_jobs_pull_one_image_once_with_apptainer_dirs_under_the_p
     for o in settled.values() {
         let dir = kept(o).0.iter().find_map(Fact::path).map(PathBuf::from).unwrap();
         let env = d.path().join("p/env");
-        assert_eq!(std::fs::read_to_string(dir.join("out.txt")).unwrap().trim(), format!("{0}/cache {0}/tmp", env.display()));
+        assert_eq!(std::fs::read_to_string(dir.join("out.txt")).unwrap().trim(), format!("1 {}/tmp", env.display()));
     }
     let log = std::fs::read_to_string(&log).unwrap();
     assert_eq!(log.lines().filter(|l| l.starts_with("pull")).count(), 1, "{log}");
+}
+
+/// A job waiting for room pulls its image early: an image that cannot start `bash` is its result
+/// while the host is still full, and no copy of that image stays.
+#[tokio::test]
+async fn a_held_job_with_a_broken_image_ends_before_its_turn() {
+    let d = tempfile::tempdir().unwrap();
+    let (log, fake) = fake_apptainer(d.path());
+    let c = ProviderConfig { apptainer: Some(fake), cpus: Some(1), ..cfg(d.path(), "p") };
+    let mut m = Mkt::start(vec![Provider::local(c)]);
+    let busy = set_of(vec![task(&[("job", "busy")], &gate_script(d.path(), "begun", "gate", "count"), vec![])]);
+    m.bid("p", "busy", &busy).await;
+    m.award("p", "busy", &busy);
+    until(&d.path().join("begun")).await;
+
+    std::fs::write(d.path().join("hold"), "").unwrap();
+    let mut s = task(&[("job", "bad")], "", vec![]);
+    s.spec = json!({"script": "true", "outputs": [], "env": {"container": "docker://x/nobash:1"}});
+    let bad = set_of(vec![s]);
+    m.bid("p", "bad", &bad).await;
+    m.award("p", "bad", &bad);
+    until(&log).await;
+    let life = m.status("p", "bad").await.unwrap().life.unwrap();
+    assert_eq!((&life["doing"], &life["ahead"]), (&json!("pulling image"), &json!(0)));
+    std::fs::remove_file(d.path().join("hold")).unwrap();
+    assert!(error_of(&m.settle("bad").await).is_some_and(|e| e.contains("docker://x/nobash:1") && e.contains("no bash")));
+    assert!(!m.status("p", "busy").await.unwrap().phase.is_final());
+    let images = std::fs::read_dir(d.path().join("p/env")).unwrap().filter(|f| f.as_ref().unwrap().path().extension().is_some_and(|x| x == "sif")).count();
+    assert_eq!(images, 0);
+    std::fs::write(d.path().join("gate"), "").unwrap();
+    m.settle("busy").await;
 }
 
 #[tokio::test]
@@ -890,7 +927,7 @@ async fn prep_stages_and_pulls_the_image_without_running_anything() {
     let staged = kept(&o).0.iter().find_map(|f| f.path().filter(|p| p.ends_with("u.dmnd"))).map(PathBuf::from).unwrap();
     assert!(staged.starts_with(d.path().join("p2/held")) && std::fs::read_to_string(&staged).unwrap() == "DB");
     let log = std::fs::read_to_string(&log).unwrap();
-    assert!(log.lines().count() == 1 && log.starts_with("pull"), "one pull, no exec: {log}");
+    assert!(log.lines().count() == 2 && log.starts_with("pull") && log.contains("bash -c true"), "one pull, checked, no protocol: {log}");
     assert_eq!(m.bid("p2", "warm", &set).await.hit, Some(Hit::Done));
 }
 

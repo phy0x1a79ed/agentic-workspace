@@ -98,7 +98,7 @@ mod awm {
             svc = svc.verb("outsource", v.name, v.summary, params(v.schema), move |call: Call| {
                 let client = client.clone();
                 async move {
-                    surfaces::invoke(&client, verb, outsource_args(&call), &offer::Site::here(), Some(caller(&call))).await.map_err(|e| {
+                    surfaces::invoke(&client, verb, outsource_args(&call), &offer::Site::afar(), Some(caller(&call))).await.map_err(|e| {
                         let name = e["args"]["name"].as_str().unwrap_or("doesNotUnderstand").to_string();
                         VerbError::new(name, e.to_string())
                     })
