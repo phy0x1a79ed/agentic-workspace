@@ -45,7 +45,7 @@
     <button class="rd" id="more" aria-expanded={!!app.view} aria-label="Status and Exhibits" onclick={flip}><Icon name="down" />{#if app.waiting.length}<span class="bdg">{app.waiting.length}</span>{/if}</button>
   </div>
   {#if !app.fresh}
-    <button id="gauge" bind:this={gauge} disabled={app.desk} aria-expanded={labels} aria-label="Context and quota" onclick={() => (labels = !labels)}>
+    <button id="gauge" bind:this={gauge} inert={app.desk} aria-expanded={labels} aria-label="Context and quota" onclick={() => (labels = !labels)}>
       <span class="g"><i class="c" style:width="{percent ?? 0}%"></i></span>
       <small>{#if context}<b>Context {percent}% full</b> · {tokens(context.used)} of {tokens(context.limit)} tokens{:else}<b>Context unknown</b>{/if}</small>
       {#if quota}

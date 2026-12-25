@@ -50,10 +50,7 @@ pub(crate) fn todowrite_items(todos: Option<&Value>) -> Vec<Value> {
 /// last task, so every task that is left is completed. The transcript may lag behind the call.
 fn finished_items(p: &Value, call: &Value) -> Vec<Value> {
     let Some(path) = p.get("transcript_path").and_then(Value::as_str) else { return vec![] };
-    let mut items = crate::work::told_tasks(Path::new(path));
-    if call["status"] == "deleted" {
-        items.retain(|t| t["id"] != call["taskId"]);
-    }
+    let mut items = crate::work::told_tasks(Path::new(path), call);
     items.iter_mut().for_each(|t| t["status"] = json!("completed"));
     items
 }

@@ -163,9 +163,11 @@ impl Scan {
     }
 }
 
-/// The task list that the transcript at `path` tells of.
-pub(crate) fn told_tasks(path: &Path) -> Vec<Value> {
-    scan(path).tasks
+/// The task list that the transcript at `path` tells of, after the `TaskUpdate` call `last`.
+pub(crate) fn told_tasks(path: &Path, last: &Value) -> Vec<Value> {
+    let mut scan = scan(path);
+    scan.update(last);
+    scan.tasks
 }
 
 fn scan_entry(scan: &mut Scan, entry: &Value) {

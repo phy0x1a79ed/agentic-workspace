@@ -202,33 +202,40 @@ async fn unchanged(app: &App, headers: &HeaderMap, node: &str, path: &str, polic
     Some(res)
 }
 
-const RAW_POLICY: &str = "sandbox; default-src 'none'";
-
-async fn raw(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<String>, Query(q): Query<RawQuery>) -> Result<Response, ApiError> {
+/// Answer with a file: unchanged when the browser holds this version, else whole. `render` makes the start of the answer
+/// from the file's first piece, with the headers that say what it is.
+async fn serve(app: Arc<App>, headers: HeaderMap, node: String, path: Option<String>, policy: &'static str, render: impl FnOnce(&Value, Vec<u8>) -> (Vec<u8>, HeaderMap)) -> Result<Response, ApiError> {
     app.reader(&headers)?;
     serving(&app, &node)?;
-    let path = path_arg(q.path)?;
-    if let Some(res) = unchanged(&app, &headers, &node, &path, RAW_POLICY).await {
+    let path = path_arg(path)?;
+    if let Some(res) = unchanged(&app, &headers, &node, &path, policy).await {
         return Ok(res);
     }
     let piece = pieces(app, headers, node, path);
-    let (first, bytes) = piece(0).await?;
-    let size = first["size"].as_u64().unwrap_or(bytes.len() as u64);
-    let image = image_type(&bytes).filter(|_| !matches!(q.download.as_deref(), Some("1" | "true")));
+    let (file, bytes) = piece(0).await?;
     let sent = bytes.len() as u64;
-    let mut res = whole(bytes, sent, size, piece);
-    let name = first["name"].as_str().unwrap_or("file");
-    let h = res.headers_mut();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(image.unwrap_or("application/octet-stream")));
-    if let Ok(v) = HeaderValue::from_str(&disposition(image.is_some(), name)) {
-        h.insert(header::CONTENT_DISPOSITION, v);
-    }
-    dress(&mut res, &first, RAW_POLICY);
+    let (head, kind) = render(&file, bytes);
+    let mut res = whole(head, sent, file["size"].as_u64().unwrap_or(sent), piece);
+    res.headers_mut().extend(kind);
+    dress(&mut res, &file, policy);
     Ok(res)
 }
 
+async fn raw(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<String>, Query(q): Query<RawQuery>) -> Result<Response, ApiError> {
+    let download = matches!(q.download.as_deref(), Some("1" | "true"));
+    serve(app, headers, node, q.path, "sandbox; default-src 'none'", |file, bytes| {
+        let image = image_type(&bytes).filter(|_| !download);
+        let mut kind = HeaderMap::from_iter([(header::CONTENT_TYPE, HeaderValue::from_static(image.unwrap_or("application/octet-stream")))]);
+        if let Ok(v) = HeaderValue::from_str(&disposition(image.is_some(), file["name"].as_str().unwrap_or("file"))) {
+            kind.insert(header::CONTENT_DISPOSITION, v);
+        }
+        (bytes, kind)
+    })
+    .await
+}
+
 /// Where a sealed page may get scripts, styles and fonts from: two hosts that serve nothing but published libraries.
-const LIBRARIES: [&str; 2] = ["https://cdn.plot.ly", "https://cdnjs.cloudflare.com"];
+pub const LIBRARIES: [&str; 2] = ["https://cdn.plot.ly", "https://cdnjs.cloudflare.com"];
 
 /// The policy of a sealed page. `sandbox` with no `allow-same-origin` gives it an origin of its own wherever it opens, so it
 /// holds none of Houston's cookies or storage. It reaches no network but [`LIBRARIES`]. [`refused`] must agree with it.
@@ -247,9 +254,12 @@ pub fn refused(page: &str) -> Vec<String> {
     static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?is)<([a-z]+)\b((?:"[^"]*"|'[^']*'|[^>"'])*)>"#).expect("valid regex"));
     static ATTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?is)(?:^|[\s"'])([a-z:]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))"#).expect("valid regex"));
     static STYLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<style\b[^>]*>(.*?)</style>").expect("valid regex"));
-    static CSS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)(@import\s+(?:url\()?|url\()\s*["']?([^"')\s;]+)"#).expect("valid regex"));
+    static CSS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)(?:@import\s+(?:url\()?|url\()\s*["']?([^"')\s;]+)"#).expect("valid regex"));
     let inside = |url: &str| ["data:", "blob:", "#", "about:"].iter().any(|p| url.get(..p.len()).is_some_and(|u| u.eq_ignore_ascii_case(p)));
-    let library = |url: &str| LIBRARIES.iter().any(|l| [*l, &l["https:".len()..]].iter().any(|l| url.strip_prefix(l).is_some_and(|rest| rest.starts_with('/'))));
+    let library = |url: &str| {
+        let url = url.strip_prefix("https:").unwrap_or(url);
+        LIBRARIES.iter().any(|l| url.strip_prefix(&l["https:".len()..]).is_some_and(|rest| rest.starts_with('/')))
+    };
     let mut found = BTreeSet::new();
     let mut check = |url: &str, code: bool| {
         let url = url.trim();
@@ -276,7 +286,7 @@ pub fn refused(page: &str) -> Vec<String> {
     for sheet in &css {
         for c in CSS.captures_iter(sheet) {
             // A font may come from a library's host and a picture may not. The address alone does not tell which it is.
-            check(&c[2], true);
+            check(&c[1], true);
         }
     }
     found.into_iter().collect()
@@ -304,20 +314,9 @@ fn sealed_head(bytes: Vec<u8>, svg: bool) -> Vec<u8> {
 
 /// An HTML or SVG file as a page that runs, sealed off from Houston.
 async fn sealed(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<String>, Query(q): Query<PathQuery>) -> Result<Response, ApiError> {
-    app.reader(&headers)?;
-    serving(&app, &node)?;
-    let path = path_arg(q.path)?;
-    if let Some(res) = unchanged(&app, &headers, &node, &path, &SEAL).await {
-        return Ok(res);
-    }
-    let svg = path.to_ascii_lowercase().ends_with(".svg");
-    let piece = pieces(app, headers, node, path);
-    let (first, bytes) = piece(0).await?;
-    let (sent, size) = (bytes.len() as u64, first["size"].as_u64().unwrap_or(bytes.len() as u64));
-    let mut res = whole(sealed_head(bytes, svg), sent, size, piece);
-    res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
-    dress(&mut res, &first, &SEAL);
-    Ok(res)
+    let svg = q.path.as_deref().is_some_and(|p| p.to_ascii_lowercase().ends_with(".svg"));
+    let html = HeaderMap::from_iter([(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"))]);
+    serve(app, headers, node, q.path, &SEAL, |_, bytes| (sealed_head(bytes, svg), html)).await
 }
 
 #[derive(Deserialize)]
@@ -510,7 +509,11 @@ mod tests {
     #[tokio::test]
     async fn a_browser_that_holds_this_version_gets_no_content_and_the_same_policy() {
         let site = site();
-        let version = |at: i64| Value::Object(piece(b"<p>x</p>", 8, "a.html").as_object().unwrap().clone().into_iter().chain([("mtime".to_string(), json!(at))]).collect());
+        let version = |at: i64| {
+            let mut file = piece(b"<p>x</p>", 8, "a.html");
+            file["mtime"] = json!(at);
+            file
+        };
         for route in ["raw", "sealed"] {
             let uri = format!("/api/files/mizar/{route}?path=~/a.html");
             say(&site, "raw", version(5));

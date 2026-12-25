@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use crate::basic::{caller, p, refusal, text};
 use crate::exhibits::{self, anywhere, change, checked_title, locate, on_node, open, place_of, Beside, Change, Exhibit, Held, Source};
-use crate::files::{piece_args, refused, PIECE};
+use crate::files::{piece_args, refused, LIBRARIES, PIECE};
 use crate::fleet;
 use crate::http::App;
 use crate::util::{self, cut, new_id, now_ms, safe};
@@ -20,7 +20,6 @@ const TIMEOUT: Duration = Duration::from_secs(90);
 const LINES_MAX: usize = 100;
 const LINE_MAX: usize = 240;
 const MISSING_MAX: usize = 20;
-const FIX: &str = "The exhibit is in the gallery, but its page reaches no other file and no network. Put these inside the file, pictures as data: addresses. A script, style or font of a public library may also come from https://cdn.plot.ly or https://cdnjs.cloudflare.com.";
 /// Texts read from the nodes at once.
 const AT_ONCE: usize = 8;
 /// Where a patch goes on the agent's node.
@@ -116,7 +115,7 @@ async fn present(app: &App, who: &Who, args: &Value) -> Answer {
     let missing = missing(app, who, &path).await;
     if !missing.is_empty() {
         answer["will_not_load"] = missing.iter().take(MISSING_MAX).map(|url| cut(url, LINE_MAX)).collect();
-        answer["fix"] = json!(FIX);
+        answer["fix"] = json!(format!("The exhibit is in the gallery, but its page reaches no other file and no network. Put these inside the file, pictures as data: addresses. A script, style or font of a public library may also come from {}.", LIBRARIES.join(" or ")));
     }
     Ok(answer)
 }
@@ -304,11 +303,12 @@ pub fn register(service: Service, app: Arc<App>) -> Service {
     let place = |desc: &str| s("place", true, desc);
     let new_icon = || s("icon", false, "A Tabler icon by its exact name. Needed when the group is new. Find one with icons.");
     let (before, after) = (|| s("before", false, "Put it right before this neighbour."), || s("after", false, "Put it right after this neighbour."));
-    let verbs: Vec<(&'static str, &str, Value)> = vec![
-        ("present", "Show a file in your project's gallery in Houston, or update what is there. Tony browses the gallery, and it outlives your session. \
+    let present = format!("Show a file in your project's gallery in Houston, or update what is there. Tony browses the gallery, and it outlives your session. \
 An exhibit is a link to the live file, so later edits of the file show by themselves. Presenting the same file again changes its title or group and adds no copy. \
 The exhibit goes to the top of its group, and your scope shows it. awm writes it as a small file under exhibits/ in your checkout: commit that with your work. \
-An HTML page must hold its pictures and data inside the file, and may load libraries from cdn.plot.ly and cdnjs.cloudflare.com alone. The answer names what will not load. Returns its id and its place.",
+An HTML page must hold its pictures and data inside the file, and may load libraries from {} alone. The answer names what will not load. Returns its id and its place.", LIBRARIES.join(" and "));
+    let verbs: Vec<(&'static str, &str, Value)> = vec![
+        ("present", &present,
          json!([s("path", true, "Absolute path of the file on your machine, in any scope. Or project:group/title for an exhibit of another project."), s("title", false, "Its name. Required when it is new."), s("group", false, "The group it goes in, such as Figures. Required when it is new."), new_icon(), before(), after()])),
         ("ls", "List the groups, and the exhibits your scope shows.", json!([s("group", false, "Only this group."), everything()])),
         ("find", "Find exhibits by words of their title, group or path.", json!([s("query", true, "Every word has to be there."), everything()])),
