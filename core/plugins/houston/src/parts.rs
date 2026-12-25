@@ -247,7 +247,7 @@ mod tests {
         assert!(up("[a](x:no)").is_err() && up("[a](x:open").is_err());
     }
 
-    /// `lib/markdown.test.ts` holds the same document and the same ids.
+    /// `lib/markdown.test.ts` gives the same ids to headings.
     #[test]
     fn a_document_names_its_headings_and_what_it_marks() {
         let text = "[Lead](x:Lead)\n\n# The *Garden*, 2.0 #\n\nBeds in [Figure 2a](x:Figures/Yield (raw)#a) grew.\n\n## Methods\n## Methods\n## Été {#summer .season}\n\n\

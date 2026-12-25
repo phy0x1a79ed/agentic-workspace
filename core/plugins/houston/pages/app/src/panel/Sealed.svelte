@@ -1,13 +1,14 @@
 <script lang="ts">
   import { problem } from '../lib/api';
   import { app } from '../lib/state.svelte';
-  import type { Pick, StatePush } from '../lib/types';
+  import type { Link, Pick, Places, StatePush, Watch, Wheel } from '../lib/types';
 
   /** An HTML or SVG file that runs in an origin of its own. While `picking`, a tap in it marks a spot, and a click with Alt held always does. */
-  let { src, title, picking = false, exhibit, onpick }: { src: string; title: string; picking?: boolean; exhibit?: string; onpick: (p: Pick, at: [number, number]) => void } = $props();
+  let { src, title, picking = false, exhibit, watch, onpick, onlink, onplaces, onwheel, ontouched }: { src: string; title: string; picking?: boolean; exhibit?: string; watch: Watch; onlink: (l: Link) => void; onplaces: (p: Places) => void; onwheel?: (w: Wheel) => void; ontouched?: () => void; onpick: (p: Pick, at: [number, number]) => void } = $props();
   let frame: HTMLIFrameElement;
   let ready = $state(false);
   $effect(() => { if (ready) frame.contentWindow?.postMessage({ houston: true, pick: picking }, '*'); });
+  $effect(() => { if (ready) frame.contentWindow?.postMessage({ houston: true, watch: { ...watch } }, '*'); });
 
   /** What the page keeps. A slider changes a value many times a second, so changes wait for each other a moment. */
   const me = crypto.randomUUID(), TOGETHER_MS = 300;
@@ -55,6 +56,10 @@
     if (e.source !== frame.contentWindow || e.data?.houston !== true) return;
     if (e.data.escape) app.pop();
     if (e.data.state && e.ports[0]) values(e.data.state, e.ports[0]);
+    if (typeof e.data.open?.ref === 'string') onlink({ ref: e.data.open.ref, n: Number(e.data.open.n), spot: e.data.open.spot });
+    if (e.data.places) onplaces(e.data.places);
+    if (e.data.wheel) onwheel?.(e.data.wheel);
+    if (e.data.touched) ontouched?.();
     if (e.data.get) void give(String(e.data.get), e.ports[0]);
     if (e.data.pick && typeof e.data.pick.spot === 'object') {
       const { spot, quote, x, y } = e.data.pick;

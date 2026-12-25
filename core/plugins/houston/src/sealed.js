@@ -152,12 +152,96 @@ async function changed(set) {
   for (const [key, fn] of heard) if (key in set) fn(set[key]);
 }
 
+// Links to other exhibits, and the parts that other exhibits link to. Houston opens the links. While it watches the page, it
+// hears where they are, and hears again when they move. parts.rs reads the same marks from the file.
+const LINKS = '[data-x],[*|href^="x:"]';
+const refOf = (el) => { const to = (el.dataset.x ?? el.getAttribute('href') ?? el.getAttribute('xlink:href') ?? '').trim(); return to.startsWith('x:') ? to.slice(2).trim() : ''; };
+const rectOf = (el) => { const r = el.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map((v) => Math.round(v * 10) / 10); };
+/** Every link, with its place among those that lead to the same. */
+function links() {
+  const met = {};
+  return [...document.querySelectorAll(LINKS)].map((el) => ({ el, ref: refOf(el) })).filter((l) => l.ref).map((l) => ({ ...l, n: (met[l.ref] = (met[l.ref] ?? -1) + 1) }));
+}
+const pointer = new CSSStyleSheet();
+pointer.replaceSync('[data-x]{cursor:pointer}');
+document.adoptedStyleSheets = [...document.adoptedStyleSheets, pointer];
+let tapped = -1e9;
+function open(ref, el) {
+  const known = links().find((l) => l.el === el);
+  const [x, y, w, h] = el ? rectOf(el) : [down[0] - 12, down[1] - 12, 24, 24];
+  up({ open: { ref, n: known ? known.n : -1, spot: [x + scrollX, y + scrollY, w, h] } });
+}
+addEventListener('click', (e) => {
+  tapped = performance.now();
+  const el = e.target instanceof Element ? e.target.closest(LINKS) : null, ref = el && refOf(el);
+  if (!ref) return;
+  e.preventDefault();
+  open(ref, el);
+});
+// A chart that draws itself opens a link this way. Only a tap opens one, and never the page by itself.
+window.houston.open = (to, el = null) => {
+  if (navigator.userActivation ? navigator.userActivation.isActive : performance.now() - tapped < 1000) open(String(to).replace(/^x:/, '').trim(), el);
+};
+
+let watch = null, said = '', due = 0;
+/** What shows for a part. A small one, such as a bar or a row, shows with its drawing or table around it. */
+function shownFor(el) {
+  const whole = el.closest('table') ?? topSvg(el);
+  if (!whole || whole === el) return el;
+  const [, , w, h] = rectOf(el), [, , W, H] = rectOf(whole);
+  return w * h < 0.1 * W * H ? whole : el;
+}
+function places() {
+  due = 0;
+  if (!watch) return;
+  const el = watch.part ? [...document.querySelectorAll('[data-part]')].find((p) => p.dataset.part === watch.part) : null;
+  const shown = el && shownFor(el);
+  if (shown && (watch.cut || !watch.met)) shown.scrollIntoView({ behavior: 'instant', block: watch.cut ? 'start' : 'center', inline: 'nearest' });
+  if (el) watch.met = true;
+  const now = {
+    links: links().map(({ el, ref, n }) => ({ ref, n, rect: rectOf(el) })),
+    part: el && { rect: rectOf(el), shown: rectOf(shown), title: el.dataset.title || el.getAttribute('aria-label') || '' },
+    scroll: [scrollX, scrollY],
+  };
+  if (said === (said = JSON.stringify(now))) return;
+  up({ places: now });
+}
+const moved = () => { if (watch) due ||= requestAnimationFrame(places); };
+addEventListener('scroll', moved, true);
+addEventListener('resize', moved);
+addEventListener('load', moved, true);
+new MutationObserver(moved).observe(document, { subtree: true, childList: true, attributes: true });
+const sizes = new ResizeObserver(moved);
+
+const rolls = (el, dx, dy) => {
+  for (let at = el; at instanceof Element; at = at.parentElement) {
+    const root = at === document.documentElement, style = getComputedStyle(at), free = (o) => root ? o !== 'hidden' && o !== 'clip' : o === 'auto' || o === 'scroll';
+    const room = (d, pos, view, size) => (d < 0 ? pos > 0 : d > 0 && pos + view < size - 1);
+    if (free(style.overflowY) && room(dy, at.scrollTop, at.clientHeight, at.scrollHeight)) return true;
+    if (free(style.overflowX) && room(dx, at.scrollLeft, at.clientWidth, at.scrollWidth)) return true;
+  }
+  return false;
+};
+// In a window on a canvas, the wheel moves the canvas when nothing in the page takes it.
+addEventListener('wheel', (e) => {
+  if (!watch?.hands || e.defaultPrevented || (!e.ctrlKey && !watch.cut && rolls(e.target, e.deltaX, e.deltaY))) return;
+  e.preventDefault();
+  const k = e.deltaMode ? 16 : 1;
+  up({ wheel: { dx: e.deltaX * k, dy: e.deltaY * k, zoom: e.ctrlKey || e.metaKey, x: e.clientX, y: e.clientY } });
+}, { passive: false });
+addEventListener('pointerdown', () => { if (watch) up({ touched: true }); }, true);
+
 addEventListener('message', (e) => {
   if (!e.data || e.data.houston !== true) return;
   if (e.source === parent && e.data.state) {
     void changed(e.data.state);
     for (const f of document.querySelectorAll('iframe')) f.contentWindow?.postMessage({ houston: true, state: e.data.state }, '*');
     return;
+  }
+  if (e.source === parent && 'watch' in e.data) {
+    [watch, said] = [e.data.watch, ''];
+    if (document.body) sizes.observe(document.body);
+    return moved();
   }
   if (e.source === parent && 'pick' in e.data) {
     on = !!e.data.pick;
@@ -170,7 +254,9 @@ addEventListener('message', (e) => {
   if (!inner) return;
   if (e.data.ready) return tell(e.source);
   if (e.data.get && !kept) return e.ports[0].postMessage(null);
-  const { left, top } = inner.getBoundingClientRect(), p = e.data.pick;
+  const { left, top } = inner.getBoundingClientRect(), p = e.data.pick, to = e.data.open;
+  // The spot of a link in a frame counts from the top of this page, as the frame's own place does.
+  if (to) return up({ open: { ref: to.ref, n: -1, spot: [to.spot[0] + left + scrollX, to.spot[1] + top + scrollY, to.spot[2], to.spot[3]] } });
   up(p ? { ...e.data, pick: { ...p, x: p.x + left + inner.clientLeft, y: p.y + top + inner.clientTop } } : e.data, e.ports);
 });
 up({ ready: true });

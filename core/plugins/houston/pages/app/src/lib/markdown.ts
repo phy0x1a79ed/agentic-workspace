@@ -92,6 +92,26 @@ const RULE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/;
 const ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
 const TABLE_SEP = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
 
+/** `{#id .kind}` at the end of a block names it as a part of the document. parts.rs reads the same marks, and gives the same ids. */
+const MARK = /\s*\{#([\p{L}\p{N}_][\p{L}\p{N}\p{M}_.:-]*)(?:\s+\.([\w-]+))?\}\s*$/u;
+const LINKED = /\[([^\]]+)\]\((?:x:[^)\n]+|[^)\s]+)\)/g;
+export const slug = (words: string): string => words.replace(LINKED, '$1').replace(/\s+/g, ' ').toLowerCase().replace(/[^\p{L}\p{N}\p{M}_ -]/gu, '').trim().replaceAll(' ', '-');
+/** The ids given so far, while a document is drawn. A chat message has no parts. */
+let taken: Set<string> | null = null;
+
+/** Names `e` when its text ends with a mark, or when it is a heading. Returns the text without the mark. */
+function named(e: HTMLElement, text: string, heading = false): string {
+  const m = taken && MARK.exec(text);
+  if (!taken || (!m && !heading)) return text;
+  const body = m ? text.slice(0, m.index).replace(/\s+#+$/, '') : text, want = m?.[1] ?? slug(body);
+  let id = want;
+  for (let n = 1; taken.has(id); n++) id = `${want}-${n}`;
+  taken.add(id);
+  e.dataset.part = id;
+  if (m?.[2]) e.dataset.kind = m[2];
+  return body;
+}
+
 const cells = (line: string): string[] => line.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
 const indentOf = (line: string): number => line.length - line.trimStart().length;
 const startsBlock = (line: string, next?: string): boolean =>
@@ -121,7 +141,9 @@ function table(parent: Node, lines: string[]): void {
   const aligns = cells(lines[1]).map((c) => (c.startsWith(':') ? (c.endsWith(':') ? 'center' : 'left') : c.endsWith(':') ? 'right' : ''));
   const row = (parentEl: HTMLElement, line: string, tag: 'th' | 'td') => {
     const tr = el('tr', parentEl);
-    cells(line).forEach((c, i) => {
+    const own = cells(line);
+    own.push(named(tr, own.pop()!));
+    own.forEach((c, i) => {
       const cell = el(tag, tr);
       if (aligns[i]) cell.style.textAlign = aligns[i];
       inline(c, cell);
@@ -155,6 +177,9 @@ function list(parent: Node, lines: string[], from: number): number {
       if (indentOf(line) > base || (!startsBlock(line) && !ITEM.test(line))) { body.push(line); i++; continue; }
       break;
     }
+    // The mark stands at the end of the item's own words, which may go on for more lines.
+    const last = body.findIndex((_, n) => !body[n + 1]?.trim() || ITEM.test(body[n + 1]));
+    body[last] = named(li, body[last]);
     const nested = body.slice(1);
     const pad = Math.min(...nested.filter((l) => l.trim()).map(indentOf), 99);
     const tight = nested.every((l) => l.trim() === '' || ITEM.test(l));
@@ -193,7 +218,7 @@ function blocks(parent: Node, lines: string[], tight = false): void {
       }
     }
     const h = HEADING.exec(line);
-    if (h) { inline(h[2], el(`h${h[1].length}` as 'h1', parent)); i++; continue; }
+    if (h) { const e = el(`h${h[1].length}` as 'h1', parent); inline(named(e, h[2], true), e); i++; continue; }
     if (RULE.test(line)) { el('hr', parent); i++; continue; }
     if (line.includes('|') && i + 1 < lines.length && TABLE_SEP.test(lines[i + 1]) && lines[i + 1].includes('-')) {
       const rows = [line, lines[i + 1]];
@@ -214,24 +239,26 @@ function blocks(parent: Node, lines: string[], tight = false): void {
     while (i < lines.length && lines[i].trim() !== '' && !startsBlock(lines[i], lines[i + 1])) para.push(lines[i++]);
     const target = tight ? parent : el('p', parent);
     if (tight && parent.childNodes.length) parent.appendChild(document.createTextNode(' '));
-    inline(para.join('\n'), target);
+    inline(tight ? para.join('\n') : named(target as HTMLElement, para.join('\n')), target);
   }
 }
 
-export function renderMarkdown(source: string, into: HTMLElement): void {
+/** Draws markdown. `parts` is for a document, whose headings and marked blocks can be linked to. */
+export function renderMarkdown(source: string, into: HTMLElement, parts = false): void {
   into.replaceChildren();
+  taken = parts ? new Set() : null;
   blocks(into, source.replace(/\r\n?/g, '\n').split('\n'));
 }
 
-/** Svelte action: keep the node's content in step with the markdown text. */
-export function markdown(node: HTMLElement, text: string) {
-  let shown = text;
-  renderMarkdown(text, node);
-  return {
-    update(next: string) {
-      if (next === shown) return;
-      shown = next;
-      renderMarkdown(next, node);
-    },
+/** Svelte action: keep the node's content in step with the markdown text. `ondrawn` makes it a document, and hears each time it is drawn. */
+export function markdown(node: HTMLElement, { text, ondrawn }: { text: string; ondrawn?: () => void }) {
+  let shown: string;
+  const update = (next: { text: string }) => {
+    if (next.text === shown) return;
+    shown = next.text;
+    renderMarkdown(shown, node, !!ondrawn);
+    ondrawn?.();
   };
+  update({ text });
+  return { update };
 }

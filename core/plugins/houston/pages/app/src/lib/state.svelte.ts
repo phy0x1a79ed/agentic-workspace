@@ -10,7 +10,7 @@ import { labelOf } from '../home/seats';
 export type Sub =
   | { kind: 'work'; work: Work }
   | { kind: 'entry'; id: string }
-  | { kind: 'exhibit'; ref: string }
+  | { kind: 'exhibit'; ref: string; part?: string | null }
   | { kind: 'file'; node: string; path: string };
 
 export interface Choice { node: string; platform: Platform; model: string; effort: string }
@@ -326,7 +326,7 @@ class App {
   }
   async openExhibit(ref: string): Promise<void> {
     const x = this.exhibit(ref) ?? (await this.readExhibit(ref));
-    if (x) this.push({ kind: 'exhibit', ref: x.id });
+    if (x) this.push({ kind: 'exhibit', ref: x.id, part: x.part });
     else this.toast(x === null ? 'This exhibit is gone' : 'The exhibit did not load');
   }
   /** Takes the dot away, here and on the person's other devices. */
