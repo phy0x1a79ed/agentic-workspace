@@ -382,6 +382,7 @@ The descriptions go in the offer verb's schema and the outsource skill. shogun s
 - The market recognises the file, because a job that names a container by type alone does not know its path. The name of the file decides its kind. Nothing on the sending side knows Docker.
 - An address is its own identity, so every project shares one copy per provider. The cost is that a moving tag keeps the first image pulled, so the skill asks for fixed versions.
 - The provider pulls the image and starts `bash` in it when it wins the job, before the job waits for room or enters a Slurm queue. The job's own command never runs early, so it runs once.
+- A converted or pulled image and a container file that a job brought are deleted 14 days after their last job. Tony chose this over cleaning up by hand. A container staged by `prep` stays, because entries record where it is.
 - A failed pull is the job's result, as in `retry-reliability`. The job does not move to another provider.
 - Shared containers are typed `{tool, version}` files on altair, with a copy on mizar, which has a route to every node. Their recipes are in `images/`, and `images/publish.sh` builds, tests and registers one. Each entry keeps its own holder records, so the script registers on every node where agents work.
 
