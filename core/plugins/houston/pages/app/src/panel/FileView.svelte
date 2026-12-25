@@ -11,10 +11,10 @@
   import Picture from './Picture.svelte';
   import Sealed from './Sealed.svelte';
 
-  /** A file in full, from the chat or as an exhibit. A tap on a spot opens a comment on it. A page takes taps itself, so there it does so only while `picking` or with Alt held. */
+  /** A file in full, from the chat or as an exhibit. A tap on a spot opens a comment on it. A page takes taps itself, so there it does so only while the page picks a spot or with Alt held. */
   /** `part` is the part to show: with a line around it, or alone when `cut`. A tap on a link to an exhibit is for `onlink`. `onmoved` hears when a link or the part may stand elsewhere. */
-  let { node, path, exhibit, picking = false, part = null, cut = false, bare = false, size = $bindable([0, 0]), called = $bindable(''), onlink, onmoved, onwheel, ontouched, box = $bindable() }: {
-    node: string; path: string; exhibit?: Exhibit; picking?: boolean; part?: string | null; cut?: boolean;
+  let { node, path, exhibit, part = null, cut = false, bare = false, size = $bindable([0, 0]), called = $bindable(''), onlink, onmoved, onwheel, ontouched, box = $bindable() }: {
+    node: string; path: string; exhibit?: Exhibit; part?: string | null; cut?: boolean;
     /** In a window, which has its own heading. */ bare?: boolean;
     /** The width and height that suit what shows, in a window. A height of 0 is as high as the text. */ size?: [number, number];
     /** What the part is called. */ called?: string;
@@ -47,15 +47,14 @@
   function open(p: Pick, spot: [number, number] | null, x: number, y: number) { pick = p; mark = spot; at = [x, y]; }
   /** A bare Alt would move the focus to the browser's menu, away from the words. */
   const alt = (e: KeyboardEvent) => { if (e.key === 'Alt' && app.desk) e.preventDefault(); };
-  async function send(text: string, dictated: boolean) {
+  function about() {
     const s = app.selected;
     if (!s) throw new Error('no session is open');
-    const { waits } = await app.api.comment(s.node, s.id, { ...pick!, text, dictated, exhibit: exhibit?.id, title, path });
-    return waits ? 'Kept. It goes to the agent once you answer the plan.' : 'Sent to the chat';
+    return { ...pick!, file: { chat: s, exhibit: exhibit?.id, title, path } };
   }
-  function close() { pick = mark = null; CSS.highlights?.delete('spot'); }
+  function close() { pick = mark = null; app.picking = false; CSS.highlights?.delete('spot'); }
   $effect(() => close);
-  $effect(() => { if (!picking && kind === 'page') close(); });
+  $effect(() => { if (!app.picking && kind === 'page') close(); });
 
   /** `x:#part` is a part of the same exhibit. */
   const follow = (l: XLink) => { if (onlink) onlink(l); else void app.openExhibit(l.ref.startsWith('#') && exhibit ? exhibit.id + l.ref : l.ref); };
@@ -117,14 +116,15 @@
   let lost = $state(false);
 
   function tapped(e: MouseEvent) {
-    const to = e.target instanceof Element && !e.altKey ? e.target.closest<HTMLElement>('[data-x]') : null;
+    const meant = e.altKey || app.picking;
+    const to = e.target instanceof Element && !meant ? e.target.closest<HTMLElement>('[data-x]') : null;
     if (to) {
       e.stopPropagation();
       const ref = to.dataset.x!;
       return follow({ ref, n: links().filter((l) => l.dataset.x === ref).indexOf(to) });
     }
-    if (!(e.target instanceof Element) || (!e.altKey && (e.target.closest('a,button') || !getSelection()?.isCollapsed))) return;
-    if (e.altKey) { e.preventDefault(); e.stopPropagation(); }
+    if (!(e.target instanceof Element) || (!meant && (e.target.closest('a,button') || !getSelection()?.isCollapsed))) return;
+    if (meant) { e.preventDefault(); e.stopPropagation(); }
     const found = textAt(e.clientX, e.clientY, box!);
     if (!found) return;
     open(found.pick, null, e.clientX, e.clientY);
@@ -136,13 +136,14 @@
 </script>
 
 <svelte:window onkeydown={alt} onkeyup={alt} />
+<div class="spots" data-spots>
 {#if kind === 'picture'}
-  <Picture bind:this={picture} bind:ratio src={app.api.rawUrl(node, path, false, version)} alt={title} {mark} {areas} {picking} still={bare} cut={cut ? area?.at : undefined} lit={cut ? null : area?.at} onlink={(a) => follow({ ref: a.link!, n: areas.filter((o) => o.link === a.link).indexOf(a) })} onspot={(spot, img) => { const r = img.getBoundingClientRect(); open(pictureAt(spot, img), spot, r.left + spot[0] * r.width, r.top + spot[1] * r.height); }} />
+  <Picture bind:this={picture} bind:ratio src={app.api.rawUrl(node, path, false, version)} alt={title} {mark} {areas} picking={app.picking} still={bare} cut={cut ? area?.at : undefined} lit={cut ? null : area?.at} onlink={(a) => follow({ ref: a.link!, n: areas.filter((o) => o.link === a.link).indexOf(a) })} onspot={(spot, img) => { const r = img.getBoundingClientRect(); open(pictureAt(spot, img), spot, r.left + spot[0] * r.width, r.top + spot[1] * r.height); }} />
   {#if app.stage && !bare}<p class="name">{title}</p>{/if}
 {:else if kind === 'page'}
   <div class="page" class:over={!!pick && !app.desk} bind:this={page} bind:clientWidth={clip} style:--part={shown ? `${shown[2]}px` : undefined} style:flex={shown ? 'none' : undefined} style:height={shown ? `${size[1]}px` : undefined}>
     <div class="frame" bind:this={frame} style:width={cut ? `${WIDE}px` : undefined} style:height={cut ? `${high}px` : undefined} style:transform={shown ? `scale(${shrunk}) translate(${-shown[0]}px, ${-shown[1]}px)` : undefined}>
-      <Sealed src={exhibit?.site ?? app.api.sealedUrl(node, path, version)} {title} {picking} exhibit={exhibit?.id} watch={{ part, cut, hands: !!onwheel }} onlink={follow} onplaces={(p) => { places = p; }} onwheel={onwheel && ((w) => { const { x, y } = onScreen([w.x, w.y, 0, 0]); onwheel({ ...w, x, y }); })} {ontouched}
+      <Sealed src={exhibit?.site ?? app.api.sealedUrl(node, path, version)} {title} picking={app.picking} exhibit={exhibit?.id} watch={{ part, cut, hands: !!onwheel }} onlink={follow} onplaces={(p) => { places = p; }} onwheel={onwheel && ((w) => { const { x, y } = onScreen([w.x, w.y, 0, 0]); onwheel({ ...w, x, y }); })} {ontouched}
         onpick={(p, spot) => { const { x, y } = onScreen([...spot, 0, 0]); open(p, spot, x, y); }} />
       {#if places?.part && !(cut && places.part.rect.join() === places.part.shown.join())}{@const [x, y, w, h] = places.part.rect}<i class="lit" style:left="{x}px" style:top="{y}px" style:width="{w}px" style:height="{h}px"></i>{/if}
       {#if mark}<i class="spot" style:left="{mark[0]}px" style:top="{mark[1]}px"></i>{/if}
@@ -158,9 +159,11 @@
     {:else}<pre>{text}</pre>{/if}
   </div>
 {/if}
-{#if pick}<Comment quote={pick.quote} {at} {send} bind:words onclose={close} />{/if}
+{#if pick}<Comment quote={pick.quote} {at} {about} bind:words onclose={close} />{/if}
+</div>
 
 <style>
+  .spots { display: contents; }
   .name { flex: none; margin: 0; padding: 10px 24px 14px; font-weight: 600; }
   .page { flex: 1; min-height: 0; position: relative; overflow: hidden; }
   .frame { position: relative; width: 100%; height: 100%; transform-origin: 0 0; }

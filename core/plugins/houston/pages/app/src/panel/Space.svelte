@@ -11,12 +11,12 @@
   import { problem } from '../lib/api';
 
   /** An open exhibit, the seed, and the windows that its links open. With no window open it fills the page and scrolls as any page does. The first window makes a canvas around it. On a phone each window fills the screen, and Back returns to the link. */
-  let { node, path, exhibit, part = null, picking = false, box = $bindable() }: { node: string; path: string; exhibit?: Exhibit; part?: string | null; picking?: boolean; box?: HTMLElement } = $props();
+  let { node, path, exhibit, part = null, box = $bindable() }: { node: string; path: string; exhibit?: Exhibit; part?: string | null; box?: HTMLElement } = $props();
 
   /** A window belongs to the link that opened it, so two links to one exhibit have a window each. */
-  interface Win extends Slot { link: XLink; exhibit: string; part: string | null; whole: boolean; size: [number, number]; called: string; picking: boolean; /** Whether its page runs. */ near: boolean; /** Its link is not in the text any more. */ lost: boolean }
+  interface Win extends Slot { link: XLink; exhibit: string; part: string | null; whole: boolean; size: [number, number]; called: string; /** Whether its page runs. */ near: boolean; /** Its link is not in the text any more. */ lost: boolean }
   const SEED = 0, STRIP = 816, EDGE = 24, FOOT = 70, FAR = 0.38;
-  const seed: Win = { id: SEED, from: null, side: 0, x: 0, y: 0, w: 0, h: 0, z: 0, at: 0, moved: false, link: { ref: '', n: 0 }, exhibit: '', part: null, whole: true, size: [0, 0], called: '', picking: false, near: true, lost: false };
+  const seed: Win = { id: SEED, from: null, side: 0, x: 0, y: 0, w: 0, h: 0, z: 0, at: 0, moved: false, link: { ref: '', n: 0 }, exhibit: '', part: null, whole: true, size: [0, 0], called: '', near: true, lost: false };
   const made = ({ id, from, link, exhibit, part, whole, side, spot }: Kept): Win => ({ ...seed, id, from, link, exhibit, part, whole, side, x: spot?.[0] ?? 0, y: spot?.[1] ?? 0, moved: !!spot, size: [440, 200], near: app.desk });
   let wins = $state<Win[]>([seed]);
   const canvas = $derived(app.desk && wins.length > 1);
@@ -271,7 +271,7 @@
 </script>
 
 {#snippet buttons(w: Win, f: ReturnType<typeof fileOf>)}
-  {#if f && takesTaps(f.path, f.exhibit)}<button class:lit={w.picking} aria-pressed={w.picking} aria-label="Comment on a spot" title="Comment on a spot. Alt and a click does it too" onclick={() => { w.picking = !w.picking; }}><Icon name="spot" /></button>{/if}
+  {#if !app.desk && f && takesTaps(f.path, f.exhibit)}<button class:lit={app.picking} aria-pressed={app.picking} aria-label="Comment on a spot" onclick={() => { app.picking = !app.picking; }}><Icon name="spot" /></button>{/if}
   {#if w.part}<button onclick={() => void toggle(w)}>{w.whole ? (app.desk ? 'Only this part' : 'Part') : app.desk ? 'Whole exhibit' : 'Whole'}</button>{/if}
   <button aria-label="Close" onclick={() => shut(w)}><Icon name="x" /></button>
 {/snippet}
@@ -294,8 +294,8 @@
         <div class="body" style:height={app.desk && w.id !== SEED && w.size[1] ? `${w.size[1]}px` : undefined}>
           {#if f && awake(w)}
             {#key f.path}
-              {#if w.id === SEED}<FileView bind:this={views[w.id]} {node} {path} {exhibit} {part} {picking} onlink={(l) => void open(w, l)} onmoved={strip ? layout : settle} onwheel={canvas ? rolled : undefined} ontouched={() => pick(w)} bind:box />
-              {:else}<FileView bind:this={views[w.id]} node={f.node} path={f.path} exhibit={f.exhibit} part={w.part} cut={!w.whole} bare picking={w.picking} bind:size={w.size} bind:called={w.called} onlink={(l) => void open(w, l)} onmoved={() => (w.whole ? settle() : layout())} onwheel={app.desk ? rolled : undefined} ontouched={() => pick(w)} />{/if}
+              {#if w.id === SEED}<FileView bind:this={views[w.id]} {node} {path} {exhibit} {part} onlink={(l) => void open(w, l)} onmoved={strip ? layout : settle} onwheel={canvas ? rolled : undefined} ontouched={() => pick(w)} bind:box />
+              {:else}<FileView bind:this={views[w.id]} node={f.node} path={f.path} exhibit={f.exhibit} part={w.part} cut={!w.whole} bare bind:size={w.size} bind:called={w.called} onlink={(l) => void open(w, l)} onmoved={() => (w.whole ? settle() : layout())} onwheel={app.desk ? rolled : undefined} ontouched={() => pick(w)} />{/if}
             {/key}
           {:else if !f}<p class="none">{app.exhibit(w.exhibit) === undefined ? 'Loading' : 'This exhibit is gone'}</p>{/if}
         </div>

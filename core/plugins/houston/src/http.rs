@@ -8,7 +8,7 @@ use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -21,7 +21,6 @@ use crate::drafts::{Draft, Drafts};
 use crate::events::{self, Entry, Events, Kind, State as Closed};
 use crate::exhibits::{self, Exhibits};
 use crate::files;
-use crate::fixes::{self, Fixes};
 use crate::fleet::Fleet;
 use crate::gate::{Browser, Gate, Refusal, SUBJECT};
 use crate::handover;
@@ -82,7 +81,6 @@ pub struct App {
     pub seats: Seats,
     pub exhibits: Exhibits,
     pub comments: Comments,
-    pub fixes: Fixes,
     pub sites: Sites,
 }
 
@@ -622,6 +620,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/me", get(me))
         .route("/api/signout", post(sign_out))
         .route("/signed-out", get(|| async { Html(r#"<!doctype html><title>Houston</title><p>Signed out of Houston.</p><a href="/">Sign in</a>"#) }))
+        // The page's service worker takes a shared picture before it gets here. Without the worker the page opens and says that the picture is lost.
+        .route("/shared", any(|| async { Redirect::to("/?shared") }))
         .route("/api/sessions", get(sessions))
         .route("/api/tree", get(tree))
         .route("/api/join", get(join))
@@ -658,7 +658,6 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(files::routes())
         .merge(exhibits::routes())
         .merge(comments::routes())
-        .merge(fixes::routes())
         .route("/api/term/{node}", get(term::upgrade))
         .route("/api/term/{node}/shell", get(term::running).post(term::end_shell))
         .route("/api/voice", get(voice::upgrade))
@@ -718,7 +717,6 @@ pub mod tests {
             seats: Default::default(),
             exhibits: Exhibits::open(state.path()),
             comments: Comments::open(state.path()),
-            fixes: Fixes::open(state.path()),
             sites: Sites::new(state.path(), Box::new(|project, _| project == "secret")),
             fleet,
         });
@@ -751,6 +749,8 @@ pub mod tests {
         let (status, headers, _) = ask(&site, Method::GET, "/", &page, HOST, "").await;
         assert_eq!(status, StatusCode::SEE_OTHER);
         assert!(headers[header::LOCATION].to_str().unwrap().starts_with("https://auth.example.test/signin?next="));
+        let (status, headers, _) = ask(&site, Method::POST, "/shared", &page, HOST, "a picture that no service worker took").await;
+        assert_eq!((status, headers[header::LOCATION].to_str().unwrap()), (StatusCode::SEE_OTHER, "/?shared"));
         let web = site.state.path().join("web");
         std::fs::create_dir_all(web.join("v1")).unwrap();
         std::fs::write(web.join("current"), "v1").unwrap();

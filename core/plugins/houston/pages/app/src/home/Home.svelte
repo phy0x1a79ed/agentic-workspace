@@ -40,6 +40,7 @@
     hot = '';
     if (k === 'secretary') app.openSeat(app.secretary);
     else if (k === 'seats') app.tab = 'seats';
+    else if (k === 'comments') app.listing = true;
   }
   function down(e: PointerEvent) {
     if ((e.target as Element).closest('.dd')) return;
@@ -113,14 +114,15 @@
     {/each}
   </nav>
   {#if switching}
-    <div class="swm" id="swm" role="menu" aria-label="Secretary or Seats">
+    <div class="swm" id="swm" role="menu" aria-label="Secretary, Seats or Comments">
       <button role="menuitem" data-sw="secretary" class:hot={hot === 'secretary'} onclick={() => pickSw('secretary')}><Icon name="sec" />{secretary ? labelOf(secretary, app.secretary) : 'Secretary'}</button>
       <button role="menuitem" data-sw="seats" class:on={seats} class:hot={hot === 'seats'} onclick={() => pickSw('seats')}><Icon name="events" />Seats</button>
+      {#if app.due !== null}<button role="menuitem" data-sw="comments" class:hot={hot === 'comments'} onclick={() => pickSw('comments')}><Icon name="spot" />Comments{#if app.due}<b class="n">{app.due}</b>{/if}</button>{/if}
     </div>
   {/if}
   <nav class="rail" id="hrail" aria-label="Overviews">
     <button data-v="sessions" class:on={!systems} aria-pressed={!systems} onclick={tapped} onpointerdown={down} onpointermove={moved} onpointerup={up} onpointercancel={() => { if (slide?.open) switching = false; slide = null; }}>
-      <i><Icon name={seats ? 'events' : 'tree'} /></i><span class="lb">{seats ? 'Seats' : 'Sessions'}<span class="dd" role="button" tabindex="-1" aria-haspopup="menu" aria-expanded={switching} aria-label="Switch between Sessions and Seats"><Icon name="down" /></span></span>
+      <i><Icon name={seats ? 'events' : 'tree'} />{#if app.due}<b class="bdg">{app.due}</b>{/if}</i><span class="lb">{seats ? 'Seats' : 'Sessions'}<span class="dd" role="button" tabindex="-1" aria-haspopup="menu" aria-expanded={switching} aria-label="Secretary, Seats and Comments"><Icon name="down" /></span></span>
     </button>
     <button id="new" aria-label="New session" onclick={() => app.openFresh()} {@attach (b: HTMLElement) => eyes(b, app.desk && closed)}><i><svg viewBox="0 0 50 16" aria-hidden="true"></svg></i></button>
     <button data-v="machines" class:on={systems} aria-pressed={systems} aria-expanded={app.desk ? menu : undefined} onclick={(e) => { if (app.desk && (e.target as Element).closest('.arr')) menu = !menu; else { menu = false; app.tab = 'systems'; } }} onkeydown={(e) => { if (app.desk && e.key === 'ArrowDown') { e.preventDefault(); menu = true; } }}>

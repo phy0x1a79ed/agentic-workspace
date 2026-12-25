@@ -130,7 +130,6 @@ Houston's plugin serves a third tool, `exhibits`, with which agents arrange what
 | `expose`, `hide` | `place` | changes what the scope shows. A group stands for all it holds |
 | `group` | `group`, `title?`, `icon?`, `before?`, `after?` | makes or changes a group |
 | `icons` | `query`, `limit?` | names of Tabler icons, by meaning |
-| `patch` | `id` | puts the picture of a comment's spot on the agent's machine and answers its `path` |
 
 - A place is `group/title`, or the exhibit's id. `all` adds the exhibits that the scope does not show.
 - A `path` is absolute on the agent's machine, or `project:group/title` for an exhibit of another project on the same machine.
@@ -193,17 +192,26 @@ A sealed page has no storage of its own, so Houston keeps values for it. The pag
 
 ## Comments
 
-A comment on a spot goes to the session as a message: a quote with a link to the exhibit, the person's words, and a `comment` note with the spot. Houston keeps the newest 300 pictures in its state folder. While the session's plan waits for an answer Houston holds the comment, because a message would reject the plan. It sends the comment once the plan has its answer.
+A person points at a spot of an exhibit, of a file or of Houston itself and writes a comment. One store, one list and one tool serve them all, and only the destination differs. A comment on an exhibit or a file goes to the chat that shows it. A comment on Houston goes to the seat `awm/houston-support`, and `AWM_HOUSTON_SUPPORT_SEAT` names another. `SUPPORT.md` tells the seat's agent how to work.
 
-## Comments on Houston
+The agent gets a message: a quote, the person's words, and a note with the spot. Houston keeps the comment before it sends it, and tries again while the agent takes no message. While the session's plan waits for an answer Houston holds the comment, because a message would reject the plan.
 
-A comment on Houston itself goes to the seat `awm/houston-support`, whichever chat is open. `AWM_HOUSTON_SUPPORT_SEAT` names another. `SUPPORT.md` tells the seat's agent how to work. A comment inside an exhibit or a file still goes to the session.
+- `POST /api/comments {text, dictated, quote, spot, picture?, file?}` makes a comment. `file` is `{chat: {node, id}, exhibit?, title, path}`, and a comment without it is on Houston. `picture` is a PNG or a JPEG in base64. The answer is the comment, with `waits` true while a plan holds it back.
+- `GET /api/comments` gives `{comments}`. A comment is `{id, at, changed_at, to, on, text, quote, picture, stage, note, delivered}`. `to` is `{chat: {node, id}}` or `{seat}`. `stage` is `sent`, `fixing`, `live`, `waiting` or `done`.
+- `POST /api/comments/{id}` takes `{good: true}`, which closes it at any stage, or `{text}`, which goes to the agent and sets the stage back to `sent`.
+- The tool `comments` has the verbs `list`, `stage` and `picture`. An agent reaches only the comments that went to it.
+- The push `{t: "comments"}` tells every page to read the list again.
+- Houston keeps the newest 300 pictures in its state folder.
 
-- `POST /api/comments {text, dictated, quote, spot}` keeps the comment, then sends it. While the seat takes no message, Houston holds it and tries again.
-- `GET /api/comments` gives `{comments, seat}`. A comment is `{id, at, changed_at, text, quote, stage, note, delivered}`. `stage` is `sent`, `fixing`, `live`, `waiting` or `done`.
-- `POST /api/comments/{id}` takes `{good: true}`, which closes it, or `{text}`, which goes to the agent and sets the stage back to `sent`.
-- The agent reads the open ones with `houston comments` and sets a stage with `houston comment_stage`.
-- The push `{t: "fixes"}` tells every page to read the list again.
+An element with `data-spots` handles presses for a comment itself, as an exhibit does. The page's own picker leaves it alone.
+
+### Comments from a screenshot
+
+On a phone, a comment on Houston starts from a screenshot that the person shares to Houston. Android alone offers this to a web page.
+
+- The page keeps a log of what it showed in the last day, in the browser's database `houston.screens`. The time in the picture finds the entry. Only that entry leaves the phone, with the comment.
+- `public/sw.js` answers `POST /shared` and no other request. Keep it so: a fault in a service worker can stop the whole page.
+- A sign-out clears the log and the picture.
 
 **CAUTION** The page loads this part apart from the rest, inside a boundary of its own. Keep it so: a fault in comments must not stop the chat.
 
@@ -213,8 +221,8 @@ Houston adds a note at the end of a message for what only the agent needs. The f
 
 - `dictated` says that the message was dictated, that a misheard word can usually be worked out, and that the agent should ask about one that makes no sense.
 - `seed` carries the `text` of a handover, with the attributes `node` and `session`.
-- `houston` carries the spot of a comment on Houston: the element's `path` and place, the window, what was open, the browser and the page's build.
-- `comment` carries `{exhibit, title, path, picture, spot}` as JSON. `spot` depends on what was tapped, such as the words around a sentence, the data row of a figure's mark, or the element of a page. `picture` is the `id` for `exhibits patch`.
+- `comment` carries `{id, exhibit, title, path, picture, spot}` as JSON. `spot` depends on what was tapped, such as the words around a sentence, the data row of a figure's mark, or the element of a page. The verbs of the tool `comments` take the `id`, and `picture` says whether there is one.
+- `houston` carries `{id, served, picture, spot}` for a comment on Houston. `served` is the build that Houston served. `spot` holds the element's `path` and place, the window, what was open, the browser and the page's build. From a screenshot it also holds `shared`, the facts of the picture, and `shown`, the parts that were on the screen.
 
 ## Events
 
@@ -277,7 +285,6 @@ Require Houston's own `Origin` for every POST and WebSocket outside `/live/`. Se
 | `GET /api/session/<node>/<id>/exhibits/one/<id or place>` | one `Exhibit`, for a link. It looks in every checkout of the project. 404 `gone` |
 | `GET` and `POST /api/session/<node>/<id>/exhibits/state/<exhibit>` | the values that an exhibit's page keeps. `POST {from, set}` changes some, and `from` names the frame that does not need to hear of it |
 | `POST /api/session/<node>/<id>/exhibits/seen {id, version}` | `{}` |
-| `POST /api/session/<node>/<id>/comment {text, exhibit?, title, path, quote?, spot, picture?}` | `{waits}`: true while a plan holds the comment back. `picture` is a PNG in base64 |
 | `GET /live/<ticket>/<path>` | a file of a live site, with no cookie. 403 `ticket` when the sign-in ended |
 | `POST /live/<ticket>/<function> {…}` | the function's result, § Live sites. The body is at most 24 MB. 404 `no_function` for one that the manifest does not name |
 | `POST /api/files/<node>/upload?dir=&name=` | `{path}`. The body is the file, up to 64 MB, as `application/octet-stream`. A taken name gets a number, and a missing folder is made |

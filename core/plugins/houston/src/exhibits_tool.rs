@@ -5,18 +5,18 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use awm_plugin_sdk::{Call, Service, VerbError};
+use awm_plugin_sdk::{Call, Service};
 use futures_util::{stream, StreamExt};
 use serde_json::{json, Value};
 
-use crate::basic::{caller, p, refusal, text};
+use crate::basic::{for_sessions, p, text, trusted};
 use crate::exhibits::{self, address_of, anywhere, change, checked_title, locate, on_node, open, place_of, Area, Beside, Change, Exhibit, Held, Source};
-use crate::files::{piece_args, refused, LIBRARIES, PIECE};
+use crate::files::{refused, LIBRARIES};
 use crate::fleet;
 use crate::http::App;
 use crate::parts::{self, Part, Parts};
 use crate::sites::{address, named};
-use crate::util::{self, cut, new_id, now_ms, safe};
+use crate::util::{cut, new_id, now_ms};
 
 const TOOL: &str = "exhibits";
 const TIMEOUT: Duration = Duration::from_secs(90);
@@ -25,8 +25,6 @@ const LINE_MAX: usize = 240;
 const MISSING_MAX: usize = 20;
 /// Texts read from the nodes at once.
 const AT_ONCE: usize = 8;
-/// Where a patch goes on the agent's node.
-const PATCHES: &str = "~/.cache/houston/patches";
 
 /// The calling session, and where it works.
 struct Who {
@@ -362,30 +360,8 @@ async fn icons(app: &App, args: &Value) -> Answer {
     Ok(json!({"ok": true, "icons": answer["icons"]}))
 }
 
-/// The picture of the spot of a comment, put on the agent's node.
-async fn patch(app: &App, who: &Who, args: &Value) -> Answer {
-    let id = need(args, "id")?;
-    if !safe(&id, "", 32) {
-        return Err("id is the id in the comment's note".into());
-    }
-    let bytes = tokio::fs::read(app.exhibits.patches.join(format!("{id}.png"))).await.map_err(|_| "that comment has no picture, or it is no longer kept")?;
-    let (mut upload, mut at) = (None::<String>, 0);
-    loop {
-        let end = (at + PIECE).min(bytes.len());
-        let args = piece_args(&upload, PATCHES, &format!("{id}.png"), at, &bytes[at..end], end == bytes.len());
-        let got = on_node(app, &who.node, "upload", args).await?;
-        if let Some(path) = got["path"].as_str() {
-            return Ok(json!({"ok": true, "path": path}));
-        }
-        (upload, at) = (got["id"].as_str().map(str::to_string), end);
-    }
-}
-
 async fn run(verb: &'static str, app: Arc<App>, call: Call) -> Answer {
-    let (node, session, _) = caller(&call).map_err(|e| util::refusal(&e, "refused"))?;
-    if !call.trusted() {
-        return Err("only a trusted session arranges exhibits".into());
-    }
+    let (node, session) = trusted(&call, "only a trusted session arranges exhibits")?;
     act(verb, &app, &node, &session, &call.declared_args()).await
 }
 
@@ -407,7 +383,6 @@ async fn act(verb: &str, app: &App, node: &str, session: &str, args: &Value) -> 
         "group" => group(app, who, args).await,
         "state" => state(app, who, session, args).await,
         "parts" => parts(app, who, args).await,
-        "patch" => patch(app, who, args).await,
         _ => Err("no such verb".into()),
     }
 }
@@ -442,18 +417,8 @@ A link is x:Group/Title#part, x:<id>#part, or x:#part in the same exhibit. In a 
 In a Markdown document every heading is a part, by its words: ## Field sites is #field-sites. A paragraph, a list item or a table row becomes one with a mark at its end: {#sun .fact} gives it the id sun and the kind fact. In an HTML or SVG page, mark an element with data-part=\"a\", and if you like data-kind and data-title. For a picture, give parts to present. \
 A link by id outlives a rename. Marks that a script makes work, but are not listed.",
          json!([place("The exhibit, as group/title or its id.")])),
-        ("patch", "Get the picture around the spot of Tony's comment as a PNG file. The comment's note gives the id.", json!([s("id", true, "")])),
     ];
-    verbs.into_iter().fold(service, |service, (name, about, params)| {
-        let app = app.clone();
-        service
-            .verb(TOOL, name, about, params, move |call: Call| {
-                let app = app.clone();
-                // Its own task drops the caller's identity: Houston has checked it, and asks the mesh as itself.
-                async move { tokio::spawn(run(name, app, call)).await.map(|done| done.unwrap_or_else(refusal)).map_err(|e| VerbError::runtime(e.to_string())) }
-            })
-            .timeout(TIMEOUT)
-    })
+    for_sessions(service, app, TOOL, TIMEOUT, verbs, run)
 }
 
 #[cfg(test)]

@@ -11,13 +11,16 @@ const CLOSE: &str = "</houston-note>";
 const DICTATED: &str = "This message was dictated, so it can hold misheard words. A misheard word can usually be worked out from the \
 context. Ask about a word that makes no sense and that you cannot work out.";
 
-const COMMENT: &str = "The person tapped this spot of the exhibit and wrote the comment. When `picture` is set, the verb patch of the tool \
-exhibits gives the picture around the spot.";
+const COMMENT: &str = "The person pointed at this spot of the exhibit and wrote the comment.";
 
-const HOUSTON: &str = "The person pointed at this spot of Houston's own page and wrote the comment, for you to fix. `path` leads to the element \
-in core/plugins/houston/pages/app, and `at` is the point in the window. Say where it stands with the verb comment_stage of the tool houston, by `id`: \
-fixing when you start, live once the fix runs on Houston, waiting with a question when you need an answer. The quote can come from a private session, \
-so keep it out of journals, commits and docs.";
+const HOUSTON: &str = "The person pointed at this spot of Houston's own page and wrote the comment, for you to fix. In `spot`, `path` leads to the element \
+in core/plugins/houston/pages/app, and `at` is the point in the window. With `shared`, it is a screenshot of a phone and the picture shows what the person drew on it: \
+`shown` lists what Houston had on the screen then, each as path, words and left, top, width, height in the window, and `path` is the likely element \
+under the drawing. Without `shown`, nothing is known of the screen. The quote and the picture can come from a private session, \
+so keep them out of journals, commits and docs.";
+
+const STANDS: &str = "The verbs of the tool comments take its `id`. When `picture` is true, picture gives you the picture of the spot. Say with stage where \
+the comment stands: fixing when you start on it, live once the change is there to see, waiting with a question when you need an answer.";
 
 pub enum Note<'a> {
     Dictated,
@@ -33,8 +36,8 @@ impl Note<'_> {
     fn written(&self) -> String {
         match self {
             Note::Dictated => format!("\n\n{OPEN} kind=\"dictated\">{DICTATED}{CLOSE}"),
-            Note::Comment(spot) => format!("\n\n{OPEN} kind=\"comment\">{COMMENT}\n{}\n{CLOSE}", escaped(spot)),
-            Note::Houston(spot) => format!("\n\n{OPEN} kind=\"houston\">{HOUSTON}\n{}\n{CLOSE}", escaped(spot)),
+            Note::Comment(spot) => format!("\n\n{OPEN} kind=\"comment\">{COMMENT} {STANDS}\n{}\n{CLOSE}", escaped(spot)),
+            Note::Houston(spot) => format!("\n\n{OPEN} kind=\"houston\">{HOUSTON} {STANDS}\n{}\n{CLOSE}", escaped(spot)),
             Note::Seed { node, id, text } => format!("\n\n{OPEN} kind=\"seed\" node=\"{node}\" session=\"{id}\">\n{}\n{CLOSE}", escaped(text)),
         }
     }
