@@ -4,37 +4,31 @@
 //! bucket root (a folder id, default `root`). A name held twice in one folder resolves to the
 //! first match. Google-native docs have no bytes and are exported instead.
 //!
-//! The Google base URLs come from `AWM_GDRIVE_API`, `AWM_GDRIVE_UPLOAD`,
-//! `AWM_GOOGLE_TOKEN_URL` and `AWM_GOOGLE_AUTH_URL` when set.
+//! The base URLs come from `AWM_GDRIVE_API` and `AWM_GDRIVE_UPLOAD` when set.
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use awm_plugin_sdk::VerbError;
 use reqwest::header::{CONTENT_RANGE, LOCATION, RANGE};
-use reqwest::{RequestBuilder, Response, StatusCode};
+use reqwest::{RequestBuilder, StatusCode};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
-use tokio::sync::Mutex;
 
 use super::{exists, io_err, is_a_dir, not_a_dir, not_found, stream_to_file, Bucket, Entry, Got, Result};
 use crate::own::config::BucketConfig;
-
-mod auth;
+use crate::own::google::{self, url_from_env, Access, Google};
 
 #[cfg(test)]
 mod tests;
 
 const FOLDER: &str = "application/vnd.google-apps.folder";
 const FIELDS: &str = "id, name, mimeType, size, modifiedTime, webViewLink";
-const SCOPE: &str = "https://www.googleapis.com/auth/drive";
+const ACCESS: Access = Access { what: "drive", scope: "https://www.googleapis.com/auth/drive", asks: "the access this drive already has" };
 /// Bytes per resumable-upload request. Drive wants a multiple of 256 KiB.
 const CHUNK: usize = 8 << 20;
-/// Refresh an access token this long before Google says it expires.
-const TOKEN_MARGIN: Duration = Duration::from_secs(60);
 
 /// Google-native docs export to a portable format, with this suffix on the local name.
 fn export_for(mime: &str) -> Option<(&'static str, &'static str)> {
@@ -51,21 +45,13 @@ fn export_for(mime: &str) -> Option<(&'static str, &'static str)> {
 struct Urls {
     api: String,
     upload: String,
-    token: String,
-    auth: String,
 }
 
 impl Urls {
     fn from_env() -> Self {
-        let var = |k: &str, d: &str| match std::env::var(k) {
-            Ok(v) if !v.trim().is_empty() => v.trim().trim_end_matches('/').to_string(),
-            _ => d.to_string(),
-        };
         Self {
-            api: var("AWM_GDRIVE_API", "https://www.googleapis.com/drive/v3"),
-            upload: var("AWM_GDRIVE_UPLOAD", "https://www.googleapis.com/upload/drive/v3"),
-            token: var("AWM_GOOGLE_TOKEN_URL", "https://oauth2.googleapis.com/token"),
-            auth: var("AWM_GOOGLE_AUTH_URL", "https://accounts.google.com/o/oauth2/auth"),
+            api: url_from_env("AWM_GDRIVE_API", "https://www.googleapis.com/drive/v3"),
+            upload: url_from_env("AWM_GDRIVE_UPLOAD", "https://www.googleapis.com/upload/drive/v3"),
         }
     }
 }
@@ -95,32 +81,15 @@ struct Listing {
     next_page_token: Option<String>,
 }
 
-#[derive(Default)]
-struct Tokens {
-    refresh: String,
-    /// The access token the refresh token gave, and when it ends.
-    live: Option<(String, Instant)>,
-}
-
 /// One `[bucket.<name>]` of kind `google_drive`.
 pub struct GoogleDrive {
     cfg: BucketConfig,
     root: String,
     urls: Urls,
-    http: reqwest::Client,
+    google: Google,
     /// Resumable uploads answer 308 with no Location, which must reach us unfollowed.
     upload_http: reqwest::Client,
-    tokens: Mutex<Tokens>,
-    consent: Mutex<Option<auth::Consent>>,
     chunk: usize,
-}
-
-fn save_token(file: &Path, token: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let new = file.with_extension("new");
-    std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(&new)?.write_all(format!("{token}\n").as_bytes())?;
-    std::fs::rename(new, file)
 }
 
 fn split(path: &str) -> Vec<&str> {
@@ -149,68 +118,24 @@ fn safe_name(name: &str) -> String {
     if t.is_empty() { "attachment-0".into() } else { t.into() }
 }
 
-async fn http_error(resp: Response) -> VerbError {
-    let status = resp.status();
-    let url = resp.url().to_string();
-    let body: Value = resp.json().await.unwrap_or(Value::Null);
-    let reason = body["error"]["message"]
-        .as_str()
-        .map(str::to_string)
-        .unwrap_or_else(|| status.canonical_reason().unwrap_or("").to_string());
-    VerbError::new("HttpError", format!("<HttpError {} when requesting {url} returned \"{reason}\">", status.as_u16()))
-}
-
 impl GoogleDrive {
     /// Build the bucket. Credentials are checked on first use, so a bad one shows in `probe`.
     pub fn create(cfg: BucketConfig) -> anyhow::Result<Arc<dyn Bucket>> {
-        Ok(Arc::new(Self::with_urls(cfg, Urls::from_env())?))
+        Ok(Arc::new(Self::with_urls(cfg, Urls::from_env(), google::Urls::from_env())?))
     }
 
-    fn with_urls(mut cfg: BucketConfig, urls: Urls) -> anyhow::Result<Self> {
+    fn with_urls(mut cfg: BucketConfig, urls: Urls, sign_in: google::Urls) -> anyhow::Result<Self> {
         let root = if cfg.root.trim().is_empty() { "root".to_string() } else { cfg.root.trim().to_string() };
         Ok(Self {
-            tokens: Mutex::new(Tokens { refresh: std::mem::take(&mut cfg.refresh_token), live: None }),
-            consent: Mutex::default(),
+            google: Google::new(&cfg.name, &ACCESS, std::mem::take(&mut cfg.google), sign_in)?,
             cfg,
             root,
             urls,
-            http: reqwest::Client::builder().build()?,
             upload_http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
             chunk: CHUNK,
         })
     }
 
-    /// Use another refresh token, and give back the one it replaces.
-    async fn swap_refresh(&self, refresh: String) -> String {
-        std::mem::replace(&mut *self.tokens.lock().await, Tokens { refresh, live: None }).refresh
-    }
-
-    /// A live access token. `stale` is one the API just refused, so it is never handed back.
-    async fn token(&self, stale: Option<&str>) -> Result<String> {
-        let mut slot = self.tokens.lock().await;
-        if let Some((tok, until)) = slot.live.as_ref() {
-            if Some(tok.as_str()) != stale && Instant::now() < *until {
-                return Ok(tok.clone());
-            }
-        }
-        let c = &self.cfg;
-        if c.client_id.is_empty() || c.client_secret.is_empty() || slot.refresh.is_empty() {
-            return Err(VerbError::runtime(format!(
-                "bucket {:?} is missing client_id/client_secret/refresh_token for Google Drive",
-                c.name
-            )));
-        }
-        let form = [("grant_type", "refresh_token"), ("client_id", &c.client_id), ("client_secret", &c.client_secret), ("refresh_token", &slot.refresh)];
-        let body = auth::grant(&self.http, &self.urls, &form).await?;
-        let Some(tok) = body["access_token"].as_str() else {
-            return Err(VerbError::new("RefreshError", "No access token in response."));
-        };
-        let ttl = Duration::from_secs(body["expires_in"].as_u64().unwrap_or(3600));
-        slot.live = Some((tok.to_string(), Instant::now() + ttl.saturating_sub(TOKEN_MARGIN)));
-        Ok(tok.to_string())
-    }
-
-    /// Send with a bearer token, refreshing it once on a 401. A non-2xx (but 308) is `HttpError`.
     /// Stream the file `path`, or `len` bytes of it from `offset`, into `dest`.
     async fn fetch(&self, path: &str, dest: &Path, range: Option<(u64, u64)>) -> Result<(Got, Entry)> {
         let meta = self.resolve(path).await?;
@@ -226,7 +151,7 @@ impl GoogleDrive {
                     name.push_str(ext);
                 }
                 let url = self.api(&format!("/{}/export", meta.id));
-                (self.send(|| self.http.get(&url).query(&[("mimeType", out)])).await?, out.to_string())
+                (self.google.send(|| self.google.http.get(&url).query(&[("mimeType", out)])).await?, out.to_string())
             }
             None => {
                 let url = self.api(&format!("/{}", meta.id));
@@ -237,13 +162,13 @@ impl GoogleDrive {
                     return Ok((Got { path: local(&name).display().to_string(), filename: name, mime: meta.mime_type.clone(), size: 0 }, entry));
                 }
                 let req = || {
-                    let r = self.http.get(&url).query(&[("alt", "media"), ("supportsAllDrives", "true")]);
+                    let r = self.google.http.get(&url).query(&[("alt", "media"), ("supportsAllDrives", "true")]);
                     match span {
                         Some((at, end)) => r.header(RANGE, format!("bytes={at}-{}", end - 1)),
                         None => r,
                     }
                 };
-                (self.send(req).await?, meta.mime_type.clone())
+                (self.google.send(req).await?, meta.mime_type.clone())
             }
         };
         let size = stream_to_file(resp, &local(&name)).await?;
@@ -254,22 +179,8 @@ impl GoogleDrive {
         Ok((got, entry))
     }
 
-    async fn send(&self, build: impl Fn() -> RequestBuilder) -> Result<Response> {
-        let tok = self.token(None).await?;
-        let mut resp = build().bearer_auth(&tok).send().await?;
-        if resp.status() == StatusCode::UNAUTHORIZED {
-            let fresh = self.token(Some(&tok)).await?;
-            resp = build().bearer_auth(&fresh).send().await?;
-        }
-        if resp.status().is_success() || resp.status() == StatusCode::PERMANENT_REDIRECT {
-            Ok(resp)
-        } else {
-            Err(http_error(resp).await)
-        }
-    }
-
     async fn meta(&self, build: impl Fn() -> RequestBuilder) -> Result<Meta> {
-        Ok(self.send(build).await?.json().await?)
+        Ok(self.google.send(build).await?.json().await?)
     }
 
     fn api(&self, tail: &str) -> String {
@@ -283,8 +194,9 @@ impl GoogleDrive {
         let (mut out, mut page) = (vec![], None::<String>);
         loop {
             let list: Listing = self
+                .google
                 .send(|| {
-                    let r = self.http.get(self.api("")).query(&[
+                    let r = self.google.http.get(self.api("")).query(&[
                         ("q", q.as_str()),
                         ("fields", &fields),
                         ("pageSize", "1000"),
@@ -375,6 +287,7 @@ impl GoogleDrive {
                 format!("bytes {offset}-{}/{total}", offset + n as u64 - 1)
             };
             let resp = self
+                .google
                 .send(|| self.upload_http.put(session).header(CONTENT_RANGE, &range).body(buf.clone()))
                 .await?;
             if resp.status() != StatusCode::PERMANENT_REDIRECT {
@@ -422,8 +335,8 @@ impl GoogleDrive {
             )));
         }
         for c in taken {
-            self.send(|| {
-                self.http
+            self.google.send(|| {
+                self.google.http
                     .patch(self.api(&format!("/{}", c.id)))
                     .query(&[("supportsAllDrives", "true")])
                     .json(&json!({"trashed": true}))
@@ -435,7 +348,7 @@ impl GoogleDrive {
 
     async fn create_folder(&self, name: &str, parent: &str, fields: &str) -> Result<Meta> {
         self.meta(|| {
-            self.http
+            self.google.http
                 .post(self.api(""))
                 .query(&[("fields", fields), ("supportsAllDrives", "true")])
                 .json(&json!({"name": name, "parents": [parent], "mimeType": FOLDER}))
@@ -449,7 +362,7 @@ impl GoogleDrive {
             if !meta.is_dir() {
                 return self
                     .meta(|| {
-                        self.http
+                        self.google.http
                             .post(self.api(&format!("/{}/copy", meta.id)))
                             .query(&[("fields", FIELDS), ("supportsAllDrives", "true")])
                             .json(&json!({"name": name, "parents": [parent]}))
@@ -469,24 +382,7 @@ impl GoogleDrive {
 #[async_trait]
 impl Bucket for GoogleDrive {
     async fn reconnect(&self, answer: Option<&str>) -> Result<Value> {
-        let c = &self.cfg;
-        let file = c.token_file.as_ref().ok_or_else(|| VerbError::runtime(format!("bucket {:?} keeps its token inside social.toml, where nothing can replace it", c.name)))?;
-        let mut consent = self.consent.lock().await;
-        let Some(answer) = answer else {
-            let (url, new) = auth::begin(&self.urls, &c.client_id);
-            *consent = Some(new);
-            return Ok(json!({"url": url, "next": "Open `url` in Tony's browser on alcor, in the Google account that owns this drive. Go on only while Google asks for the access this drive already has, and leave the approval to Tony. The page then goes to an address that fails to load, which is expected. Call reconnect again with that whole address as `answer`."}));
-        };
-        let under_way = consent.as_ref().ok_or_else(|| awm_chat::value("no reconnect is under way: start one without `answer`"))?;
-        let token = auth::finish(&self.http, &self.urls, &c.client_id, &c.client_secret, under_way, answer).await?;
-        *consent = None;
-        let old = self.swap_refresh(token.clone()).await;
-        if let Err(e) = self.probe().await {
-            self.swap_refresh(old).await;
-            return Err(VerbError::runtime(format!("that sign-in does not open this drive, so the old one stays. Is it the right Google account? {}", e.message)));
-        }
-        save_token(file, &token).map_err(|e| VerbError::runtime(format!("the drive works until social restarts, and its new token was not saved to {}: {e}", file.display())))?;
-        Ok(json!({"ok": true, "connected": c.name}))
+        self.google.reconnect(answer, self.probe()).await
     }
 
     async fn ls(&self, path: &str) -> Result<Vec<Entry>> {
@@ -528,6 +424,7 @@ impl Bucket for GoogleDrive {
         let query = [("uploadType", "resumable"), ("fields", FIELDS), ("supportsAllDrives", "true")];
         let total_s = total.to_string();
         let start = self
+            .google
             .send(|| {
                 let r = match &existing {
                     Some(e) => self.upload_http.patch(format!("{}/files/{}", self.urls.upload, e.id)).json(&json!({})),
@@ -551,7 +448,7 @@ impl Bucket for GoogleDrive {
 
     async fn rm(&self, path: &str) -> Result<()> {
         let meta = self.resolve(path).await?;
-        self.send(|| self.http.delete(self.api(&format!("/{}", meta.id))).query(&[("supportsAllDrives", "true")]))
+        self.google.send(|| self.google.http.delete(self.api(&format!("/{}", meta.id))).query(&[("supportsAllDrives", "true")]))
             .await?;
         Ok(())
     }
@@ -576,12 +473,12 @@ impl Bucket for GoogleDrive {
         let (meta, parent, name) = self.prepare_target("mv", src, dst, overwrite, parents).await?;
         let file = self.api(&format!("/{}", meta.id));
         let cur = self
-            .meta(|| self.http.get(&file).query(&[("fields", "parents"), ("supportsAllDrives", "true")]))
+            .meta(|| self.google.http.get(&file).query(&[("fields", "parents"), ("supportsAllDrives", "true")]))
             .await?;
         let remove = cur.parents.join(",");
         let moved = self
             .meta(|| {
-                self.http
+                self.google.http
                     .patch(&file)
                     .query(&[
                         ("addParents", parent.as_str()),
@@ -609,8 +506,9 @@ impl Bucket for GoogleDrive {
         let fields = format!("files({FIELDS})");
         let size = limit.clamp(1, 1000).to_string();
         let list: Listing = self
+            .google
             .send(|| {
-                self.http.get(self.api("")).query(&[
+                self.google.http.get(self.api("")).query(&[
                     ("q", q.as_str()),
                     ("fields", &fields),
                     ("pageSize", &size),
@@ -625,8 +523,8 @@ impl Bucket for GoogleDrive {
     }
 
     async fn probe(&self) -> Result<()> {
-        self.send(|| {
-            self.http
+        self.google.send(|| {
+            self.google.http
                 .get(self.api(&format!("/{}", self.root)))
                 .query(&[("fields", "id"), ("supportsAllDrives", "true")])
         })

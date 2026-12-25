@@ -1104,6 +1104,184 @@
         }
       ],
       "timeout": 120
+    },
+    {
+      "name": "calendars",
+      "tool": "social_calendars",
+      "description": "List Tony's calendars. Each is probed now: `live` is false, with an `error`, when Google does not answer.",
+      "params": [
+        {
+          "name": "probe",
+          "type": "boolean",
+          "required": false,
+          "description": "False to list without a round trip to each."
+        }
+      ],
+      "timeout": 120
+    },
+    {
+      "name": "calendar_events",
+      "tool": "social_calendar_events",
+      "description": "Tony's events from `start` to `end`, the coming week by default, each occurrence of a repeating one on its own row. Times are UTC-7, and an all-day event's `end` is its last day.",
+      "params": [
+        {
+          "name": "calendar",
+          "type": "string",
+          "required": true,
+          "description": "The calendar's name, as `calendars` lists it."
+        },
+        {
+          "name": "start",
+          "type": "string",
+          "required": false,
+          "description": "The first day or moment. Today by default."
+        },
+        {
+          "name": "end",
+          "type": "string",
+          "required": false,
+          "description": "The last day, whole, or moment. Six days after `start` by default."
+        },
+        {
+          "name": "query",
+          "type": "string",
+          "required": false,
+          "description": "Only events that hold these words."
+        },
+        {
+          "name": "limit",
+          "type": "integer",
+          "required": false,
+          "description": "At most this many, 100 by default."
+        }
+      ],
+      "timeout": 120
+    },
+    {
+      "name": "calendar_add",
+      "tool": "social_calendar_add",
+      "description": "Add an event of Tony's own, with no guests. Nobody is told.",
+      "params": [
+        {
+          "name": "calendar",
+          "type": "string",
+          "required": true,
+          "description": "The calendar's name, as `calendars` lists it."
+        },
+        {
+          "name": "title",
+          "type": "string",
+          "required": true,
+          "description": "The event's title."
+        },
+        {
+          "name": "start",
+          "type": "string",
+          "required": true,
+          "description": "A date (all day), or a date and time in Tony's time, UTC-7, such as 2027-01-02 18:30."
+        },
+        {
+          "name": "end",
+          "type": "string",
+          "required": false,
+          "description": "The same, for its end. An hour after `start`, or the same day, by default. An all-day event's `end` is its last day."
+        },
+        {
+          "name": "where",
+          "type": "string",
+          "required": false,
+          "description": "The place."
+        },
+        {
+          "name": "notes",
+          "type": "string",
+          "required": false,
+          "description": "The description."
+        },
+        {
+          "name": "repeat",
+          "type": "string",
+          "required": false,
+          "description": "daily, weekly, monthly, yearly, or a rule such as FREQ=WEEKLY;COUNT=10."
+        }
+      ],
+      "timeout": 120
+    },
+    {
+      "name": "calendar_change",
+      "tool": "social_calendar_change",
+      "description": "Change an event of Tony's own. Nobody is told, and an event with guests or another organizer is refused. One occurrence of a repeating event changes alone unless `series`.",
+      "params": [
+        {
+          "name": "calendar",
+          "type": "string",
+          "required": true,
+          "description": "The calendar's name, as `calendars` lists it."
+        },
+        {
+          "name": "event_id",
+          "type": "string",
+          "required": true,
+          "description": "The event, as `calendar_events` gives it."
+        },
+        {
+          "name": "title",
+          "type": "string",
+          "required": false,
+          "description": "The new title."
+        },
+        {
+          "name": "start",
+          "type": "string",
+          "required": false,
+          "description": "The new start. Alone, it keeps the event's length."
+        },
+        {
+          "name": "end",
+          "type": "string",
+          "required": false,
+          "description": "The new end."
+        },
+        {
+          "name": "where",
+          "type": "string",
+          "required": false,
+          "description": "The new place. Empty clears it."
+        },
+        {
+          "name": "notes",
+          "type": "string",
+          "required": false,
+          "description": "The new description. Empty clears it."
+        },
+        {
+          "name": "series",
+          "type": "boolean",
+          "required": false,
+          "description": "Change every occurrence of a repeating event."
+        }
+      ],
+      "timeout": 120
+    },
+    {
+      "name": "calendar_reconnect",
+      "tool": "social_calendar_reconnect",
+      "description": "Sign a calendar in, for the first time or again. Without `answer` it gives the page Tony approves. With the address that page returned to, it saves the new sign-in.",
+      "params": [
+        {
+          "name": "calendar",
+          "type": "string",
+          "required": true,
+          "description": "The calendar's name, as `calendars` lists it."
+        },
+        {
+          "name": "answer",
+          "type": "string",
+          "required": false,
+          "description": "The whole address the page returned to."
+        }
+      ],
+      "timeout": 120
     }
   ],
   "emitters": [

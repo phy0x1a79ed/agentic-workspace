@@ -11,6 +11,7 @@ use base64::Engine;
 use serde_json::{json, Value};
 
 use crate::own::buckets::{self, Bucket};
+use crate::own::calendar::Calendar;
 use crate::own::chat::Chat;
 use crate::own::config::{BucketConfig, Loaded};
 use crate::own::gmail::{Draft, DraftFile, Endpoints, GmailConnector};
@@ -26,6 +27,7 @@ pub struct Own {
     pub here: String,
     accounts: BTreeMap<String, Arc<dyn Account>>,
     buckets: Vec<(BucketConfig, Option<Arc<dyn Bucket>>)>,
+    calendars: BTreeMap<String, Calendar>,
 }
 
 fn s(v: &Value, key: &str) -> String {
@@ -120,7 +122,15 @@ impl Own {
                 (c, b)
             })
             .collect();
-        Self { here, accounts, buckets }
+        let calendars = loaded
+            .calendars
+            .into_iter()
+            .filter_map(|c| {
+                let name = c.name.clone();
+                Calendar::create(c).map_err(|e| tracing::warn!("calendar {name} failed to build: {e}")).ok().map(|cal| (name, cal))
+            })
+            .collect();
+        Self { here, accounts, buckets, calendars }
     }
 
     fn account(&self, call: &Call) -> Result<&Arc<dyn Account>, VerbError> {
@@ -391,5 +401,45 @@ impl Own {
     pub async fn bucket_search(&self, call: Call) -> R {
         let e = self.bucket(&s(&call.args, "bucket"))?.search(&s(&call.args, "query"), int(call.args.get("limit"), 50) as usize, &s(&call.args, "path")).await?;
         Ok(json!({"entries": e, "count": e.len()}))
+    }
+
+    // -- calendars -------------------------------------------------------------------
+
+    fn calendar(&self, call: &Call) -> Result<&Calendar, VerbError> {
+        let name = s(&call.args, "calendar");
+        self.calendars.get(&name).ok_or_else(|| value(format!("no calendar {name:?}; `calendars` lists them")))
+    }
+
+    /// Every calendar, each probed now unless `probe` is false.
+    pub async fn calendars_verb(&self, probe: bool) -> R {
+        let probes = self.calendars.iter().map(|(name, c)| async move {
+            let mut row = json!({"name": name});
+            if probe {
+                live(&mut row, probed(c.probe()).await);
+            }
+            row
+        });
+        Ok(json!({"calendars": futures_util::future::join_all(probes).await}))
+    }
+
+    pub async fn calendar_events(&self, call: Call) -> R {
+        self.calendar(&call)?.events(&call.args, int(call.args.get("limit"), 100).clamp(1, 1000) as usize).await
+    }
+
+    pub async fn calendar_add(&self, call: Call) -> R {
+        self.calendar(&call)?.add(&call.args).await
+    }
+
+    pub async fn calendar_change(&self, call: Call) -> R {
+        let id = s(&call.args, "event_id");
+        if id.is_empty() {
+            return Err(value("a change names the `event_id`; `calendar_events` lists them"));
+        }
+        self.calendar(&call)?.change(&id, &call.args, truthy(call.args.get("series"))).await
+    }
+
+    pub async fn calendar_reconnect(&self, call: Call) -> R {
+        let answer = Some(s(&call.args, "answer")).filter(|a| !a.is_empty());
+        self.calendar(&call)?.reconnect(answer.as_deref()).await
     }
 }
