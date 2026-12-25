@@ -1,9 +1,11 @@
-//! Tony's buckets: his mail and chats (`inbox`, ordered) and his drives (`drive`, folders).
+//! Tony's buckets: his mail and chats (`inbox`, ordered), his drives (`drive`, folders) and his
+//! calendar (`calendar`, events).
 //!
 //! social holds every account and decides who may use it, so each call goes to social with the
 //! caller's token and its refusal comes back as it is. A bucket pushes nothing and cannot be
 //! seated: `open` returns a handle and `close` lets it go. Nothing here sends as Tony: an inbox
-//! takes a Gmail draft or files staged in a chat's compose box, and Tony sends them himself.
+//! takes a Gmail draft or files staged in a chat's compose box, and Tony sends them himself. A
+//! calendar takes events of his own, with no guests.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -82,6 +84,27 @@ const DRIVE: &[Action] = &[
     action("patch", "copy", "copy `path` to `to`", &[PATH, TARGET, OVERWRITE, PARENTS], false),
     action("patch", "rename", "give `path` the name `to`, in the same folder", &[PATH, TARGET, OVERWRITE], false),
     action("patch", "delete", "delete `path`; a drive's root is never deleted", &[PATH], false),
+];
+
+const START: Param = param("start", "string", "Calendar: a date, or a date and time in Tony's time (UTC-7), such as `2027-01-02 18:30`. A date alone is an all-day event.");
+const END: Param = param("end", "string", "Calendar: the end, written as `start` is. A date is the last day, whole.");
+const TITLE: Param = param("title", "string", "Calendar: the event's title.");
+const WHERE: Param = param("where", "string", "Calendar: the event's place.");
+const NOTES: Param = param("notes", "string", "Calendar: the event's description.");
+
+const CALENDAR: &[Action] = &[
+    OPEN,
+    action("open", "reconnect", "sign the calendar in, for the first time or when its connection is broken. It answers the page Tony approves; call again with the address that page returned to", &[param("answer", "string", "Reconnect: the whole address the page returned to.")], false),
+    CLOSE,
+    action("get", "events", "the events from `start` to `end`, the coming week by default, each occurrence of a repeating one on its own row", &[START, END, param("query", "string", "Search: what to look for."), LIMIT], true),
+    action("post", "add", "add an event of Tony's own; it takes no guests and nobody is told", &[TITLE, START, END, WHERE, NOTES, param("repeat", "string", "Calendar: daily, weekly, monthly, yearly, or a rule such as FREQ=WEEKLY;COUNT=10.")], true),
+    action(
+        "patch",
+        "change",
+        "change `event_id`; nobody is told, and an event with guests or another organizer is refused. An empty `where` or `notes` clears it",
+        &[param("event_id", "string", "Calendar: the event, as `get events` gives it."), TITLE, START, END, WHERE, NOTES, param("series", "boolean", "Calendar: change every occurrence of a repeating event, not the one named.")],
+        true,
+    ),
 ];
 
 /// social's rows of one listing, kept a while so a name resolves without a call each time.
@@ -303,6 +326,70 @@ fn drive_plan(action: &str, name: &str, given: &Value) -> Result<Plan, VerbError
     })
 }
 
+/// Tony's own Google calendar.
+#[derive(Default)]
+pub struct Calendar {
+    names: Names,
+}
+
+#[async_trait]
+impl Kind for Calendar {
+    fn name(&self) -> &'static str {
+        "calendar"
+    }
+
+    fn about(&self) -> &'static str {
+        "Tony's own Google calendar, in his time (UTC-7). An agent reads it, and adds and changes events that are his alone: no guests, and nobody is told."
+    }
+
+    fn actions(&self) -> &'static [Action] {
+        CALENDAR
+    }
+
+    /// Below trusted, `calendars` files a grant request with Tony, as an inbox lookup does.
+    async fn owns(&self, call: &Call, name: &str) -> bool {
+        call.level() >= Level::Trusted && self.names.find(call, "calendars", "calendars", name).await.is_some()
+    }
+
+    async fn list(&self, call: &Call) -> Vec<Value> {
+        if call.level() < Level::Trusted {
+            return vec![];
+        }
+        self.names.get(call, "calendars", "calendars").await
+    }
+
+    async fn check(&self, call: &Call) -> Vec<Value> {
+        probed(call, Level::Trusted, "calendars", "calendars").await
+    }
+
+    async fn act(&self, ask: Ask) -> Result<Value, VerbError> {
+        match (ask.verb.as_str(), ask.action.as_str()) {
+            ("open", "open") => return handle(&ask, "calendars", "calendars", "calendar").await,
+            ("close", _) => return Ok(json!({"closed": ask.named()?})),
+            _ => {}
+        }
+        let (verb, args, secs) = calendar_plan(&ask.action, ask.named()?, &ask.call.args)?;
+        backend(&ask.call, "social", verb, args, None, secs).await
+    }
+}
+
+/// The social verb behind one calendar action on calendar `name`.
+fn calendar_plan(action: &str, name: &str, given: &Value) -> Result<Plan, VerbError> {
+    // The frame takes any kind's arguments, so a guest list would vanish without a word.
+    if ["recipients", "cc", "to"].iter().any(|k| given.get(*k).is_some_and(|v| !v.is_null() && v != "")) {
+        return Err(refuse("a calendar event here takes no guests: an invitation goes out only from Tony. Leave them out, and ask him to invite them"));
+    }
+    let (verb, keys): (&'static str, &[&str]) = match action {
+        "reconnect" => ("calendar_reconnect", &["answer"]),
+        "events" => ("calendar_events", &["start", "end", "query", "limit"]),
+        "add" => ("calendar_add", &["title", "start", "end", "where", "notes", "repeat"]),
+        "change" => ("calendar_change", &["event_id", "title", "start", "end", "where", "notes", "series"]),
+        action => return Err(refuse(format!("a calendar has no action {action}"))),
+    };
+    let keys: Vec<(&str, &str)> = keys.iter().map(|k| (*k, *k)).collect();
+    Ok((verb, args(given, &keys, &[("calendar", json!(name))]), 120))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -339,14 +426,24 @@ mod tests {
         assert!(drive_plan("move", "lab", &json!({"path": "a"})).unwrap_err().message.contains("`to`"));
     }
 
+    #[test]
+    fn each_calendar_action_reaches_its_social_verb_and_guests_are_refused() {
+        let given = json!({"title": "Dinner", "start": "2027-01-02 18:30", "where": "", "event_id": "e1", "series": true, "limit": 5});
+        let plan = |action: &str| calendar_plan(action, "tony", &given).map(|(v, a, _)| (v, a)).unwrap();
+        assert_eq!(plan("events"), ("calendar_events", json!({"calendar": "tony", "start": "2027-01-02 18:30", "limit": 5})));
+        assert_eq!(plan("add"), ("calendar_add", json!({"calendar": "tony", "title": "Dinner", "start": "2027-01-02 18:30", "where": ""})));
+        assert_eq!(plan("change"), ("calendar_change", json!({"calendar": "tony", "event_id": "e1", "title": "Dinner", "start": "2027-01-02 18:30", "where": "", "series": true})));
+        assert!(calendar_plan("add", "tony", &json!({"title": "Dinner", "recipients": "a@b.c"})).unwrap_err().message.contains("no guests"));
+    }
+
     #[tokio::test]
     async fn a_bucket_is_never_seated_and_describe_lists_its_actions() {
-        let r = Registry::new().with(Arc::new(Inbox::default())).with(Arc::new(Drive::default()));
+        let r = Registry::new().with(Arc::new(Inbox::default())).with(Arc::new(Drive::default())).with(Arc::new(Calendar::default()));
         let d = r.description();
-        assert!(d.contains("inbox: ") && d.contains("post: draft, stage.") && d.contains("patch: move, copy, rename, delete."), "{d}");
+        assert!(d.contains("inbox: ") && d.contains("post: draft, stage.") && d.contains("patch: move, copy, rename, delete.") && d.contains("post: add*. get: events*. patch: change*."), "{d}");
         let env = awm_plugin_sdk::Env::new("http://127.0.0.1:1", "channel", "testnode", "/tmp");
         let svc = r.publish(awm_plugin_sdk::Service::new(env)).into_test().await.unwrap();
-        for kind in ["inbox", "drive"] {
+        for kind in ["inbox", "drive", "calendar"] {
             for action in ["create", "start", "claim"] {
                 let e = svc.call("open", json!({"kind": kind, "name": "gmail", "action": action, "_caller_trust": "trusted"})).await.unwrap_err();
                 assert!(e.message.contains(&format!("open on a {kind} takes action open")) && e.message.contains(&format!("not '{action}'")), "{e}");

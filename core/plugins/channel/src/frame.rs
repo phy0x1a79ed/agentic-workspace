@@ -289,7 +289,7 @@ impl Registry {
         add(&param("name", "string", "The channel: a seat's name, a room, a machine, a chat or a session."));
         if verb == "list" {
             add(&param("brief", "boolean", "One short row for each channel: name, kind, state, what it needs, and its link. Sessions are left out unless `kind` is peer."));
-            add(&param("check", "boolean", "Probe each of Tony's mail, chat and drive connections now, in short rows: `state` is working or broken, and `needs` says why."));
+            add(&param("check", "boolean", "Probe each of Tony's mail, chat, drive and calendar connections now, in short rows: `state` is working or broken, and `needs` says why."));
         } else {
             add(&param("action", "string", "What to do; the verb's description lists each kind's."));
         }
