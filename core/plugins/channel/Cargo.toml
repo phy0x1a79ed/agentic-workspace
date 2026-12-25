@@ -38,3 +38,6 @@ futures-util.workspace = true
 tokio-tungstenite.workspace = true
 ring = "0.17"
 thiserror.workspace = true
+
+[dev-dependencies]
+toml.workspace = true
