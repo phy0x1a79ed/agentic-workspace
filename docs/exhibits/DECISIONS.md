@@ -162,3 +162,13 @@ On an HTML page a tap must still work the page, so a button in the header switch
 - Figures open beside the text, not inside it.
 
 **Landed.** `core/plugins/houston/src/parts.rs`, and `panel/Space.svelte` with `lib/space.ts` in the page. `docs/harness-chat/API.md` § Parts and links and § The space of an exhibit have the rules. The example is `docs/exhibits/example/manuscript.md`, in the gallery under Design.
+
+## Refresh, 2026-12-25
+
+Tony: "it looks like the avatar exhibit is not refreshing", then "can I get an explicit refresh button?"
+
+- A live site kept its address when it was built again, so an open one never loaded anew. Its address now carries the version of its entry document, as that of a file does.
+- An open exhibit is looked at again every 30 s and when the person comes back to Houston, because another session can change it, and no event tells of a changed file. It loads anew only when its version changed.
+- The Refresh button in the bar reads the version again and starts the content over in every window, also when the version is the same. A live site then asks its service for its data again. What the page kept through `state` stays.
+
+**Landed.** `refresh` and `exhibitsChanged` in the page's `lib/state.svelte.ts`, and `panel/SubPanel.svelte`.

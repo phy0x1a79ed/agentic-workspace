@@ -44,7 +44,7 @@
   async function give(url: string, port: MessagePort) {
     try {
       // Only a site's own folder: any other address here would be read with Houston's rights.
-      if (!src.startsWith('/live/') || !new URL(url).href.startsWith(new URL(src, location.href).href)) throw new Error('not of this site');
+      if (!src.startsWith('/live/') || !new URL(url).href.startsWith(new URL(src.split('?')[0], location.href).href)) throw new Error('not of this site');
       const res = await fetch(url, { credentials: 'omit', redirect: 'error', signal: leaving.signal });
       const head = { status: res.status, statusText: res.statusText, headers: [...res.headers] };
       // Safari cannot hand over a stream.

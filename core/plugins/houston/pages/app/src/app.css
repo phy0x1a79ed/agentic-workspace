@@ -356,7 +356,7 @@ input::-webkit-search-cancel-button{display:none}
 .stage #msgs .me,.stage #msgs :is(.it,.steps,.work){background:#2e2e2c;box-shadow:0 2px 12px #0006,inset 0 0 0 1px #ffffff14}.stage #msgs .it{align-self:flex-start;max-width:92%;padding:10px 15px;border-radius:19px 19px 19px 5px}.stage #msgs .me{background:#284a7a;border-radius:19px 19px 5px 19px}.stage #msgs .me .about{color:#c9d8ee}.stage #msgs :is(.steps,.work){padding:4px 13px;border-radius:17px}
 .stage:not(.saying) #chat{visibility:hidden}
 .stage #sub .r1{height:var(--bar);padding:0 10px 6px}.stage #sub .r1 .who{visibility:hidden}.stage #sub .r1 .rd{width:36px;height:36px;background:none}.stage #sub .r1 .rd svg{width:19px;height:19px}
-.stage#frame #top{z-index:6;left:var(--wl);right:0;padding:0 100px 6px 54px;background:none;pointer-events:none}.stage#frame #top .pm{pointer-events:auto;height:27px}
+.stage#frame #top{z-index:6;left:var(--wl);right:0;padding:0 144px 6px 54px;background:none;pointer-events:none}.stage#frame #top .pm{pointer-events:auto;height:27px}
 .stage#frame #who{flex-direction:row;align-items:center;justify-content:flex-start;gap:12px;pointer-events:none}.stage#frame #who small{position:static;height:auto;padding:0;margin:0}.stage #who b{flex:0 1 auto}
 .stage#frame #gauge{position:absolute;inset:auto 0 0;width:100%;gap:2px;padding:0}.stage #gauge .g{height:3px;border-radius:0}.stage .mist{display:none}
 .stage#frame #msgs{padding:14px 16px 12px;-webkit-mask-image:linear-gradient(transparent 3%,#000 15%);mask-image:linear-gradient(transparent 3%,#000 15%)}.stage #msgs>:first-child{margin-top:auto}

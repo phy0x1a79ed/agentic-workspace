@@ -29,6 +29,8 @@
   const entry = $derived(sub?.kind === 'entry' ? app.entry(sub.id) : undefined);
   let box: HTMLElement | undefined = $state();
   let sure = $state(false);
+  let reading = $state(false);
+  async function refresh() { reading = true; await app.refresh(); reading = false; }
   $effect(() => { void sub; sure = app.picking = false; });
 
   async function stop() {
@@ -54,6 +56,7 @@
         </small>
       </div>
       {#if work?.can_stop && work.state === 'running'}<button class="halt" class:sure onclick={stop}>{sure ? 'Confirm' : 'Stop'}</button>{/if}
+      {#if file}<button class="rd" class:spin={reading} disabled={reading} aria-label="Refresh" title="Refresh" onclick={refresh}><Icon name="again" /></button>{/if}
       {#if file && takesTaps(file.path, exhibit)}<button class="rd" data-spots class:lit={app.picking} aria-pressed={app.picking} aria-label="Comment on a spot" title="Comment on a spot. Alt and a click does it too" onclick={() => (app.picking = !app.picking)}><Icon name="spot" /></button>{/if}
       {#if file && !exhibit?.site}<a class="rd" href={app.api.rawUrl(file.node, file.path, true)} download={basename(file.path)} aria-label="Download"><Icon name="download" /></a>{/if}
     </div>
@@ -68,3 +71,8 @@
     {#if sub.kind === 'work'}<footer>Read only</footer>{/if}
   {/if}
 </section>
+
+<style>
+  .spin :global(svg) { animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
