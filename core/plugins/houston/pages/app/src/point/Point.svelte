@@ -11,7 +11,7 @@
   import { record } from './screens';
   import { takeShared, type Shot } from './shared';
 
-  /** Comments on Houston itself, and the list of all comments. On a wide screen, Alt and a click opens one, and so does the button in the corner: click it, then the spot. On a phone, a screenshot shared to Houston opens one. */
+  /** Comments on Houston itself, and the list of all comments. On a wide screen the button in the corner opens one: click it, then the spot. Alt and a click is for exhibits alone. On a phone, a screenshot shared to Houston opens one. */
   let point = $state.raw<Point | null>(null);
   let words = $state('');
   let comments = $state.raw<CommentEntry[]>([]);
@@ -44,30 +44,26 @@
 
   /** What takes the presses on it itself, as a file or an exhibit does, has `data-spots`. */
   const others = (e: Element) => !!e.closest(`${OWN},[data-spots]`);
-  let used = false;
-  /** With Alt held or while picking, nothing under the pointer hears the press. */
-  function alt(e: MouseEvent) {
-    if (!app.desk || !(e.altKey || app.picking) || e.button || !(e.target instanceof Element) || others(e.target)) return;
+  /** While picking, nothing under the pointer hears the press. */
+  function press(e: MouseEvent) {
+    if (!app.desk || !app.picking || e.button || !(e.target instanceof Element) || others(e.target)) return;
     e.preventDefault();
     e.stopImmediatePropagation();
-    used = e.altKey;
     if (e.type === 'click') open(e.clientX, e.clientY);
   }
   function key(e: KeyboardEvent) {
-    // A bare Alt would move the focus to the browser's menu, away from the words.
-    if (e.type === 'keyup' && e.key === 'Alt' && used) { used = false; e.preventDefault(); }
-    if (e.type !== 'keydown' || e.key !== 'Escape' || !(app.picking || app.listing)) return;
+    if (e.key !== 'Escape' || !(app.picking || app.listing)) return;
     e.preventDefault();
     e.stopImmediatePropagation();
     app.picking = app.listing = false;
   }
   onMount(() => {
-    const presses = ['pointerdown', 'mousedown', 'click'] as const, keys = ['keydown', 'keyup'] as const;
-    for (const t of presses) addEventListener(t, alt, true);
-    for (const t of keys) addEventListener(t, key, true);
+    const presses = ['pointerdown', 'mousedown', 'click'] as const;
+    for (const t of presses) addEventListener(t, press, true);
+    addEventListener('keydown', key, true);
     return () => {
-      for (const t of presses) removeEventListener(t, alt, true);
-      for (const t of keys) removeEventListener(t, key, true);
+      for (const t of presses) removeEventListener(t, press, true);
+      removeEventListener('keydown', key, true);
     };
   });
 
@@ -93,7 +89,7 @@
 {#if shot}<Shared {shot} onclose={() => (shot = null)} onundo={(s) => (shot = s)} />{/if}
 {#if app.note && !app.desk && (shot || app.listing)}<div class="ptl said" role="status">{app.note.text}</div>{/if}
 {#if app.listing}<List {comments} changed={load} onclose={() => (app.listing = false)} />{/if}
-{#if app.desk}<div class="ptl corner" class:near={near || app.picking}><button class:on={app.picking} aria-pressed={app.picking} aria-label="Comment on a spot" title="Comment on a spot. Alt and a click does it too" onclick={pick}><Icon name="spot" /></button></div>{/if}
+{#if app.desk}<div class="ptl corner" class:near={near || app.picking}><button class:on={app.picking} aria-pressed={app.picking} aria-label="Comment on a spot" title="Comment on a spot" onclick={pick}><Icon name="spot" /></button></div>{/if}
 
 <style>
   .ptl { position: fixed; }

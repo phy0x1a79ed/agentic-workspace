@@ -601,6 +601,6 @@ The first version went live before Tony agreed to its design. He settled the des
 - "if it udnerstands, tehn full send". The agent fixes and releases each comment that it understands, also when that changes how something works. It asks about one that it does not understand.
 - On a phone a comment on Houston starts from a screenshot, and no tab stands on the screen. "screenshot starts the support system, but doesnt necessasriyl send a ticket". He draws on the picture and writes, or taps outside it to drop it.
 - The picture comes through Android's Share menu, because Android tells a web page nothing of a screenshot. A Houston app that opens the picture by itself can come later: "Let me just go with B. That's fine for now."
-- On a desktop a button appears when the mouse comes near the top left corner, so that it is there with the sessions panel hidden too. Alt and a click does the same.
+- On a desktop a button appears when the mouse comes near the top left corner, so that it is there with the sessions panel hidden too. Alt and a click stays with exhibits: "commetns for houston must require the explicit click or screnshot if on mobile".
 
 **Where it landed.** `comments.rs`, the page's `point/`, `public/sw.js`, and `SUPPORT.md`.
