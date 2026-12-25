@@ -69,6 +69,11 @@ impl Live {
         let _ = self.news.send(push);
     }
 
+    #[cfg(test)]
+    pub fn news_watch(&self) -> broadcast::Receiver<Value> {
+        self.news.subscribe()
+    }
+
     pub fn sessions_watch(&self) -> watch::Receiver<Arc<Snapshot>> {
         self.sessions.subscribe()
     }

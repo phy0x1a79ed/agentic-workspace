@@ -12,7 +12,6 @@ mod exhibits;
 mod exhibits_tool;
 mod facts;
 mod files;
-mod fixes;
 mod fleet;
 mod gate;
 mod handover;
@@ -20,6 +19,8 @@ mod http;
 mod live;
 mod models;
 mod notes;
+mod page_state;
+mod parts;
 mod seats;
 mod services;
 mod sessions;
@@ -83,7 +84,6 @@ async fn main() -> anyhow::Result<()> {
         seats: Default::default(),
         exhibits: exhibits::Exhibits::open(&state_dir),
         comments: comments::Comments::open(&state_dir),
-        fixes: fixes::Fixes::open(&state_dir),
         sites: sites::Sites::new(&awm_proto::mesh::Paths::new(awm_plugin_sdk::config::awm_dir()).run(), Box::new(hidden)),
         fleet,
         settings,
@@ -103,8 +103,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(async move { early.tree.get(http::DAYS_DEFAULT, &early.sessions.current(http::FRESH).await).await });
 
     let status = app.clone();
-    let service = fixes::register(exhibits_tool::register(basic::register(service, app.clone()), app.clone()), app.clone());
-    service
+    tools(service, app)
         .verb("houston", "status", "Where Houston listens, which page version it serves, and whether each node answered last.", json!([]), move |_call: Call| {
             let app = status.clone();
             async move {
@@ -120,4 +119,27 @@ async fn main() -> anyhow::Result<()> {
         })
         .run()
         .await
+}
+
+/// The tools that agents call.
+fn tools(service: Service, app: Arc<App>) -> Service {
+    comments::register(exhibits_tool::register(basic::register(service, app.clone()), app.clone()), app)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    /// The gateway refuses the whole service when it serves a tool that the manifest does not declare.
+    #[test]
+    fn the_manifest_declares_what_agents_call_and_no_more() {
+        let site = http::tests::site();
+        let service = tools(Service::new(awm_plugin_sdk::Env::new("http://127.0.0.1:1", "houston", "mizar", site.state.path())), site.app.clone());
+        let served: BTreeSet<String> = service.manifest()["functions"].as_array().unwrap().iter().map(|f| f["tool"].as_str().unwrap().to_string()).collect();
+        let manifest = awm_proto::manifest::Manifest::parse(include_str!("../awm-plugin.toml")).unwrap();
+        let declared: BTreeSet<String> = manifest.tool.iter().filter(|t| t.name != "houston").flat_map(|t| t.verbs.iter().map(|v| format!("{}_{v}", t.name))).collect();
+        assert_eq!(served, declared);
+    }
 }

@@ -1,5 +1,5 @@
 # The built plugin pages that a deploy unpacks on every node, so no node but mizar builds.
 # Written by the deploy on mizar (scripts/refresh-pins.sh). Do not edit.
-version=pages-1a5929d0f9ea
-file=awm-pages-1a5929d0f9ea.tar.gz
-sha256=f16a35628f79922796e71e367b2d53953b0219df87e42d1194dc78f51f66a233
+version=pages-768e24806c9d
+file=awm-pages-768e24806c9d.tar.gz
+sha256=2daf2eea2e4b9a3286ba74915e20ac509651e05f897f0747d41fc25abcf3c396

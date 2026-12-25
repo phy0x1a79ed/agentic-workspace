@@ -93,8 +93,10 @@
   /** A link to an exhibit, wherever a text holds one. */
   const linkOf = (e: Event) => (e.target instanceof Element ? e.target.closest<HTMLElement>('[data-x]') : null);
   async function named(a: HTMLElement | null) {
-    if (!a || a.title) return;
-    const ref = a.dataset.x!, x = app.exhibit(ref) ?? (await app.readExhibit(ref));
+    const ref = a?.dataset.x;
+    // Only its own exhibit knows a link to one of its parts.
+    if (!a || !ref || a.title || ref.startsWith('#')) return;
+    const x = app.exhibit(ref) ?? (await app.readExhibit(ref));
     if (x !== undefined) a.title = x ? x.place : 'This exhibit is gone';
   }
   const chatShown = $derived(app.desk || (!app.home && !app.view && !app.subs.length));
@@ -103,8 +105,7 @@
 <svelte:window onpointermove={nearing} onclick={(e) => { const a = linkOf(e); if (a) void app.openExhibit(a.dataset.x!); }} onpointerover={(e) => { if (e.pointerType === 'mouse') void named(linkOf(e)); }} onkeydown={(e) => {
   if (e.key !== 'Escape' || e.defaultPrevented) return;
   if (app.stage && saying && panel.contains(document.activeElement)) say(false);
-  else if (app.subs.length) app.pop();
-  else if (!app.desk && app.view) app.show('');
+  else app.escape();
 }} />
 
 <div id="frame" class:desk={app.desk} class:slim={app.desk && app.slim} class:fresh={app.fresh} class:shell={app.tty && !app.isMachine} class:shell2={app.tty} class:under={!chatShown} class:stage={app.stage} class:saying

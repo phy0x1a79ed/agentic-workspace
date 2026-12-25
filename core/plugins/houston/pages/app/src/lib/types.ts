@@ -124,8 +124,9 @@ export type LivePush =
   | ({ t: 'conv'; node: string; id: string } & Omit<ConvPage, 'start'>)
   | { t: 'stale'; node: string; id: string }
   | { t: 'events'; open: EventEntry[] }
-  | { t: 'fixes' }
-  | { t: 'exhibits'; node: string; project: string; scope: string };
+  | { t: 'comments' }
+  | { t: 'exhibits'; node: string; project: string; scope: string }
+  | StatePush;
 
 export interface Selected { node: string; id: string }
 
@@ -179,21 +180,47 @@ export interface WorkOutput { text: string; end: string; done: boolean; skipped:
 
 // --- Exhibits ------------------------------------------------------------------------------
 
+/** Values that an exhibit's page keeps changed. `from` is the frame that changed them. */
+export interface StatePush { t: 'state'; node: string; project: string; id: string; from: string; set: Record<string, unknown> }
+
 /** One exhibit of a project. `path` is null when its source is gone, and `fresh` says that the person has not opened this version. */
 export interface Exhibit {
   id: string; title: string; group: string; place: string; at: number;
   node: string | null; path: string | null; version: number | null; size: number | null; fresh: boolean;
   /** Where a live site opens. Its `path` is then the page's address. */
   site?: string | null;
+  /** The named rectangles of a picture. */
+  parts?: Area[];
+  /** The part that the link which found it names. */
+  part?: string | null;
 }
+/** `at` is left, top, width and height, as shares of the picture. */
+export interface Area { id: string; at: [number, number, number, number]; kind?: string; title?: string; link?: string }
+/** A link in an exhibit: what it leads to, and its place among the links there that lead to the same. A page that draws itself opens one with `n` -1, at a spot of the page. */
+export interface XLink { ref: string; n: number; spot?: [number, number, number, number] }
+/** A window around an open exhibit, as the server keeps it. `from` is the window its link is in, and 0 is the exhibit itself. `spot` is where it was dragged. */
+export interface Kept { id: number; from: number; link: XLink; exhibit: string; part: string | null; whole: boolean; side: number; spot: [number, number] | null }
+/** Where a sealed page says its links and its shown part are, from the top left of its frame. */
+export interface Places {
+  links: { ref: string; n: number; rect: [number, number, number, number] }[];
+  part: { rect: [number, number, number, number]; shown: [number, number, number, number]; title: string } | null;
+  scroll: [number, number];
+}
+/** What a sealed page is asked to say of itself: the part to bring into view, whether only that part shows, and whether it hands on the wheel. */
+export interface Watch { part: string | null; cut: boolean; hands: boolean }
+export interface Wheel { dx: number; dy: number; zoom: boolean; x: number; y: number }
 /** `icon` is the inside of an SVG 24 by 24. */
 export interface ExhibitGroup { id: string; title: string; icon: string }
 export interface Gallery { project: string | null; scope: string | null; groups: ExhibitGroup[]; exhibits: Exhibit[] }
 /** A place in a file that a person points at: the words there, and the spot as data for the agent. */
 export interface Pick { quote: string; spot: Record<string, unknown>; picture?: string | null }
 
-/** Tony's comment on Houston itself, and where its fix stands. */
-export interface Fix { id: string; at: number; changed_at: number; text: string; quote: string; stage: 'sent' | 'fixing' | 'live' | 'waiting' | 'done'; note: string; delivered: boolean }
+/** The file that a comment is on, and the chat that shows it. */
+export interface CommentFile { chat: Selected; exhibit?: string; title: string; path: string }
+/** A comment on its way: on a file, or else on Houston itself. */
+export type NewComment = Pick & { text: string; dictated: boolean; file?: CommentFile };
+/** A person's comment, and where it stands. It goes to the chat it was made in, or to Houston's support seat. */
+export interface CommentEntry { id: string; at: number; changed_at: number; to: { chat: Selected; seat?: undefined } | { seat: string; chat?: undefined }; on: string; text: string; quote: string; picture: boolean; stage: 'sent' | 'fixing' | 'live' | 'waiting' | 'done'; note: string; delivered: boolean }
 
 // --- Systems ---------------------------------------------------------------------------------
 
