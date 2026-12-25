@@ -130,5 +130,6 @@ On an HTML page a tap must still work the page, so a button in the header switch
 - The site reaches its own path and no library host.
 - The gallery shows the site's `preview.png`, and never runs the site there.
 - A comment works in the site and in the frames inside it.
+- Houston's page fetches a site's files for it, because Chrome gives a sealed frame a new, empty cache on each open. The page hands over files of that site alone. A real origin per site would cache scripts and pictures too, and needs a name and a certificate of its own.
 
 **Landed.** `core/plugins/houston/src/sites.rs`, and the page's `exhibit` in the gateway. `docs/harness-chat/API.md` § Live sites says what a page has to do.

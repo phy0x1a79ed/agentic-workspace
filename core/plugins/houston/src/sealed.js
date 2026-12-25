@@ -1,9 +1,28 @@
 // Houston's part of a sealed page. The page around it switches picking on; a tap then sends the spot, and a picture when
 // the spot is on a drawing. A click with Alt held does so at any time. It talks to its parent alone and changes nothing until it is asked. files.rs wraps it in a function
 // together with spots.js.
-const up = (m) => parent.postMessage({ houston: true, ...m }, '*');
+const up = (m, ports = []) => parent.postMessage({ houston: true, ...m }, '*', ports);
 const tell = (frame) => frame?.postMessage({ houston: true, pick: on }, '*');
 let on = false, box = null, waiting = null;
+
+// A browser keeps no files of a sealed frame between two opens. The page around it does, so a live site gets its files from
+// there. That page names the frame when it can, and a frame of the site asks through the site.
+const site = location.href.match(/^[^?#]*?\/live\/[^/]+\//)?.[0], kept = !!site && (window.name === 'houston' || parent !== top);
+if (kept) {
+  const direct = window.fetch.bind(window);
+  window.fetch = async (what, init) => {
+    const request = new Request(what, init), { url, signal } = request;
+    if (request.method !== 'GET' || !url.startsWith(site) || request.cache !== 'default' || [...request.headers].length) return direct(request);
+    signal.throwIfAborted();
+    const { port1, port2 } = new MessageChannel();
+    const got = await new Promise((ok, no) => {
+      port1.onmessage = (e) => ok(e.data);
+      signal.addEventListener('abort', () => no(signal.reason), { once: true });
+      up({ get: url }, [port2]);
+    });
+    return got ? Object.defineProperty(new Response(got.body, got), 'url', { value: url }) : direct(request);
+  };
+}
 
 function selector(el) {
   const parts = [];
@@ -125,8 +144,9 @@ addEventListener('message', (e) => {
   const inner = [...document.querySelectorAll('iframe')].find((f) => f.contentWindow === e.source);
   if (!inner) return;
   if (e.data.ready) return tell(e.source);
+  if (e.data.get && !kept) return e.ports[0].postMessage(null);
   const { left, top } = inner.getBoundingClientRect(), p = e.data.pick;
-  up(p ? { ...e.data, pick: { ...p, x: p.x + left + inner.clientLeft, y: p.y + top + inner.clientTop } } : e.data);
+  up(p ? { ...e.data, pick: { ...p, x: p.x + left + inner.clientLeft, y: p.y + top + inner.clientTop } } : e.data, e.ports);
 });
 up({ ready: true });
 addEventListener('keydown', (e) => { if (e.key === 'Escape') up({ escape: true }); });
