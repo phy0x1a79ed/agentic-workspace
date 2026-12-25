@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { problem } from '../lib/api';
   import { app } from '../lib/state.svelte';
   import { tokens } from '../lib/format';
   import Icon from '../ui/Icon.svelte';
@@ -18,6 +19,17 @@
   const proposed = $derived(app.waiting.find((e) => e.kind === 'plan'));
   const planning = $derived(!app.fresh && !full && (!!proposed || !!app.session?.plan_mode));
 
+  /** The title renames the agent where a tap on it does nothing else: on a phone's Status page, and on a wide screen. */
+  const names = $derived(!app.fresh && (full || app.desk) && !app.ended && !!(app.seatName || app.session));
+  async function rename() {
+    const s = app.selected, seat = app.seatName, name = prompt(seat ? 'Name this seat' : 'Name this agent', title)?.trim();
+    if (!name || name === title) return;
+    try {
+      if (seat) { await app.api.renameSeat(seat, name); void app.loadSeats(); } else if (s) await app.api.rename(s.node, s.id, name);
+      app.toast(`Renamed to ${name}`);
+    } catch (e) { app.toast(`Not renamed: ${problem(e)}`); }
+  }
+
   const flip = () => { if (!app.desk && !app.fresh) app.show(app.view ? '' : app.last); };
   // The bars are measured where they leave, so that they can travel to Status.
   let gauge: HTMLElement | undefined = $state();
@@ -33,8 +45,8 @@
   {#if app.desk && !app.fresh}<div class="mist" aria-hidden="true"><u></u><u></u><u></u></div>{/if}
   <div class="r1">
     <button class="rd" id="back" aria-label={app.view ? 'Back to the chat' : 'Back to sessions'} onclick={() => (app.view ? app.show('') : app.goHome())}><Icon name="back" /></button>
-    <button class="who" id="who" aria-label="Session overview" onclick={flip}>
-      <b>{title}</b>
+    <button class="who" id="who" aria-label={names ? `Rename ${title}` : 'Session overview'} onclick={() => (names ? void rename() : flip())}>
+      <b><span>{title}</span>{#if names}<Icon name="pen" />{/if}</b>
       {#if app.seatName}
         <small id="model">seat{place ? ` · ${place}` : ''}</small>
       {:else if !app.fresh && (model || platform)}

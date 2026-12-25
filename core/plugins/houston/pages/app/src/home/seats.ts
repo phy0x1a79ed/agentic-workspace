@@ -46,11 +46,11 @@ export function holdOf(r: SeatRow | undefined): string {
 export interface Seated { row: SeatRow; status: Status; place: Place }
 export interface Group { place: Place | 'secretary'; seats: Seated[] }
 
-/** The Secretary first, then Discord, Slack and the rooms, each in the order of `ORDER`. A Houston seat stands with the rooms. */
+/** The Secretary first, then the rooms, Discord and Slack, each in the order of `ORDER`. A Houston seat stands with the rooms. */
 export function groups(rows: SeatRow[], secretary: string, asking: Set<string>): Group[] {
   const rated: Seated[] = rows.map((row) => ({ row, status: statusOf(row, asking), place: placeOf(row) }));
   const of = (p: Place) => rated.filter((s) => s.row.name !== secretary && PLACES[s.place].group === p)
     .sort((a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status));
-  const out: Group[] = [{ place: 'secretary', seats: rated.filter((s) => s.row.name === secretary) }, ...(['discord', 'slack', 'room'] as const).map((place) => ({ place, seats: of(place) }))];
+  const out: Group[] = [{ place: 'secretary', seats: rated.filter((s) => s.row.name === secretary) }, ...(['room', 'discord', 'slack'] as const).map((place) => ({ place, seats: of(place) }))];
   return out.filter((g) => g.seats.length);
 }

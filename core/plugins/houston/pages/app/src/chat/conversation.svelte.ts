@@ -1,16 +1,12 @@
 import { ApiError, problem, type Api } from '../lib/api';
 import { mergeItems } from './fold';
 import type { Delivery } from './draft';
+import { holds, unsettled, type Pending } from './pending';
 import type { ConvPage, Item, LiveText, LivePush, Queued, RunState } from '../lib/types';
 
 const PAGE = 60;
 
-export interface Pending { key: number; text: string; dictated: boolean; deliver: Delivery; after: string | null; status: 'sending' | 'sent' | 'feedback' | 'failed'; error?: string }
-
 type News = Omit<ConvPage, 'start'>;
-
-/** Whether `text` is one of the waiting messages that went in together as `said`. */
-const holds = (said: string, text: string) => `\n\n${said.trim()}\n\n`.includes(`\n\n${text}\n\n`);
 
 /** One session's conversation: the last page, older pages on request, and the live follow. */
 export class Conversation {
@@ -36,7 +32,7 @@ export class Conversation {
 
   /** `said` is the message that started the session, shown until the transcript holds it. */
   constructor(private api: Api, readonly node: string, readonly id: string, said?: { text: string; dictated: boolean }) {
-    if (said) this.pending = [{ key: ++this.seq, ...said, deliver: () => Promise.reject(new Error('Sent with the start')), after: null, status: 'sent' }];
+    if (said) this.pending = [{ key: ++this.seq, ...said, deliver: () => Promise.reject(new Error('Sent with the start')), after: null, before: [], status: 'sent' }];
     this.off = api.onPush((p) => this.receive(p));
     void this.open();
   }
@@ -83,7 +79,7 @@ export class Conversation {
   }
 
   async send(text: string, dictated: boolean, deliver: Delivery): Promise<void> {
-    const p: Pending = { key: ++this.seq, text, dictated, deliver, after: this.items.at(-1)?.id ?? null, status: 'sending' };
+    const p: Pending = { key: ++this.seq, text, dictated, deliver, after: this.items.at(-1)?.id ?? null, before: this.queued.map((q) => q.at), status: 'sending' };
     this.pending = [...this.pending, p];
     await this.deliver(p);
   }
@@ -147,30 +143,9 @@ export class Conversation {
     this.index = new Map(this.items.map((it, i) => [it.id, i]));
   }
 
-  /** A sent message is no longer pending once it shows in the items after the send, or in the queue. */
   private reconcile(): void {
     if (!this.pending.length) return;
-    const taken = new Set<string>();
-    const queued = this.queued.filter((q) => q.from !== 'agent').map((q) => q.text.trim());
-    const left = this.pending.filter((p) => {
-      if (p.status === 'failed') return true;
-      const text = p.text.trim();
-      const from = p.after === null ? 0 : (this.index.get(p.after) ?? -1) + 1;
-      for (let i = Math.max(from, 0); i < this.items.length; i++) {
-        const it = this.items[i];
-        const said = it.kind === 'user' ? it.from === 'person' && holds(it.text, text) : p.status === 'feedback' && it.kind === 'tool_result' && it.text.includes(text);
-        if (said && !taken.has(it.id)) {
-          taken.add(it.id);
-          return false;
-        }
-      }
-      const q = queued.indexOf(text);
-      if (q >= 0 && p.status === 'sent') {
-        queued.splice(q, 1);
-        return false;
-      }
-      return true;
-    });
+    const left = unsettled(this.pending, this.items, this.queued);
     if (left.length !== this.pending.length) this.pending = left;
   }
 }

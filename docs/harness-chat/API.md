@@ -218,7 +218,7 @@ A person points at a spot of an exhibit, of a file or of Houston itself and writ
 The agent gets a message: a quote, the person's words, and a note with the spot. Houston keeps the comment before it sends it, and tries again while the agent takes no message. While the session's plan waits for an answer Houston holds the comment, because a message would reject the plan.
 
 - `POST /api/comments {text, dictated, quote, spot, picture?, file?}` makes a comment. `file` is `{chat: {node, id}, exhibit?, title, path}`, and a comment without it is on Houston. `picture` is a PNG or a JPEG in base64. The answer is the comment, with `waits` true while a plan holds it back.
-- `GET /api/comments` gives `{comments}`. A comment is `{id, at, changed_at, to, on, text, quote, picture, stage, note, delivered}`. `to` is `{chat: {node, id}}` or `{seat}`. `stage` is `sent`, `fixing`, `live`, `waiting` or `done`.
+- `GET /api/comments` gives `{comments}`, those on Houston alone. A comment on an exhibit lives in its chat: its agent asks there, and `live` closes it. A comment is `{id, at, changed_at, to, on, text, quote, picture, stage, note, delivered}`. `to` is `{chat: {node, id}}` or `{seat}`. `stage` is `sent`, `fixing`, `live`, `waiting` or `done`.
 - `POST /api/comments/{id}` takes `{good: true}`, which closes it at any stage, or `{text}`, which goes to the agent and sets the stage back to `sent`.
 - The tool `comments` has the verbs `list`, `stage` and `picture`. An agent reaches only the comments that went to it.
 - The push `{t: "comments"}` tells every page to read the list again.
@@ -316,6 +316,7 @@ Require Houston's own `Origin` for every POST and WebSocket outside `/live/`. Se
 | `GET /api/jobs` | `{jobs: [Job], nodes: [{node, ok, error}]}`: the outsourced jobs of every node, below |
 | `GET /api/seats` | `{seats: [channel's seat rows], secretary, error}`: `channel list kind=seat`, or its last good answer with the `error` of this read. `secretary` is the seat that Home's Secretary opens, `AWM_HOUSTON_SECRETARY_SEAT`, by default `secretary/main` |
 | `POST /api/seats/send {seat, text, dictated?}` | `{submitted, confirmed}`: `channel post` to a seat by name, for one with no conversation yet |
+| `POST /api/session/<node>/<id>/rename {name}` | `{}`. `reflection rename`, or the title of the seat whose agent it is. 422 `refused` with the reason |
 | `POST /api/seats/rename {seat, title}` | `channel patch action=settings title=`. A bot chat's seat refuses |
 | `GET /api/settings` | `{version, groups: {<machine>: personal\|service\|lab\|hpc}, hidden: [service]}` |
 | `POST /api/settings {version, groups?, hidden?}` | the settings with a new version, or 409 `changed`. A field that is left out stays. `groups` is empty until Tony moves a machine |

@@ -602,6 +602,17 @@ The first version went live before Tony agreed to its design. He settled the des
 - On a phone a comment on Houston starts from a screenshot, and no tab stands on the screen. "screenshot starts the support system, but doesnt necessasriyl send a ticket". He draws on the picture and writes, or taps outside it to drop it.
 - The picture comes through Android's Share menu, because Android tells a web page nothing of a screenshot. A Houston app that opens the picture by itself can come later: "Let me just go with B. That's fine for now."
 - On a desktop a button appears when the mouse comes near the top left corner, so that it is there with the sessions panel hidden too. Alt and a click stays with exhibits: "commetns for houston must require the explicit click or screnshot if on mobile".
-- That button and the entry Comments show a crossed wrench and screwdriver, "the typical fix icon". The button takes a comment on itself, like any other spot. A comment on a file or an exhibit keeps the speech bubble, because it goes to the chat.
+- That button and the entry Comments show a crossed wrench and screwdriver, "the typical fix icon". The button takes a comment on itself, like any other spot. Comments lists those on Houston alone: "the comments is explicitly for Houston". New comment stands in that list, and on a phone it needs no screenshot. A comment on a file or an exhibit keeps the speech bubble, because it goes to the chat.
 
 **Where it landed.** `comments.rs`, the page's `point/`, `public/sw.js`, and `SUPPORT.md`.
+
+## page/names-and-pending, 2026-12-25
+
+Tony: "I'd like for a way to edit the agent's name myself", and on a message that shows twice after it was sent: "We need to make that more transactional".
+
+- A tap on the name renames the agent, on a phone's Status page and in the desktop's bar. A seat's name is its title.
+- A sent message shows in one place alone: the transcript, else the session's queue, else the page's own copy. The page's copy goes as soon as the queue or the transcript has the message, and does not wait for the answer to the send. A seat lets go of a line some time after its agent has it, so the page leaves out a line that the chat shows.
+- A waiting slash command says "Runs when this turn ends", because Claude Code runs it only between turns.
+- In Seats, the rooms stand second, after the Secretary.
+
+**Where it landed.** `chat/pending.ts`, `chat/TopBar.svelte` and `rename` in `http.rs`.

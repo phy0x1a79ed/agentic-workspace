@@ -48,6 +48,7 @@ const PLAN_MODE_WAIT_S: u64 = 30;
 /// Claude Code gives its messages back through its terminal.
 const TAKE_BACK_WAIT_S: u64 = 30;
 const RETIRE_TIMEOUT: Duration = Duration::from_secs(60);
+const RENAME_TIMEOUT: Duration = Duration::from_secs(120);
 pub const DAYS_DEFAULT: u32 = 30;
 pub const DAYS_MAX: u32 = 365;
 
@@ -555,6 +556,25 @@ async fn retire(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)
 }
 
 #[derive(Deserialize)]
+struct Named {
+    name: String,
+}
+
+/// Name a session, or the seat whose agent it is.
+async fn rename(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)): Path<(String, String)>, body: Bytes) -> Reply {
+    app.own_page(&headers)?;
+    let Named { name } = json_body(&headers, &body)?;
+    app.target(&node, &id)?;
+    let name = name.trim();
+    if let Some(seat) = app.seats.of(&app, &node, &id).await {
+        return Ok(Json(app.seats.act(&app, "patch", &seat, json!({"action": "settings", "title": name}), "the seat kept its name").await?));
+    }
+    app.run("reflection", "rename", json!({"to": {"id": id}, "name": name}), &node, RENAME_TIMEOUT, "the session kept its name").await?;
+    app.sessions.wake.notify_one();
+    Ok(Json(json!({})))
+}
+
+#[derive(Deserialize)]
 struct Portal {
     grant: Option<String>,
     next: Option<String>,
@@ -640,6 +660,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/session/{node}/{id}/interrupt", post(interrupt))
         .route("/api/session/{node}/{id}/take_back", post(take_back))
         .route("/api/session/{node}/{id}/retire", post(retire))
+        .route("/api/session/{node}/{id}/rename", post(rename))
         .route("/api/events", get(events_list))
         .route("/api/events/refresh", post(events_refresh))
         .route("/api/event/{id}", get(event_get))
@@ -797,6 +818,25 @@ pub mod tests {
         assert_eq!(ask(&site, Method::POST, &uri, &foreign, HOST, say).await.0, StatusCode::FORBIDDEN);
         assert_eq!(ask(&site, Method::POST, &uri, &site.signed_in, HOST, say).await.0, StatusCode::UNSUPPORTED_MEDIA_TYPE);
         assert_eq!(ask(&site, Method::POST, "/api/session/elsewhere/x/send", &json_headers(&site.signed_in), HOST, say).await.0, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_rename_names_the_session_on_its_node_or_the_seat_whose_agent_it_is() {
+        let site = site();
+        let (uri, headers) = (format!("/api/session/mizar/{CC}/rename"), json_headers(&site.signed_in));
+        site.fake.say("mizar", "rename", json!({"ok": true}));
+        site.fake.say("mizar", "patch", json!({"ok": true}));
+        let named = |site: &Site, verb: &str| site.fake.calls.lock().unwrap().iter().filter(|c| c.2 == verb).map(|c| c.3.clone()).collect::<Vec<_>>();
+        assert_eq!(ask(&site, Method::POST, &uri, &headers, HOST, r#"{"name": " hands "}"#).await.0, StatusCode::OK);
+        assert_eq!(named(&site, "rename"), [json!({"to": {"id": CC}, "name": "hands"})]);
+        site.fake.say("mizar", "rename", json!({"ok": false, "reason": "name must be short"}));
+        assert_eq!(ask(&site, Method::POST, &uri, &headers, HOST, r#"{"name": "-"}"#).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(ask(&site, Method::POST, &uri, &json_headers(&HeaderMap::new()), HOST, r#"{"name": "x"}"#).await.0, StatusCode::UNAUTHORIZED);
+        let site = super::tests::site();
+        site.fake.say("mizar", "patch", json!({"ok": true}));
+        site.fake.say("mizar", "list", json!({"ok": true, "channels": [{"name": "secretary/main", "node": "mizar", "session_id": CC}]}));
+        assert_eq!(ask(&site, Method::POST, &uri, &json_headers(&site.signed_in), HOST, r#"{"name": "Sam"}"#).await.0, StatusCode::OK);
+        assert_eq!((named(&site, "rename").len(), &named(&site, "patch")[0]["title"]), (0, &json!("Sam")));
     }
 
     #[tokio::test]

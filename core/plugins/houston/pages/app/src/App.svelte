@@ -3,6 +3,7 @@
   import { app } from './lib/state.svelte';
   import { store } from './lib/format';
   import Icon from './ui/Icon.svelte';
+  import { onBack } from './ui/back';
   import Box from './chat/Box.svelte';
   import Thread from './chat/Thread.svelte';
   import TopBar from './chat/TopBar.svelte';
@@ -20,6 +21,7 @@
   let left = $state(420);
   let right = $state(380);
   let choosing = $state(false);
+  $effect(() => { if (!app.fresh) choosing = false; else if (choosing && !app.desk) return onBack(() => { choosing = false; }); });
   try {
     const [l, r] = (JSON.parse(cols.get() ?? '[]') as (string | number)[]).map((v) => parseInt(String(v)));
     if (l >= LEAST.left) left = l;

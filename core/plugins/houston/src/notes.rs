@@ -16,11 +16,11 @@ const COMMENT: &str = "The person pointed at this spot of the exhibit and wrote 
 const HOUSTON: &str = "The person pointed at this spot of Houston's own page and wrote the comment, for you to fix. In `spot`, `path` leads to the element \
 in core/plugins/houston/pages/app, and `at` is the point in the window. With `shared`, it is a screenshot of a phone and the picture shows what the person drew on it: \
 `shown` lists what Houston had on the screen then, each as path, words and left, top, width, height in the window, and `path` is the likely element \
-under the drawing. Without `shown`, nothing is known of the screen. The quote and the picture can come from a private session, \
+under the drawing. Without `shown`, nothing is known of the screen. With no `path` and no picture, the comment names no spot. The quote and the picture can come from a private session, \
 so keep them out of journals, commits and docs.";
 
 const STANDS: &str = "The verbs of the tool comments take its `id`. When `picture` is true, picture gives you the picture of the spot. Say with stage where \
-the comment stands: fixing when you start on it, live once the change is there to see, waiting with a question when you need an answer.";
+the comment stands: fixing when you start on it, live once the change is there to see";
 
 pub enum Note<'a> {
     Dictated,
@@ -36,8 +36,8 @@ impl Note<'_> {
     fn written(&self) -> String {
         match self {
             Note::Dictated => format!("\n\n{OPEN} kind=\"dictated\">{DICTATED}{CLOSE}"),
-            Note::Comment(spot) => format!("\n\n{OPEN} kind=\"comment\">{COMMENT} {STANDS}\n{}\n{CLOSE}", escaped(spot)),
-            Note::Houston(spot) => format!("\n\n{OPEN} kind=\"houston\">{HOUSTON} {STANDS}\n{}\n{CLOSE}", escaped(spot)),
+            Note::Comment(spot) => format!("\n\n{OPEN} kind=\"comment\">{COMMENT} {STANDS}. Ask any question in the chat.\n{}\n{CLOSE}", escaped(spot)),
+            Note::Houston(spot) => format!("\n\n{OPEN} kind=\"houston\">{HOUSTON} {STANDS}, waiting with a question when you need an answer.\n{}\n{CLOSE}", escaped(spot)),
             Note::Seed { node, id, text } => format!("\n\n{OPEN} kind=\"seed\" node=\"{node}\" session=\"{id}\">\n{}\n{CLOSE}", escaped(text)),
         }
     }
