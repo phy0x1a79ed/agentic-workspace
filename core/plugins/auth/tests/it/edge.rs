@@ -552,6 +552,9 @@ async fn the_portal_serves_a_page_its_calls_and_its_sessions_from_the_directory(
         ("a machine", "GET", "/p/quiet/main/", vec![operator.as_str()], 404),
         ("a machine's call", "POST", "/p/quiet/main/echo", vec![operator.as_str(), json_type, length.as_str()], 404),
         ("no such page", "GET", "/p/quiet/other/", vec![alice.as_str()], 404),
+        ("an absolute path", "GET", "/p/quiet/main//etc/hostname", vec![alice.as_str()], 400),
+        ("an absolute path, one slash encoded", "GET", "/p/quiet/main/%2Fetc/hostname", vec![alice.as_str()], 404),
+        ("a level up", "GET", "/p/quiet/main/../../x", vec![alice.as_str()], 404),
         ("signed out", "GET", "/p/quiet/main/", vec!["Accept: application/json"], 401),
     ];
     for (label, method, target, headers, status) in refused {

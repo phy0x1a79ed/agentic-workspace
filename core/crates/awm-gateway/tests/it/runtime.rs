@@ -550,6 +550,27 @@ async fn a_mount_streams_its_response() {
     assert_eq!(second.unwrap().unwrap(), "data: two\n\n");
 }
 
+/// A page answers from its own folder only: `Path::join` drops the folder for an absolute path.
+#[tokio::test]
+async fn a_page_path_stays_in_the_pages_folder() {
+    let node = Node::new();
+    let dir = node.plugin("site", "", "[[page]]\nname = 'main'\ndir = 'www'\n");
+    std::fs::create_dir_all(dir.join("www")).unwrap();
+    std::fs::write(dir.join("www/index.html"), "entry").unwrap();
+    std::fs::write(dir.join("www/app.js"), "go()").unwrap();
+    let secret = node.state.join("secret.txt");
+    std::fs::write(&secret, "secret").unwrap();
+    let secret = secret.display().to_string();
+    let gw = node.open().await;
+    tokio::spawn(awm_gateway::server::serve(gw.clone()));
+    let url = until("the listener", || gw.url.get().cloned()).await;
+    for (path, status) in [("app.js".to_string(), 200), ("some/route".into(), 200), (secret.clone(), 400), (secret.replace('/', "%2F"), 400), ("a%2F..%2F..%2Fplugin.toml".into(), 400)] {
+        let resp = reqwest::get(format!("{url}/p/site/main/{path}")).await.unwrap();
+        assert_eq!(resp.status().as_u16(), status, "{path}");
+        assert_ne!(resp.text().await.unwrap(), "secret", "{path}");
+    }
+}
+
 /// A connection from another Unix account reaches nothing on the main listener, unless it sends a
 /// service token or opens a socket of an `[[external]]` service that registered with its token.
 #[tokio::test]
