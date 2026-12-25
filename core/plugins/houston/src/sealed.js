@@ -132,8 +132,30 @@ addEventListener('pointermove', (e) => {
   box.style.cssText = `position:fixed;z-index:2147483647;pointer-events:none;border-radius:4px;box-shadow:0 0 0 2px #3b82f6;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px`;
 }, true);
 
+// Houston's chat floats over the page with no panel behind it, so it asks whether the page is light there.
+let under = null, said = null, due = 0;
+function pale() {
+  due = 0;
+  if (!under) return;
+  const [x, y, w, h] = under, all = [];
+  for (const u of [0.15, 0.5, 0.85]) for (const v of [0.4, 0.6, 0.8, 0.95]) {
+    let tone = 255;
+    for (const el of document.elementsFromPoint(x + w * u, y + h * v)) {
+      const c = getComputedStyle(el).backgroundColor.match(/[\d.]+/g)?.map(Number) ?? [];
+      if (c.length === 3 || c[3] > 0.5) { tone = c[0] * 0.299 + c[1] * 0.587 + c[2] * 0.114; break; }
+    }
+    all.push(tone);
+  }
+  const now = all.filter((t) => t > 140).length > all.length / 2;
+  if (now !== said) up({ pale: said = now });
+}
+const again = () => { due ||= requestAnimationFrame(pale); };
+addEventListener('scroll', again, { capture: true, passive: true });
+addEventListener('load', again);
+
 addEventListener('message', (e) => {
   if (!e.data || e.data.houston !== true) return;
+  if (e.source === parent && e.data.tone) { under = e.data.tone; said = null; return pale(); }
   if (e.source === parent && 'pick' in e.data) {
     on = !!e.data.pick;
     aim(on);
@@ -144,6 +166,7 @@ addEventListener('message', (e) => {
   const inner = [...document.querySelectorAll('iframe')].find((f) => f.contentWindow === e.source);
   if (!inner) return;
   if (e.data.ready) return tell(e.source);
+  if ('pale' in e.data) return;
   if (e.data.get && !kept) return e.ports[0].postMessage(null);
   const { left, top } = inner.getBoundingClientRect(), p = e.data.pick;
   up(p ? { ...e.data, pick: { ...p, x: p.x + left + inner.clientLeft, y: p.y + top + inner.clientTop } } : e.data, e.ports);
