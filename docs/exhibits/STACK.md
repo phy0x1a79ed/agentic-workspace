@@ -6,11 +6,12 @@ Track open questions about the information that manuscripts, figures and other p
 
 ## Current
 
-**stories**
+**stories**. Tony starts the next set of improvements on 2026-12-24. He has not picked the first item. The proposal is **manuscript**, because he described that case in the most detail.
 
 ## Waiting on the user
 
-- His impressions of comments, and of the polish round.
+- The first item of the next set.
+- His impressions of the live base view: a comment on a sentence, an image and a figure, the "Copy #" button in Avatar references, and a comment on a 3D view there.
 
 ## Preferences
 
