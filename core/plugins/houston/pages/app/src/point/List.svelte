@@ -2,41 +2,44 @@
   import { problem } from '../lib/api';
   import { dated } from '../lib/format';
   import { app } from '../lib/state.svelte';
-  import type { Fix } from '../lib/types';
+  import type { CommentEntry } from '../lib/types';
   import Icon from '../ui/Icon.svelte';
 
-  /** Every comment on Houston and where its fix stands. */
-  let { fixes, seat, changed, onclose }: { fixes: Fix[]; seat: string; changed: () => Promise<void>; onclose: () => void } = $props();
-  const NAMES: Record<Fix['stage'], string> = { sent: 'Sent', fixing: 'Being fixed', live: 'Live', waiting: 'Needs your answer', done: 'Good' };
-  const ORDER: Fix['stage'][] = ['waiting', 'live', 'fixing', 'sent', 'done'];
-  const sorted = $derived([...fixes].sort((a, b) => ORDER.indexOf(a.stage) - ORDER.indexOf(b.stage) || b.changed_at - a.changed_at));
+  /** Every comment and where it stands. */
+  let { comments, seat, changed, onclose }: { comments: CommentEntry[]; seat: string; changed: () => Promise<void>; onclose: () => void } = $props();
+  const NAMES: Record<CommentEntry['stage'], string> = { sent: 'Sent', fixing: 'Being worked on', live: 'Changed', waiting: 'Needs your answer', done: 'Closed' };
+  const ORDER: CommentEntry['stage'][] = ['waiting', 'live', 'fixing', 'sent', 'done'];
+  const sorted = $derived([...comments].sort((a, b) => ORDER.indexOf(a.stage) - ORDER.indexOf(b.stage) || b.changed_at - a.changed_at));
   let replying = $state('');
   let words = $state('');
   let busy = $state(false);
 
-  async function say(f: Fix, answer: { good: true } | { text: string }) {
+  async function say(f: CommentEntry, answer: { good: true } | { text: string }) {
     if (busy) return;
     busy = true;
-    try { await app.api.answerFix(f.id, answer); replying = words = ''; await changed(); } catch (e) { app.toast(`Not sent: ${problem(e)}`); }
+    try { await app.api.answerComment(f.id, answer); replying = words = ''; await changed(); } catch (e) { app.toast(`Not sent: ${problem(e)}`); }
     busy = false;
   }
-  function reply(f: Fix) { replying = replying === f.id ? '' : f.id; words = ''; }
+  function openChat(f: CommentEntry) { onclose(); if (f.chat) app.select(f.chat); else app.openSeat(seat); }
+  function reply(f: CommentEntry) { replying = replying === f.id ? '' : f.id; words = ''; }
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="ptl back" onclick={(e) => { if (e.target === e.currentTarget) onclose(); }}>
-  <section role="dialog" aria-label="Comments on Houston">
-    <header><b>Comments</b><button onclick={() => { onclose(); app.openSeat(seat); }}>Open the chat</button><button class="x" aria-label="Close the comments" onclick={onclose}><Icon name="x" /></button></header>
+  <section role="dialog" aria-label="Comments">
+    <header><b>Comments</b><button class="x" aria-label="Close the comments" onclick={onclose}><Icon name="x" /></button></header>
     <div class="all">
       {#each sorted as f (f.id)}
         <article class={f.stage}>
           <p>{f.text}</p>
-          <small><b>{f.stage === 'sent' && !f.delivered ? 'Kept, not sent yet' : NAMES[f.stage]}</b> · {dated(f.changed_at)} · {f.quote}</small>
+          <small><b>{f.stage === 'sent' && !f.delivered ? 'Kept, not sent yet' : NAMES[f.stage]}</b> · {dated(f.changed_at)} · {f.on}{f.quote ? `: ${f.quote}` : ''}</small>
           {#if f.note}<p class="note">{f.note}</p>{/if}
-          {#if f.stage === 'live' || f.stage === 'waiting'}
+          {#if f.stage !== 'done'}
             <div class="do">
-              {#if f.stage === 'live'}<button class="yes" disabled={busy} onclick={() => say(f, { good: true })}>Good</button>{/if}
-              <button aria-expanded={replying === f.id} onclick={() => reply(f)}>{f.stage === 'live' ? 'Not fixed' : 'Answer'}</button>
+              {#if f.stage === 'waiting'}<button class="yes" aria-expanded={replying === f.id} onclick={() => reply(f)}>Answer</button>{/if}
+              <button class:yes={f.stage === 'live'} disabled={busy} onclick={() => say(f, { good: true })}>{f.stage === 'live' ? 'Good' : 'Close'}</button>
+              {#if f.stage === 'live'}<button aria-expanded={replying === f.id} onclick={() => reply(f)}>Not fixed</button>{/if}
+              <button class="to" onclick={() => openChat(f)}>Chat</button>
             </div>
           {/if}
           {#if replying === f.id}
@@ -68,6 +71,7 @@
   .do { display: flex; gap: 8px; margin-top: 10px; }
   .do button, .yes { min-height: 44px; padding: 0 18px; border-radius: 22px; background: var(--s4); }
   .yes { background: var(--ac) !important; color: #fff; }
+  .do .to { margin-left: auto; background: none; color: #9cc2ff; }
   .yes:disabled { opacity: .5; }
   .own { display: flex; align-items: flex-end; gap: 8px; margin-top: 10px; }
   .own textarea { flex: 1; background: var(--bg); border-radius: 14px; padding: 10px 12px; }

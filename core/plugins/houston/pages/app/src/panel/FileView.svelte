@@ -11,8 +11,8 @@
   import Picture from './Picture.svelte';
   import Sealed from './Sealed.svelte';
 
-  /** A file in full, from the chat or as an exhibit. A tap on a spot opens a comment on it. A page takes taps itself, so there it does so only while `picking` or with Alt held. */
-  let { node, path, exhibit, picking = false, box = $bindable() }: { node: string; path: string; exhibit?: Exhibit; picking?: boolean; box?: HTMLElement } = $props();
+  /** A file in full, from the chat or as an exhibit. A tap on a spot opens a comment on it. A page takes taps itself, so there it does so only while the page picks a spot or with Alt held. */
+  let { node, path, exhibit, box = $bindable() }: { node: string; path: string; exhibit?: Exhibit; box?: HTMLElement } = $props();
   const kind = $derived(exhibit?.site ? 'page' : kindOf(path));
   const version = $derived(exhibit?.version ?? null);
   const title = $derived(exhibit?.title ?? basename(path));
@@ -43,16 +43,17 @@
   async function send(text: string, dictated: boolean) {
     const s = app.selected;
     if (!s) throw new Error('no session is open');
-    const { waits } = await app.api.comment(s.node, s.id, { ...pick!, text, dictated, exhibit: exhibit?.id, title, path });
+    const { waits } = await app.api.addComment({ ...pick!, text, dictated, file: { chat: s, exhibit: exhibit?.id, title, path } });
     return waits ? 'Kept. It goes to the agent once you answer the plan.' : 'Sent to the chat';
   }
-  function close() { pick = mark = null; CSS.highlights?.delete('spot'); }
+  function close() { pick = mark = null; app.picking = false; CSS.highlights?.delete('spot'); }
   $effect(() => close);
-  $effect(() => { if (!picking && kind === 'page') close(); });
+  $effect(() => { if (!app.picking && kind === 'page') close(); });
 
   function tapped(e: MouseEvent) {
-    if (!(e.target instanceof Element) || (!e.altKey && (e.target.closest('a,button') || !getSelection()?.isCollapsed))) return;
-    if (e.altKey) { e.preventDefault(); e.stopPropagation(); }
+    const meant = e.altKey || app.picking;
+    if (!(e.target instanceof Element) || (!meant && (e.target.closest('a,button') || !getSelection()?.isCollapsed))) return;
+    if (meant) { e.preventDefault(); e.stopPropagation(); }
     const found = textAt(e.clientX, e.clientY, box!);
     if (!found) return;
     open(found.pick, null, e.clientX, e.clientY);
@@ -69,7 +70,7 @@
   {#if app.stage}<p class="name">{title}</p>{/if}
 {:else if kind === 'page'}
   <div class="page" class:over={!!pick && !app.desk} bind:this={page}>
-    <Sealed src={exhibit?.site ?? app.api.sealedUrl(node, path, version)} {title} {picking} exhibit={exhibit?.id} onpick={(p, spot) => { const r = page!.getBoundingClientRect(); open(p, spot, r.left + spot[0], r.top + spot[1]); }} />
+    <Sealed src={exhibit?.site ?? app.api.sealedUrl(node, path, version)} {title} picking={app.picking} exhibit={exhibit?.id} onpick={(p, spot) => { const r = page!.getBoundingClientRect(); open(p, spot, r.left + spot[0], r.top + spot[1]); }} />
     {#if mark}<i class="spot" style:left="{mark[0]}px" style:top="{mark[1]}px"></i>{/if}
   </div>
 {:else}

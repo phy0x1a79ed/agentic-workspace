@@ -105,6 +105,13 @@ class App {
   /** The share panel stands where the keyboard was. */
   sharing = $state(false);
 
+  /** The next click on a wide screen, or the next tap on an exhibit's page, is on the spot of a comment. */
+  picking = $state(false);
+  /** The list of comments shows. */
+  listing = $state(false);
+  /** How many comments wait for the person. Null while the page has no comments, because their part did not load. */
+  due = $state<number | null>(null);
+
   // What one part asks of another: the chat to go to its end, the message box to take text, the top bar where its bars are.
   follow?: () => void;
   putBack?: (text: string) => void;
