@@ -19,7 +19,7 @@ use crate::files;
 use crate::fleet;
 use crate::gate::Browser;
 use crate::http::{json_body, ApiError, App};
-use crate::page_state::{Page, PageStates, Window};
+use crate::page_state::{Page, PageStates};
 use crate::parts::relinked;
 use crate::sites::{address, Site};
 use crate::util::{kept, lock, new_id, now_ms, save};
@@ -293,6 +293,7 @@ impl Change {
 }
 
 /// One project as one of its scopes sees it.
+#[derive(Clone)]
 pub struct Held {
     pub node: String,
     pub project: String,
@@ -411,17 +412,19 @@ pub async fn open(app: &App, node: &str, project: &str, scope: Option<&str>) -> 
 }
 
 /// The first checkout of a project whose exhibits hold what `pick` wants: the hub's, then each scope's.
-pub async fn anywhere(app: &App, node: &str, project: &str, pick: impl Fn(&Tree) -> Option<Exhibit>) -> Option<(Held, Exhibit)> {
-    let mut held = open(app, node, project, None).await.ok()?;
-    if let Some(x) = pick(&held.tree) {
-        return Some((held, x));
+pub async fn anywhere<T>(app: &App, node: &str, project: &str, pick: impl Fn(&Tree) -> Option<T>) -> Option<(Held, T)> {
+    let hub = open(app, node, project, None).await.ok()?;
+    if let Some(x) = pick(&hub.tree) {
+        return Some((hub, x));
     }
-    let hub = held.hub.clone();
-    let others: Vec<(String, String)> = held.roots.clone().into_iter().filter(|(s, _)| Some(s) != hub.as_ref()).collect();
-    let trees = join_all(others.iter().map(|(_, root)| read_folder(app, node, root))).await;
-    let (scope, tree, x) = others.into_iter().zip(trees).find_map(|((scope, _), tree)| { let tree = tree.ok()?; let x = pick(&tree)?; Some((scope, tree, x)) })?;
-    (held.scope, held.tree) = (Some(scope), tree);
-    Some((held, x))
+    others(app, &hub).await.into_iter().find_map(|held| { let x = pick(&held.tree)?; Some((held, x)) })
+}
+
+/// The project as each scope but the hub holds it.
+pub async fn others(app: &App, hub: &Held) -> Vec<Held> {
+    let roots: Vec<(&String, &String)> = hub.roots.iter().filter(|(scope, _)| Some(*scope) != hub.hub.as_ref()).collect();
+    let trees = join_all(roots.iter().map(|(_, root)| read_folder(app, &hub.node, root))).await;
+    roots.into_iter().zip(trees).filter_map(|((scope, _), tree)| Some(Held { scope: Some(scope.clone()), tree: tree.ok()?, ..hub.clone() })).collect()
 }
 
 /// The node and the paths where the content of `source` can be, and its live site when it is one.
@@ -533,13 +536,14 @@ async fn one(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id, xi
     let gone = || ApiError::new(404, "gone", "this exhibit is gone");
     let (project, scope) = place_of(&app, &target.node, &target.id).await.map_err(|_| gone())?;
     let held = open(&app, &target.node, &project, Some(&scope)).await.map_err(|e| ApiError::new(502, "node", &e))?;
-    let (held, x) = match held.tree.point(&xid).ok().map(|(x, _)| x.clone()) {
-        Some(x) => (held, x),
-        None => anywhere(&app, &target.node, &project, |t| Some(t.point(&xid).ok()?.0.clone())).await.ok_or_else(gone)?,
+    let pick = |t: &Tree| t.point(&xid).ok().map(|(x, part)| (x.clone(), part));
+    let (held, (x, part)) = match pick(&held.tree) {
+        Some(found) => (held, found),
+        None => anywhere(&app, &target.node, &project, pick).await.ok_or_else(gone)?,
     };
     let found = locate(&app, &held, [&x.source]).await.remove(0);
     let mut row = row(&app, &browser, &held, &x, found.as_ref());
-    row["part"] = json!(held.tree.point(&xid).ok().and_then(|(_, part)| part));
+    row["part"] = json!(part);
     Ok(Json(row))
 }
 
@@ -606,7 +610,7 @@ async fn space_read(State(app): State<Arc<App>>, headers: HeaderMap, Path((node,
 
 async fn space_set(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id, xid)): Path<(String, String, String)>, body: Bytes) -> Reply {
     app.own_page(&headers)?;
-    let space: Vec<Window> = json_body(&headers, &body)?;
+    let space: Vec<Value> = json_body(&headers, &body)?;
     let (node, project) = page_of(&app, &node, &id, &xid).await?;
     app.exhibits.pages.set_space([&node, &project, &xid], space).map_err(|e| ApiError::new(400, "refused", &e))?;
     Ok(Json(json!({})))

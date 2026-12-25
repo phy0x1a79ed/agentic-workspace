@@ -268,17 +268,16 @@ pub fn refused(page: &str) -> Vec<String> {
     let page = parts::markup(page);
     let mut css: Vec<String> = STYLE.captures_iter(&page).map(|c| c[1].to_string()).collect();
     for tag in parts::tags(&page).filter(|t| !t.closes) {
-        let get = |name: &str| tag.get(name);
-        css.extend(get("style").map(str::to_string));
+        css.extend(tag.get("style").map(str::to_string));
         let (names, code): (&[&str], bool) = match tag.name.as_str() {
             "script" => (&["src", "href", "xlink:href"], true),
-            "link" if get("rel").is_some_and(|r| r.to_ascii_lowercase().contains("stylesheet")) => (&["href"], true),
+            "link" if tag.get("rel").is_some_and(|r| r.to_ascii_lowercase().contains("stylesheet")) => (&["href"], true),
             "img" | "video" | "audio" | "source" | "track" | "iframe" | "embed" | "input" => (&["src", "poster"], false),
             "object" => (&["data"], false),
             "image" => (&["href", "xlink:href"], false),
             _ => continue,
         };
-        names.iter().filter_map(|n| get(n)).for_each(|url| check(url, code));
+        names.iter().filter_map(|n| tag.get(n)).for_each(|url| check(url, code));
     }
     for sheet in &css {
         for c in CSS.captures_iter(sheet) {

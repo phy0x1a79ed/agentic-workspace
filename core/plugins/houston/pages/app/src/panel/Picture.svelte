@@ -8,7 +8,7 @@
     src: string; alt: string; mark?: [number, number] | null; areas?: Area[]; cut?: Area['at']; lit?: Area['at'] | null; picking?: boolean; /** Leaves the wheel to the canvas until it is zoomed. */ still?: boolean; ratio?: number;
     onspot?: (at: [number, number], img: HTMLImageElement) => void; onlink?: (a: Area) => void;
   } = $props();
-  const across = $derived((v: number) => `${((v - cut[0]) / cut[2]) * 100}%`), down_ = $derived((v: number) => `${((v - cut[1]) / cut[3]) * 100}%`);
+  const at = ([x, y, w, h]: Area['at']) => `left:${x * 100}%;top:${y * 100}%;width:${w * 100}%;height:${h * 100}%`;
   let natural = $state.raw<[number, number]>([0, 0]);
   $effect(() => { ratio = natural[1] ? (natural[0] * cut[2]) / (natural[1] * cut[3]) : 0; });
   /** Where a rectangle of the image is on the screen. */
@@ -110,10 +110,12 @@
 <div class="picture" class:zoomed={scale > 1} class:held bind:this={box} use:gestures
   onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up}>
   <div class="sheet-of" bind:this={sheet} style:--ratio={ratio || undefined} style:--most="{natural[0] * cut[2]}px" style:transform="translate({x}px, {y}px) scale({scale})">
-    <img {src} {alt} draggable="false" bind:this={img} onload={() => { natural = [img.naturalWidth, img.naturalHeight]; }} style:width="{100 / cut[2]}%" style:left={across(0)} style:top={down_(0)} />
-    {#each areas.filter((a) => a.link) as a (a.id)}<i class="area" style:left={across(a.at[0])} style:top={down_(a.at[1])} style:width="{(a.at[2] / cut[2]) * 100}%" style:height="{(a.at[3] / cut[3]) * 100}%"></i>{/each}
-    {#if lit}<i class="lit" style:left={across(lit[0])} style:top={down_(lit[1])} style:width="{(lit[2] / cut[2]) * 100}%" style:height="{(lit[3] / cut[3]) * 100}%"></i>{/if}
-    {#if mark}<i class="spot" style:left={across(mark[0])} style:top={down_(mark[1])} style:scale={1 / scale}></i>{/if}
+    <div class="whole" style:width="{100 / cut[2]}%" style:left="{(-cut[0] / cut[2]) * 100}%" style:top="{(-cut[1] / cut[3]) * 100}%">
+      <img {src} {alt} draggable="false" bind:this={img} onload={() => { natural = [img.naturalWidth, img.naturalHeight]; }} />
+      {#each areas.filter((a) => a.link) as a (a.id)}<i class="area" style={at(a.at)}></i>{/each}
+      {#if lit}<i class="ringed" style={at(lit)}></i>{/if}
+      {#if mark}<i class="spot" style:left="{mark[0] * 100}%" style:top="{mark[1] * 100}%" style:scale={1 / scale}></i>{/if}
+    </div>
   </div>
   {#if scale > 1}
     <button onpointerdown={(e) => e.stopPropagation()} onclick={() => place(1, 0, 0)}>Fit</button>
@@ -126,9 +128,9 @@
   .zoomed.held { cursor: grabbing; }
   /* As wide as what shows of the image: the zoom, the pan and the mark count on it. */
   .sheet-of { position: relative; overflow: hidden; width: min(100cqw, 100cqh * var(--ratio, 1), var(--most)); aspect-ratio: var(--ratio, 1); }
-  img { position: absolute; max-width: none; }
+  .whole { position: absolute; }
+  img { display: block; width: 100%; max-width: none; }
   .area { position: absolute; border-radius: 6px; cursor: pointer; }
   @media (hover: hover) { .area:hover { background: #6ea8ff1f; box-shadow: inset 0 0 0 2px #6ea8ff88; } }
-  .lit { position: absolute; border-radius: 6px; box-shadow: 0 0 0 3px var(--ac); pointer-events: none; }
   button { position: absolute; right: 14px; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); min-height: 40px; padding: 0 18px; border-radius: 20px; background: var(--s3); }
 </style>

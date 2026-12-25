@@ -36,24 +36,9 @@ pub struct Page {
     pub values: BTreeMap<String, Value>,
     /// The newest first.
     pub changes: VecDeque<Changed>,
+    /// The open windows, as Houston's page wrote them (`Kept` in its `types.ts`).
     #[serde(default)]
-    pub space: Vec<Window>,
-}
-
-/// A window that a link of the exhibit, or of another window, opened.
-#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
-pub struct Window {
-    pub id: u32,
-    /// The window its link is in. 0 is the exhibit itself.
-    pub from: u32,
-    /// The link's target, its place among the links there to the same target, and its spot when a script opened it.
-    pub link: Value,
-    pub exhibit: String,
-    pub part: Option<String>,
-    pub whole: bool,
-    pub side: i8,
-    /// Where Tony dragged it.
-    pub spot: Option<[f64; 2]>,
+    pub space: Vec<Value>,
 }
 
 pub struct PageStates {
@@ -84,7 +69,7 @@ impl PageStates {
         std::fs::create_dir_all(&self.dir).and_then(|_| save(&self.file(of), page)).map_err(|_| "Houston could not keep that".into())
     }
 
-    pub fn set_space(&self, of: [&str; 3], space: Vec<Window>) -> Result<(), String> {
+    pub fn set_space(&self, of: [&str; 3], space: Vec<Value>) -> Result<(), String> {
         if space.len() > WINDOWS_MAX || serde_json::to_string(&space).map_or(0, |t| t.len()) > SIZE_MAX {
             return Err(format!("Houston remembers at most {WINDOWS_MAX} windows"));
         }
@@ -143,7 +128,7 @@ mod tests {
         assert!(set("tony", json!({"big": "a".repeat(SIZE_MAX)})).is_err() && set("tony", json!({"": 1})).is_err());
         assert_eq!(states.read(x).values.len(), 1, "a refusal keeps what there was");
         assert!(states.read(["mizar", "q", "x1"]).values.is_empty());
-        let window = Window { id: 2, from: 0, link: json!({"ref": "Figures/One#a", "n": 0}), exhibit: "x2".into(), part: Some("a".into()), whole: false, side: 1, spot: None };
+let window = json!({"id": 2, "from": 0, "link": {"ref": "Figures/One#a", "n": 0}});
         states.set_space(x, vec![window.clone()]).unwrap();
         let page = set("agent", json!({"beds": [3]})).unwrap();
         assert_eq!((page.space, page.values["beds"].clone()), (vec![window], json!([3])), "the windows and the values do not touch each other");

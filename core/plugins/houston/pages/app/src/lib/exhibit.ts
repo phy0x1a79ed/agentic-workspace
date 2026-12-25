@@ -14,5 +14,7 @@ export function answerOf(e: EventEntry): string {
   return e.kind === 'plan' || e.kind === 'review' || e.kind === 'approval' ? 'Approved' : '';
 }
 
+/** How a file or an exhibit shows. A live site is a page. */
+export const shownAs = (path: string, x?: Exhibit | null) => (x?.site ? 'page' : kindOf(path));
 /** Whether what shows takes taps itself, so that a comment on a spot needs a button. */
-export const takesTaps = (path: string, x?: Exhibit | null): boolean => !!x?.site || kindOf(path) === 'page' || !!x?.parts?.some((p) => p.link);
+export const takesTaps = (path: string, x?: Exhibit | null): boolean => shownAs(path, x) === 'page' || !!x?.parts?.some((p) => p.link);

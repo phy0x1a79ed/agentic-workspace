@@ -54,7 +54,7 @@
 
   function heard(e: MessageEvent) {
     if (e.source !== frame.contentWindow || e.data?.houston !== true) return;
-    if (e.data.escape) app.pop();
+    if (e.data.escape) app.escape();
     if (e.data.state && e.ports[0]) values(e.data.state, e.ports[0]);
     if (typeof e.data.open?.ref === 'string') onlink({ ref: e.data.open.ref, n: Number(e.data.open.n), spot: e.data.open.spot });
     if (e.data.places) onplaces(e.data.places);

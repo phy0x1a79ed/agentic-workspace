@@ -342,6 +342,7 @@ input::-webkit-search-cancel-button{display:none}
 /* Exhibits: the gallery between the page's bars, a spot that a comment is about, and links */
 #frame{--gt:var(--h);--gb:var(--nav)}.desk#frame #drop{--gt:var(--h);--gb:0px}#frame:not(.desk) #drop>.gal{position:fixed}
 .spot{position:absolute;width:28px;height:28px;margin:-14px 0 0 -14px;border-radius:50%;box-shadow:0 0 0 3px var(--ac),0 0 0 5px #fffa;pointer-events:none}
+.ringed{position:absolute;border-radius:6px;box-shadow:0 0 0 3px var(--ac);pointer-events:none}
 ::highlight(spot){background-color:#3b82f666}
 .rd.lit{background:var(--ac)!important;color:#fff}
 .xl{cursor:pointer;color:#9cc2ff;text-align:left;text-decoration:underline;text-decoration-color:#9cc2ff66;text-underline-offset:3px;overflow-wrap:anywhere}

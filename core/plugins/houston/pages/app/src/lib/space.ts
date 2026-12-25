@@ -86,16 +86,14 @@ export function tabs(all: Slot[], wide: (id: number) => number): Tab[] {
     const a = boxOf(s), above = all.filter((o) => o.z > s.z).map(boxOf).filter((b) => meet(a, b));
     if (!above.some((b) => Math.min(a.r, b.r) - Math.max(a.l, b.l) > (a.r - a.l) / 2 && Math.min(a.t + 40, b.b) - Math.max(a.t, b.t) > 16)) continue;
     const W = wide(s.id), top = Math.min(a.t, ...above.map((b) => b.t)), low = Math.max(a.b, ...above.map((b) => b.b)), left = Math.min(a.l, ...above.map((b) => b.l)), right = Math.max(a.r, ...above.map((b) => b.r));
-    const at: { side: Tab['side']; see: Box; box: Box }[] = [], xs: number[] = [], ys: number[] = [];
-    for (let x = a.l + 16; x + W < a.r - 16; x += 40) xs.push(x);
-    for (let y = a.t + 16; y + TAB < a.b - 10; y += 34) ys.push(y);
-    for (const x of xs) at.push({ side: 'top', see: { l: x, r: x + W, t: top - TAB, b: top }, box: { l: x, r: x + W, t: top - TAB, b: a.t + 1 } });
-    for (const x of xs) at.push({ side: 'low', see: { l: x, r: x + W, t: low, b: low + TAB }, box: { l: x, r: x + W, t: a.b - 1, b: low + TAB } });
-    for (const y of ys) at.push({ side: 'left', see: { l: left - W, r: left, t: y, b: y + TAB }, box: { l: left - W, r: a.l + 1, t: y, b: y + TAB } }, { side: 'right', see: { l: right, r: right + W, t: y, b: y + TAB }, box: { l: a.r - 1, r: right + W, t: y, b: y + TAB } });
+    const at: { side: Tab['side']; see: Box }[] = [];
+    for (let x = a.l + 16; x + W < a.r - 16; x += 40) at.push({ side: 'top', see: { l: x, r: x + W, t: top - TAB, b: top } });
+    for (let x = a.l + 16; x + W < a.r - 16; x += 40) at.push({ side: 'low', see: { l: x, r: x + W, t: low, b: low + TAB } });
+    for (let y = a.t + 16; y + TAB < a.b - 10; y += 34) at.push({ side: 'left', see: { l: left - W, r: left, t: y, b: y + TAB } }, { side: 'right', see: { l: right, r: right + W, t: y, b: y + TAB } });
     const free = at.find((c) => !all.some((o) => o !== s && meet(c.see, boxOf(o))) && !taken.some((o) => meet(c.see, o))), c = free ?? at[0];
     if (!c) continue;
     taken.push(c.see);
-    out.push({ id: s.id, side: c.side, box: c.box, z: free ? s.z : 99999 });
+    out.push({ id: s.id, side: c.side, box: { ...c.see, ...{ top: { b: a.t + 1 }, low: { t: a.b - 1 }, left: { r: a.l + 1 }, right: { l: a.r - 1 } }[c.side] }, z: free ? s.z : 99999 });
   }
   return out;
 }

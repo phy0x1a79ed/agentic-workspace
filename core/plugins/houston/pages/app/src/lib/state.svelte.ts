@@ -300,7 +300,7 @@ class App {
     if (this.browsing()) await this.loadGallery();
     // What the gallery just read needs no read of its own.
     const read = (ref: string) => this.browsing() && !!this.gallery?.exhibits.some((x) => x.id === ref);
-    const open = this.subs.flatMap((s) => (s.kind === 'exhibit' && !read(s.ref) ? [s.ref] : []));
+    const open = [...new Set([...this.subs.flatMap((s) => (s.kind === 'exhibit' ? [s.ref] : [])), ...(this.inner?.refs ?? [])])].filter((ref) => !read(ref));
     this.linked = Object.fromEntries(Object.entries(this.linked).filter(([ref]) => open.includes(ref)));
     for (const ref of open) void this.readExhibit(ref);
   }
@@ -318,9 +318,15 @@ class App {
   exhibit(ref: string): Exhibit | null | undefined {
     return ref in this.linked ? this.linked[ref] : this.gallery?.exhibits.find((x) => x.id === ref || x.place === ref);
   }
-  async readExhibit(ref: string): Promise<Exhibit | null | undefined> {
+  private reading: Record<string, Promise<Exhibit | null | undefined>> = {};
+  /** Many windows can ask for one exhibit at once, and one read answers them all. */
+  readExhibit(ref: string): Promise<Exhibit | null | undefined> {
     const s = this.selected;
-    if (!s) return undefined;
+    if (!s) return Promise.resolve(undefined);
+    const key = `${s.node}/${s.id}/${ref}`;
+    return (this.reading[key] ??= this.fetchExhibit(s, ref).finally(() => { delete this.reading[key]; }));
+  }
+  private async fetchExhibit(s: Selected, ref: string): Promise<Exhibit | null | undefined> {
     try {
       const x = await this.api.exhibit(s.node, s.id, ref);
       if (this.selected === s) this.linked = { ...this.linked, [x.id]: { ...x, part: null }, [ref]: x };
@@ -424,8 +430,15 @@ class App {
   }
 
   /** The windows on top of an exhibit on a phone, and how to close the topmost. */
-  inner = $state.raw<{ depth: number; back: () => void } | null>(null);
+  inner = $state.raw<{ depth: number; back: () => void; /** The exhibits in its windows. */ refs: string[] } | null>(null);
   pop(): void { if (this.inner?.depth) this.inner.back(); else this.subs = this.subs.slice(0, -1); }
+  /** Esc closes what lies on top. An exhibit stays open: its own page may use the key, and only Back closes it. */
+  escape(): void {
+    if (this.picking || this.listing) this.picking = this.listing = false;
+    else if (this.sub?.kind === 'exhibit') return;
+    else if (this.subs.length) this.pop();
+    else if (!this.desk && this.view) this.show('');
+  }
 
   openFresh(opts: { on?: string; parent?: App['parent'] } = {}): void {
     if (opts.on) this.choice.node = opts.on;

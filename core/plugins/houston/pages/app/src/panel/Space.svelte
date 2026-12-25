@@ -1,14 +1,12 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
+  import { problem } from '../lib/api';
   import { app } from '../lib/state.svelte';
-  import { kindOf } from '../lib/attached';
-  import { takesTaps } from '../lib/exhibit';
+  import { shownAs, takesTaps } from '../lib/exhibit';
   import { boxOf, chain, HEAD, lineUp, loops, nearest, rows, tabs, type Box, type Slot, type Tab } from '../lib/space';
   import type { Exhibit, Kept, XLink, Wheel } from '../lib/types';
   import Icon from '../ui/Icon.svelte';
   import FileView from './FileView.svelte';
-
-  import { problem } from '../lib/api';
 
   /** An open exhibit, the seed, and the windows that its links open. With no window open it fills the page and scrolls as any page does. The first window makes a canvas around it. On a phone each window fills the screen, and Back returns to the link. */
   let { node, path, exhibit, part = null, box = $bindable() }: { node: string; path: string; exhibit?: Exhibit; part?: string | null; box?: HTMLElement } = $props();
@@ -20,7 +18,7 @@
   const made = ({ id, from, link, exhibit, part, whole, side, spot }: Kept): Win => ({ ...seed, id, from, link, exhibit, part, whole, side, x: spot?.[0] ?? 0, y: spot?.[1] ?? 0, moved: !!spot, size: [440, 200], near: app.desk });
   let wins = $state<Win[]>([seed]);
   const canvas = $derived(app.desk && wins.length > 1);
-  const strip = $derived(!exhibit?.site && ['markdown', 'text'].includes(kindOf(path)));
+  const strip = $derived(['markdown', 'text'].includes(shownAs(path, exhibit)));
   const fileOf = (w: Win) => (w.id === SEED ? { node, path, exhibit } : ((x) => x?.path && x.node ? { node: x.node, path: x.path, exhibit: x } : null)(app.exhibit(w.exhibit)));
   $effect(() => { for (const w of wins) if (w.exhibit && app.exhibit(w.exhibit) === undefined) void app.readExhibit(w.exhibit); });
   $effect(() => { for (const w of wins) { const x = w.exhibit && app.exhibit(w.exhibit); if (x) app.seen(x); } });
@@ -91,16 +89,16 @@
 
   // --- The windows.
   let ids = SEED, highest = 10;
-  let picked = $state<number | null>(null), over = $state<number | null>(null);
+  let picked = $state(SEED), over = $state<number | null>(null);
   const lit = $derived(chain(wins, over ?? picked).filter((w) => w.id !== SEED).map((w) => w.id));
   $effect(() => { void lit; untrack(settle); });
   const front = (w: Win) => { if (w.z < highest) w.z = ++highest; };
-  function pick(w: Win) { picked = w.id === SEED ? null : w.id; if (w.id !== SEED) front(w); settle(); }
+  function pick(w: Win) { picked = w.id; if (w.id !== SEED) front(w); settle(); }
   async function open(from: Win, link: XLink) {
     const same = (w: Win) => w.from === from.id && w.link.ref === link.ref && w.link.n === link.n && (link.n >= 0 || w.link.spot?.join() === link.spot?.join());
     let w = wins.find(same);
     if (!w) {
-      const own = from.id === SEED ? exhibit?.id : from.exhibit, x = await app.lookUp(link.ref.startsWith('#') && own ? own + link.ref : link.ref);
+      const own = fileOf(from)?.exhibit?.id, x = await app.lookUp(link.ref.startsWith('#') && own ? own + link.ref : link.ref);
       if (!x || wins.some(same) || !wins.includes(from)) return;
       const top = box?.scrollTop ?? 0, first = app.desk && !canvas;
       wins.push(made({ id: ++ids, from: from.id, link: $state.snapshot(link), exhibit: x.id, part: x.part ?? null, whole: !x.part, side: 0, spot: null }));
@@ -121,7 +119,7 @@
   }
   function shut(w: Win) {
     const gone = new Set(wins.filter((o) => chain(wins, o.id).includes(w)).map((o) => o.id)), top = -cam.y / cam.k;
-    if (picked !== null && gone.has(picked)) picked = w.from === SEED ? null : w.from;
+    if (gone.has(picked)) picked = w.from!;
     over = null;
     wins = wins.filter((o) => !gone.has(o.id));
     if (wins.length === 1 && strip) void tick().then(() => { if (box) box.scrollTop = top; });
@@ -151,12 +149,15 @@
   }
   /** Whether the canvas showed the part that the exhibit was opened at. */
   let shown = false;
-  const sized = new ResizeObserver(() => requestAnimationFrame(layout));
+  let due = 0;
+  /** The windows tell of a change one by one, and one layout answers them all. */
+  const changed = () => { due ||= requestAnimationFrame(() => { due = 0; layout(); }); };
+  const sized = new ResizeObserver(changed);
   /** A page far from the screen stops, unless a line leads into it. It comes back with the values it kept. */
   let watching: IntersectionObserver | undefined;
   $effect(() => { if (canvas) { watching = new IntersectionObserver((es) => { for (const e of es) { const w = wins.find((o) => els[o.id] === e.target); if (w) w.near = e.isIntersecting; } }, { root: view, rootMargin: '150%' }); for (const w of untrack(() => wins)) if (els[w.id]) watching.observe(els[w.id]); return () => { watching?.disconnect(); watching = undefined; }; } });
   function known(el: HTMLElement) { sized.observe(el); watching?.observe(el); return { destroy: () => { sized.unobserve(el); watching?.unobserve(el); } }; }
-  const awake = (w: Win) => w.id === SEED || w.near || (app.desk && (wins.some((o) => o.from === w.id) || !(kindOf(fileOf(w)?.path ?? '') === 'page' || fileOf(w)?.exhibit?.site)));
+  const awake = (w: Win, { path, exhibit: x }: NonNullable<ReturnType<typeof fileOf>>) => w.id === SEED || w.near || (app.desk && (shownAs(path, x) !== 'page' || wins.some((o) => o.from === w.id)));
 
   // --- The lines.
   const boxIn = (r: DOMRect): Box => { const o = world.getBoundingClientRect(), k = cam.k; return { l: (r.left - o.left) / k, t: (r.top - o.top) / k, r: (r.right - o.left) / k, b: (r.bottom - o.top) / k }; };
@@ -167,7 +168,7 @@
     const b = boxIn(p.getBoundingClientRect());
     return rows(at.map(boxIn).map((r) => ({ l: Math.max(r.l, b.l), t: Math.max(r.t, b.t), r: Math.min(r.r, b.r), b: Math.min(r.b, b.b) })).filter((r) => r.r > r.l && r.b > r.t));
   }
-  let lines = $state.raw<{ id: number; under: string; line: string; loops: string[] }[]>([]);
+  let lines = $state.raw<{ id: number; line: string; loops: string[] }[]>([]);
   let handles = $state.raw<Tab[]>([]);
   const pen = document.createElement('canvas').getContext('2d')!;
   const nameOf = (w: Win) => [fileOf(w)?.exhibit?.title ?? 'Exhibit', w.part && w.called].filter(Boolean).join(' · ');
@@ -186,7 +187,7 @@
       const p = boxIn(from.getBoundingClientRect()), r = boxIn(el.getBoundingClientRect()), right = r.l + r.r > p.l + p.r;
       const edge = right ? p.r : p.l, x2 = right ? r.l : r.r, y2 = r.t + HEAD, row = at.length ? nearest(at, right ? 1 : -1) : null;
       const x1 = row ? (right ? row.r : row.l) : edge, y1 = row ? (row.t + row.b) / 2 : Math.max(p.t, Math.min(p.b, p.t + w.at)), m = (edge + x2) / 2;
-      return [{ id: w.id, under: `M${edge} ${y1} C${m} ${y1} ${m} ${y2} ${x2} ${y2}`, line: `M${x2} ${y2} C${m} ${y2} ${m} ${y1} ${edge} ${y1} H${x1}`, loops: loops(at) }];
+      return [{ id: w.id, line: `M${x2} ${y2} C${m} ${y2} ${m} ${y1} ${edge} ${y1} H${x1}`, loops: loops(at) }];
     });
     handles = tabs(wins, wide);
     if (late) layout();
@@ -205,11 +206,11 @@
   function back() {
     const w = get(picked), at = w && views[w.from!]?.rectsOf(w.link);
     if (!w) return;
-    picked = w.from === SEED ? null : w.from;
+    picked = w.from!;
     ring = at ? loops(rows(at.map((r) => ({ l: r.left, t: r.top, r: r.right, b: r.bottom })))) : [];
   }
   // The browser's Back closes windows until the count is right, so the count must follow at once.
-  onMount(() => { const mine = { get depth() { return app.desk ? 0 : lit.length; }, back }; app.inner = mine; return () => { if (app.inner === mine) app.inner = null; }; });
+  onMount(() => { const mine = { get depth() { return app.desk ? 0 : lit.length; }, back, get refs() { return wins.flatMap((w) => w.exhibit || []); } }; app.inner = mine; return () => { if (app.inner === mine) app.inner = null; }; });
   let from: Touch | null = null;
   /** A swipe to the right goes back, unless something under the finger moves that way itself. */
   function swiped(e: TouchEvent) {
@@ -219,7 +220,7 @@
   }
   function touched(e: TouchEvent) {
     const roll = e.target instanceof Element ? e.target.closest('.scroll,pre,.zoomed') : null;
-    from = app.desk || picked === null || e.touches.length > 1 || (roll && (roll.matches('.zoomed') || roll.scrollLeft > 0)) ? null : e.touches[0];
+    from = app.desk || picked === SEED || e.touches.length > 1 || (roll && (roll.matches('.zoomed') || roll.scrollLeft > 0)) ? null : e.touches[0];
   }
 
   // --- The hands. A browser also calls it a move when a window slides under a mouse that rests.
@@ -247,7 +248,7 @@
   function down(e: PointerEvent) {
     if (!canvas || e.button || !(e.target instanceof Element) || e.target.closest('.cm,button,.zoomed')) return;
     const bar = e.target.closest('.bar'), win = e.target.closest<HTMLElement>('.win');
-    if (!win) picked = null;
+    if (!win) picked = SEED;
     if (win && !bar && e.pointerType === 'mouse') return;
     // Only so does the view hear of a mouse that crosses a page. A finger is its own from the start.
     if (e.pointerType === 'mouse') view.setPointerCapture(e.pointerId);
@@ -265,37 +266,37 @@
       const d = (p: [number, number]) => Math.hypot(p[0] - other[0], p[1] - other[1]) || 1;
       zoom(d([e.clientX, e.clientY]) / d(was), (e.clientX + other[0]) / 2, (e.clientY + other[1]) / 2);
       steer(dx / 2, dy / 2);
-    } else if (w) { following = null; w.moved = true; w.x += dx / cam.k; w.y += dy / cam.k; layout(); } else steer(dx, dy);
+    } else if (w) { following = null; w.moved = true; w.x += dx / cam.k; w.y += dy / cam.k; lineUp(wins); settle(); } else steer(dx, dy);
   }
   function up(e: PointerEvent) { if (held.delete(e.pointerId) && !held.size) { if (moving !== null && dragging) keep(); moving = null; dragging = false; } }
 </script>
 
-{#snippet buttons(w: Win, f: ReturnType<typeof fileOf>)}
-  {#if !app.desk && f && takesTaps(f.path, f.exhibit)}<button class:lit={app.picking} aria-pressed={app.picking} aria-label="Comment on a spot" onclick={() => { app.picking = !app.picking; }}><Icon name="spot" /></button>{/if}
-  {#if w.part}<button onclick={() => void toggle(w)}>{w.whole ? (app.desk ? 'Only this part' : 'Part') : app.desk ? 'Whole exhibit' : 'Whole'}</button>{/if}
-  <button aria-label="Close" onclick={() => shut(w)}><Icon name="x" /></button>
-{/snippet}
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="space" class:canvas class:phone={!app.desk} class:far class:dragging bind:this={view} bind:clientWidth={vw} bind:clientHeight={vh} use:wheel
   onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} ontouchstart={touched} ontouchend={swiped}>
   <div class="world" bind:this={world}>
-    {#if canvas}<svg class="under">{#each lines as l (l.id)}{#if !lit.includes(l.id)}<path d={l.under} />{/if}{/each}</svg>{/if}
+    {#if canvas}<svg class="under">{#each lines as l (l.id)}{#if !lit.includes(l.id)}<path d={l.line} />{/if}{/each}</svg>{/if}
     {#each wins as w (w.id)}
       {@const f = fileOf(w)}
-      <section class="win" class:seed={w.id === SEED} class:strip={w.id === SEED && strip} class:up={lit.includes(w.id)} inert={!app.desk && w.id !== (picked ?? SEED)} class:held={moving === w.id} class:on={lit.includes(w.id)} data-id={w.id} aria-label={w.id === SEED ? undefined : nameOf(w)} bind:this={els[w.id]} use:known
+      <section class="win" class:seed={w.id === SEED} class:strip={w.id === SEED && strip} inert={!app.desk && w.id !== picked} class:held={moving === w.id} class:on={lit.includes(w.id)} data-id={w.id} aria-label={w.id === SEED ? undefined : nameOf(w)} bind:this={els[w.id]} use:known
         style:left={canvas ? `${w.x}px` : undefined} style:top={canvas ? `${w.y}px` : undefined} style:z-index={canvas ? w.z : undefined}
         style:width={!canvas ? undefined : w.id !== SEED ? `${Math.min(w.size[0], 760)}px` : `${strip ? Math.min(STRIP, vw) : vw}px`} style:height={canvas && w.id === SEED && !strip ? `${vh}px` : undefined}
-        onpointerdown={() => { if (canvas) pick(w); }} onpointerenter={(e) => hover(w, e)} onpointermove={(e) => hover(w, e)} onpointerleave={() => { over = null; }}>
+        onpointerdown={() => { if (canvas) pick(w); }} onpointermove={(e) => hover(w, e)} onpointerleave={() => { over = null; }}>
         {#if w.id !== SEED}
-          {#if app.desk}<div class="bar"><span><b>{f?.exhibit?.title ?? ''}</b>{#if w.part && w.called}<i>&nbsp;· {w.called}</i>{/if}</span>{@render buttons(w, f)}</div>
-          {:else}<div class="bar"><button class="rd" aria-label="Back" onclick={() => app.pop()}><Icon name="back" /></button><span><b>{f?.exhibit?.title ?? ''}</b><small>{w.part ? w.called : ''}</small></span>{@render buttons(w, f)}</div>{/if}
+          <div class="bar">
+            {#if !app.desk}<button class="rd" aria-label="Back" onclick={() => app.pop()}><Icon name="back" /></button>{/if}
+            <span><b>{f?.exhibit?.title ?? ''}</b>{#if w.part && w.called}<small>{w.called}</small>{/if}</span>
+            {#if !app.desk && f && takesTaps(f.path, f.exhibit)}<button class:lit={app.picking} aria-pressed={app.picking} aria-label="Comment on a spot" onclick={() => { app.picking = !app.picking; }}><Icon name="spot" /></button>{/if}
+            {#if w.part}<button onclick={() => void toggle(w)}>{w.whole ? (app.desk ? 'Only this part' : 'Part') : app.desk ? 'Whole exhibit' : 'Whole'}</button>{/if}
+            <button aria-label="Close" onclick={() => shut(w)}><Icon name="x" /></button>
+          </div>
           {#if w.lost}<p class="lost">Its link is gone from the text</p>{/if}
         {/if}
         <div class="body" style:height={app.desk && w.id !== SEED && w.size[1] ? `${w.size[1]}px` : undefined}>
-          {#if f && awake(w)}
+          {#if f && awake(w, f)}
             {#key f.path}
-              {#if w.id === SEED}<FileView bind:this={views[w.id]} {node} {path} {exhibit} {part} onlink={(l) => void open(w, l)} onmoved={strip ? layout : settle} onwheel={canvas ? rolled : undefined} ontouched={() => pick(w)} bind:box />
-              {:else}<FileView bind:this={views[w.id]} node={f.node} path={f.path} exhibit={f.exhibit} part={w.part} cut={!w.whole} bare bind:size={w.size} bind:called={w.called} onlink={(l) => void open(w, l)} onmoved={() => (w.whole ? settle() : layout())} onwheel={app.desk ? rolled : undefined} ontouched={() => pick(w)} />{/if}
+              {#if w.id === SEED}<FileView bind:this={views[w.id]} {node} {path} {exhibit} {part} onlink={(l) => void open(w, l)} onmoved={strip ? changed : settle} onwheel={canvas ? rolled : undefined} ontouched={() => pick(w)} bind:box />
+              {:else}<FileView bind:this={views[w.id]} node={f.node} path={f.path} exhibit={f.exhibit} part={w.part} cut={!w.whole} bare bind:size={w.size} bind:called={w.called} onlink={(l) => void open(w, l)} onmoved={() => (w.whole ? settle() : changed())} onwheel={app.desk ? rolled : undefined} ontouched={() => pick(w)} />{/if}
             {/key}
           {:else if !f}<p class="none">{app.exhibit(w.exhibit) === undefined ? 'Loading' : 'This exhibit is gone'}</p>{/if}
         </div>
@@ -325,7 +326,8 @@
   .bar { display: flex; align-items: center; gap: 4px; height: 40px; padding: 0 6px 0 16px; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; font-size: 13px; color: var(--tx2); }
   .bar span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .bar b { color: var(--tx); font-weight: 600; }
-  .bar i { font-style: normal; }
+  .canvas .bar small { font-size: inherit; }
+  .canvas .bar small::before { content: '\a0· '; }
   .bar button { flex: none; height: 30px; padding: 0 9px; border-radius: 15px; color: var(--tx2); }
   .bar button :global(svg) { width: 16px; height: 16px; }
   .bar button.lit { background: var(--ac); color: #fff; }
@@ -347,7 +349,7 @@
   .lost { margin: 0; padding: 0 16px 8px; font-size: 13px; color: var(--warn); }
   /* On a phone the windows lie on the page and its bar. */
   .phone .win:not(.seed) { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; background: var(--bg); transform: translateX(101%); visibility: hidden; transition: transform .24s, visibility 0s .24s; }
-  .phone .win.up { transform: none; visibility: visible; transition: transform .24s; }
+  .phone .win.on { transform: none; visibility: visible; transition: transform .24s; }
   .phone .bar { flex: none; height: 66px; padding: 10px; gap: 6px; cursor: auto; touch-action: auto; }
   .phone .bar b, .phone .bar small { display: block; overflow: hidden; text-overflow: ellipsis; }
   .phone .bar b { font-size: 16px; }

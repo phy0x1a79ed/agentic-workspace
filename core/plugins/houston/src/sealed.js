@@ -165,7 +165,6 @@ function links() {
 const pointer = new CSSStyleSheet();
 pointer.replaceSync('[data-x]{cursor:pointer}');
 document.adoptedStyleSheets = [...document.adoptedStyleSheets, pointer];
-let tapped = -1e9;
 function open(ref, el) {
   const known = links().find((l) => l.el === el);
   const [x, y, w, h] = el ? rectOf(el) : [down[0] - 12, down[1] - 12, 24, 24];
@@ -185,12 +184,11 @@ addEventListener('pointerup', (e) => {
   finger = null;
 });
 addEventListener('click', (e) => {
-  tapped = performance.now();
   if (follow(e)) e.preventDefault();
 });
 // A chart that draws itself opens a link this way. Only a tap opens one, and never the page by itself.
 window.houston.open = (to, el = null) => {
-  if (navigator.userActivation ? navigator.userActivation.isActive : performance.now() - tapped < 1000) open(String(to).replace(/^x:/, '').trim(), el);
+  if (navigator.userActivation.isActive) open(String(to).replace(/^x:/, '').trim(), el);
 };
 
 let watch = null, said = '', due = 0;
@@ -220,7 +218,7 @@ const moved = () => { if (watch) due ||= requestAnimationFrame(places); };
 addEventListener('scroll', moved, true);
 addEventListener('resize', moved);
 addEventListener('load', moved, true);
-new MutationObserver(moved).observe(document, { subtree: true, childList: true, attributes: true });
+const changes = new MutationObserver(moved);
 const sizes = new ResizeObserver(moved);
 
 const rolls = (el, dx, dy) => {
@@ -250,6 +248,7 @@ addEventListener('message', (e) => {
   }
   if (e.source === parent && 'watch' in e.data) {
     [watch, said] = [e.data.watch, ''];
+    changes.observe(document, { subtree: true, childList: true, attributes: true });
     if (document.body) sizes.observe(document.body);
     return moved();
   }

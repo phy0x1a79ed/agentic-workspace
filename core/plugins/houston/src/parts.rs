@@ -36,12 +36,16 @@ impl Parts {
 
 /// What a file of this name says of itself. None: such a file has no place to say it.
 pub fn read(path: &str, text: &str) -> Option<Parts> {
-    let ext = path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase())?;
-    match ext.as_str() {
-        "md" | "markdown" => Some(of_document(text)),
-        "html" | "htm" | "svg" => Some(of_page(text)),
-        _ => None,
-    }
+    let document = matches!(ending(path).as_str(), "md" | "markdown");
+    if document { Some(of_document(text)) } else { is_page(path).then(|| of_page(text)) }
+}
+
+fn ending(path: &str) -> String {
+    path.rsplit('.').next().unwrap_or_default().to_ascii_lowercase()
+}
+
+pub fn is_page(path: &str) -> bool {
+    matches!(ending(path).as_str(), "html" | "htm" | "svg")
 }
 
 const LINK: &str = "](x:";

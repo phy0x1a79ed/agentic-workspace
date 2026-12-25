@@ -1,7 +1,7 @@
 //! The tool `exhibits`: how an agent arranges what its project shows in Houston (docs/harness-chat/API.md § The tool `exhibits`).
 //! It never changes or deletes the file that an exhibit shows.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,7 +10,7 @@ use futures_util::{stream, StreamExt};
 use serde_json::{json, Value};
 
 use crate::basic::{for_sessions, p, text, trusted};
-use crate::exhibits::{self, address_of, anywhere, change, checked_title, locate, on_node, open, place_of, Area, Beside, Change, Exhibit, Held, Source};
+use crate::exhibits::{self, address_of, anywhere, change, checked_title, locate, on_node, open, others, place_of, Area, Beside, Change, Exhibit, Held, Source};
 use crate::files::{refused, LIBRARIES};
 use crate::fleet;
 use crate::http::App;
@@ -127,33 +127,38 @@ async fn parts_of(app: &App, held: &Held, x: &Exhibit) -> Option<Parts> {
     parts::read(&found.path, &text_at(app, &found.node, &found.path).await?)
 }
 
+fn pointed<'a>(held: &'a Held, to: &str) -> Result<(&'a Held, &'a Exhibit, Option<String>), String> {
+    held.tree.point(to).map(|(x, part)| (held, x, part))
+}
+
 /// The links of an exhibit that lead to no exhibit, or to a part that its file does not name.
 async fn broken(app: &App, held: &Held, own: &Exhibit, said: &Parts) -> Vec<Value> {
-    let mut read: HashMap<String, Option<HashSet<String>>> = HashMap::from([(own.id.clone(), Some(ids(said)))]);
+    let to = |link: &str| if link.starts_with('#') { format!("{}{link}", own.id) } else { link.to_string() };
+    let links: BTreeSet<&String> = said.all_links().collect();
+    let mut away = vec![];
+    if links.iter().any(|link| held.tree.point(&to(link)).is_err()) {
+        if let Ok(hub) = open(app, &held.node, &held.project, None).await {
+            away = others(app, &hub).await;
+            away.insert(0, hub);
+        }
+    }
+    let there: Vec<_> = links.iter().map(|link| {
+        (link, pointed(held, &to(link)).or_else(|e| away.iter().find_map(|held| pointed(held, &to(link)).ok()).ok_or(e)))
+    }).collect();
+    let targets: BTreeMap<&String, (&Held, &Exhibit)> = there.iter().filter_map(|(_, at)| at.as_ref().ok()).filter(|(_, x, part)| part.is_some() && x.id != own.id).map(|(held, x, _)| (&x.id, (*held, *x))).collect();
+    let reads: Vec<_> = targets.into_iter().map(|(id, (held, x))| async move { (id, parts_of(app, held, x).await.as_ref().map(ids)) }).collect();
+    let mut read: HashMap<&String, Option<HashSet<String>>> = stream::iter(reads).buffered(AT_ONCE).collect().await;
+    read.insert(&own.id, Some(ids(said)));
     let mut out = vec![];
-    for link in said.all_links().collect::<BTreeSet<_>>() {
-        let to = if link.starts_with('#') { format!("{}{link}", own.id) } else { link.clone() };
-        let there = match held.tree.point(&to) {
-            Ok((x, part)) => Ok((None, x.clone(), part)),
-            Err(e) => anywhere(app, &held.node, &held.project, |t| Some(t.point(&to).ok()?.0.clone())).await.ok_or(e).map(|(other, x)| {
-                let part = other.tree.point(&to).ok().and_then(|(_, part)| part);
-                (Some(other), x, part)
-            }),
-        };
-        let why = match there {
-            Err(e) => e,
+    for (link, at) in &there {
+        let why = match at {
+            Err(e) => e.clone(),
             Ok((_, _, None)) => continue,
-            Ok((other, x, Some(part))) => {
-                if !read.contains_key(&x.id) {
-                    let said = parts_of(app, other.as_ref().unwrap_or(held), &x).await;
-                    read.insert(x.id.clone(), said.as_ref().map(ids));
-                }
-                match &read[&x.id] {
-                    Some(ids) if ids.contains(&part) => continue,
-                    Some(_) => format!("{:?} marks no part {part:?}. A part that a script makes is not seen here", x.title),
-                    None => format!("{:?} names no parts", x.title),
-                }
-            }
+            Ok((_, x, Some(part))) => match &read[&x.id] {
+                Some(ids) if ids.contains(part) => continue,
+                Some(_) => format!("{:?} marks no part {part:?}. A part that a script makes is not seen here", x.title),
+                None => format!("{:?} names no parts", x.title),
+            },
         };
         out.push(json!({"link": format!("x:{link}"), "why": why}));
     }
@@ -206,9 +211,7 @@ async fn present(app: &App, who: &Who, args: &Value) -> Answer {
         }
     }
     // A page that cannot be read is presented all the same.
-    let name = path.to_ascii_lowercase();
-    let page = path.starts_with('/') && [".html", ".htm", ".svg"].iter().any(|e| name.ends_with(e));
-    let missing = if page { refused(&text_at(app, &who.node, &path).await.unwrap_or_default()) } else { vec![] };
+    let missing = if path.starts_with('/') && parts::is_page(&path) { refused(&text_at(app, &who.node, &path).await.unwrap_or_default()) } else { vec![] };
     if !missing.is_empty() {
         answer["will_not_load"] = missing.iter().take(MISSING_MAX).map(|url| cut(url, LINE_MAX)).collect();
         answer["fix"] = json!(format!("The exhibit is in the gallery, but its page reaches no other file and no network. Put these inside the file, pictures as data: addresses. A script, style or font of a public library may also come from {}.", LIBRARIES.join(" or ")));

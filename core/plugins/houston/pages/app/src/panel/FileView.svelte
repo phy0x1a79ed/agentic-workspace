@@ -2,7 +2,7 @@
   import { tick } from 'svelte';
   import { ApiError, problem } from '../lib/api';
   import { app } from '../lib/state.svelte';
-  import { kindOf } from '../lib/attached';
+  import { shownAs } from '../lib/exhibit';
   import { basename } from '../lib/paths';
   import { pictureAt, textAt } from '../lib/spot';
   import type { Exhibit, XLink, Pick, Places, Wheel } from '../lib/types';
@@ -18,9 +18,9 @@
     /** In a window, which has its own heading. */ bare?: boolean;
     /** The width and height that suit what shows, in a window. A height of 0 is as high as the text. */ size?: [number, number];
     /** What the part is called. */ called?: string;
-    onlink?: (l: XLink) => void; onmoved?: () => void; onwheel?: (w: Wheel) => void; ontouched?: () => void; box?: HTMLElement;
+    onlink: (l: XLink) => void; onmoved: () => void; onwheel?: (w: Wheel) => void; ontouched: () => void; box?: HTMLElement;
   } = $props();
-  const kind = $derived(exhibit?.site ? 'page' : kindOf(path));
+  const kind = $derived(shownAs(path, exhibit));
   const version = $derived(exhibit?.version ?? null);
   const title = $derived(exhibit?.title ?? basename(path));
   let text = $state<string | null>(null);
@@ -43,7 +43,7 @@
   let words = $state('');
   /** Where on the screen the spot is, for the comment to open beside it. */
   let at = $state.raw<[number, number]>([0, 0]);
-  let page: HTMLElement | undefined = $state(), frame: HTMLElement | undefined = $state();
+  let frame: HTMLElement | undefined = $state();
   function open(p: Pick, spot: [number, number] | null, x: number, y: number) { pick = p; mark = spot; at = [x, y]; }
   /** A bare Alt would move the focus to the browser's menu, away from the words. */
   const alt = (e: KeyboardEvent) => { if (e.key === 'Alt' && app.desk) e.preventDefault(); };
@@ -55,9 +55,6 @@
   function close() { pick = mark = null; app.picking = false; CSS.highlights?.delete('spot'); }
   $effect(() => close);
   $effect(() => { if (!app.picking && kind === 'page') close(); });
-
-  /** `x:#part` is a part of the same exhibit. */
-  const follow = (l: XLink) => { if (onlink) onlink(l); else void app.openExhibit(l.ref.startsWith('#') && exhibit ? exhibit.id + l.ref : l.ref); };
 
   // --- Parts and links. Every kind of content tells where they are on the screen.
   let picture: Picture | undefined = $state();
@@ -86,7 +83,7 @@
     const r = places.links.find((o) => o.ref === l.ref && o.n === l.n)?.rect ?? (l.n < 0 && l.spot ? [l.spot[0] - places.scroll[0], l.spot[1] - places.scroll[1], l.spot[2], l.spot[3]] as [number, number, number, number] : null);
     return r && [onScreen(r)];
   }
-  $effect(() => { void [places, high, clip, ratio, text]; onmoved?.(); });
+  $effect(() => { void [places, high, clip, ratio, text]; onmoved(); });
   $effect(() => {
     if (kind === 'picture') size = ratio ? [ratio > 1 ? 560 : 400, (ratio > 1 ? 560 : 400) / ratio] : [400, 300];
     else if (kind === 'page') { if (!cut) size = [760, 560]; else if (shown) size = [shown[2], shown[3] * shrunk]; }
@@ -110,7 +107,7 @@
     for (const e of md.children) e.classList.toggle('in', own.includes(e));
     if (at && (!cut || at !== top)) at.classList.add('lit');
     if (at && !cut && drawn === 1) at.scrollIntoView({ block: 'center' });
-    onmoved?.();
+    onmoved();
     return () => at?.classList.remove('lit');
   });
   let lost = $state(false);
@@ -121,7 +118,7 @@
     if (to) {
       e.stopPropagation();
       const ref = to.dataset.x!;
-      return follow({ ref, n: links().filter((l) => l.dataset.x === ref).indexOf(to) });
+      return onlink({ ref, n: links().filter((l) => l.dataset.x === ref).indexOf(to) });
     }
     if (!(e.target instanceof Element) || (!meant && (e.target.closest('a,button') || !getSelection()?.isCollapsed))) return;
     if (meant) { e.preventDefault(); e.stopPropagation(); }
@@ -138,14 +135,14 @@
 <svelte:window onkeydown={alt} onkeyup={alt} />
 <div class="spots" data-spots>
 {#if kind === 'picture'}
-  <Picture bind:this={picture} bind:ratio src={app.api.rawUrl(node, path, false, version)} alt={title} {mark} {areas} picking={app.picking} still={bare} cut={cut ? area?.at : undefined} lit={cut ? null : area?.at} onlink={(a) => follow({ ref: a.link!, n: areas.filter((o) => o.link === a.link).indexOf(a) })} onspot={(spot, img) => { const r = img.getBoundingClientRect(); open(pictureAt(spot, img), spot, r.left + spot[0] * r.width, r.top + spot[1] * r.height); }} />
+  <Picture bind:this={picture} bind:ratio src={app.api.rawUrl(node, path, false, version)} alt={title} {mark} {areas} picking={app.picking} still={bare} cut={cut ? area?.at : undefined} lit={cut ? null : area?.at} onlink={(a) => onlink({ ref: a.link!, n: areas.filter((o) => o.link === a.link).indexOf(a) })} onspot={(spot, img) => { const r = img.getBoundingClientRect(); open(pictureAt(spot, img), spot, r.left + spot[0] * r.width, r.top + spot[1] * r.height); }} />
   {#if app.stage && !bare}<p class="name">{title}</p>{/if}
 {:else if kind === 'page'}
-  <div class="page" class:over={!!pick && !app.desk} bind:this={page} bind:clientWidth={clip} style:--part={shown ? `${shown[2]}px` : undefined} style:flex={shown ? 'none' : undefined} style:height={shown ? `${size[1]}px` : undefined}>
+  <div class="page" class:over={!!pick && !app.desk} bind:clientWidth={clip} style:flex={shown ? 'none' : undefined} style:height={shown ? `${size[1]}px` : undefined}>
     <div class="frame" bind:this={frame} style:width={cut ? `${WIDE}px` : undefined} style:height={cut ? `${high}px` : undefined} style:transform={shown ? `scale(${shrunk}) translate(${-shown[0]}px, ${-shown[1]}px)` : undefined}>
-      <Sealed src={exhibit?.site ?? app.api.sealedUrl(node, path, version)} {title} picking={app.picking} exhibit={exhibit?.id} watch={{ part, cut, hands: !!onwheel }} onlink={follow} onplaces={(p) => { places = p; }} onwheel={onwheel && ((w) => { const { x, y } = onScreen([w.x, w.y, 0, 0]); onwheel({ ...w, x, y }); })} {ontouched}
+      <Sealed src={exhibit?.site ?? app.api.sealedUrl(node, path, version)} {title} picking={app.picking} exhibit={exhibit?.id} watch={{ part, cut, hands: !!onwheel }} {onlink} onplaces={(p) => { places = p; }} onwheel={onwheel && ((w) => { const { x, y } = onScreen([w.x, w.y, 0, 0]); onwheel({ ...w, x, y }); })} {ontouched}
         onpick={(p, spot) => { const { x, y } = onScreen([...spot, 0, 0]); open(p, spot, x, y); }} />
-      {#if places?.part && !(cut && places.part.rect.join() === places.part.shown.join())}{@const [x, y, w, h] = places.part.rect}<i class="lit" style:left="{x}px" style:top="{y}px" style:width="{w}px" style:height="{h}px"></i>{/if}
+      {#if places?.part && !(cut && places.part.rect.join() === places.part.shown.join())}{@const [x, y, w, h] = places.part.rect}<i class="ringed" style:left="{x}px" style:top="{y}px" style:width="{w}px" style:height="{h}px"></i>{/if}
       {#if mark}<i class="spot" style:left="{mark[0]}px" style:top="{mark[1]}px"></i>{/if}
     </div>
   </div>
@@ -167,7 +164,6 @@
   .name { flex: none; margin: 0; padding: 10px 24px 14px; font-weight: 600; }
   .page { flex: 1; min-height: 0; position: relative; overflow: hidden; }
   .frame { position: relative; width: 100%; height: 100%; transform-origin: 0 0; }
-  .lit { position: absolute; border-radius: 6px; box-shadow: 0 0 0 3px var(--ac); pointer-events: none; }
   .doc-of :global(.md.cut > :not(.in)) { display: none; }
   .doc-of :global(.md .lit) { outline: 2px solid var(--ac); outline-offset: 5px; border-radius: 6px; }
   /* A page may scale to its frame, so the comment lies over it and the spot stays where it is. */

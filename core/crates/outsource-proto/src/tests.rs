@@ -85,7 +85,6 @@ fn every_msg_round_trips() {
             properties: [("db".into(), vocab::Property { description: "database".into(), values: Some(vec!["nr".into()]), updated: 7 })].into(),
             consumables: ["fpga".to_string()].into(),
             presets: [("overnight".to_string(), vocab::Preset { description: "long".into(), weights: [("time".into(), 0.5)].into(), updated: 3 })].into(),
-            images: [("py".to_string(), vocab::Image { description: "python".into(), container: "docker://python:3.12".into(), updated: 4 })].into(),
         }),
         Msg::Settle(SettleArgs { promise: "p1".into(), provider: "capella".into(), outcome: Outcome::Broken { message: "exit 1".into() } }),
         Msg::Award(AwardArgs { promise: "p1".into(), set }),
@@ -232,7 +231,7 @@ fn at_fact() {
 #[test]
 fn catalog_keeps_watch_off_mcp_and_http() {
     let names: Vec<_> = CALLER_VERBS.iter().map(|v| v.name).collect();
-    assert_eq!(names, ["run", "offer", "prep", "import", "property_add", "preset_add", "image_add", "properties", "status", "cancel", "dispose", "review", "watch"]);
+    assert_eq!(names, ["run", "offer", "prep", "import", "property_add", "preset_add", "properties", "status", "cancel", "dispose", "review", "watch"]);
     assert!(CALLER_VERBS.iter().all(|v| v.cli_only == (v.name == "watch")));
     for v in CALLER_VERBS {
         serde_json::from_str::<Value>(v.schema).unwrap();
@@ -256,7 +255,7 @@ fn vocab_merges_by_union_closing_open_keys_and_keeping_the_newer_description() {
         ("lab".to_string(), prop("the lab", None, 1)),
     ]
     .into();
-    let theirs = VocabArgs { properties: theirs, consumables: ["lab".to_string()].into(), presets: Default::default(), images: Default::default() };
+    let theirs = VocabArgs { properties: theirs, consumables: ["lab".to_string()].into(), presets: Default::default() };
     assert!(v.merge(&theirs).unwrap());
     assert!(!v.merge(&theirs).unwrap(), "a merge is idempotent");
     assert!(v.is_consumable("lab") && v.is_consumable("gpu") && !v.is_consumable("db"));
@@ -291,7 +290,7 @@ fn stored_vocabulary_stays_readable_by_every_build() {
 }
 
 /// Presets: the seeds are always there and cannot be replaced; an added one persists in its own
-/// file, travels in the vocabulary, and the newer copy wins a merge, and so does a ready image.
+/// file, travels in the vocabulary, and the newer copy wins a merge.
 /// Weights name only axes.
 #[test]
 fn presets_seed_persist_and_merge() {
@@ -305,17 +304,13 @@ fn presets_seed_persist_and_merge() {
     assert!(v.add_preset("fast", "mine", [("time".into(), 2.0)].into()).unwrap_err().contains("seeded"));
     assert!(v.add_preset("odd", "x", [("cost".into(), 1.0)].into()).unwrap_err().contains("unknown scoring axis"));
     v.add_preset("overnight", "long jobs", [("time.spread".into(), 4.0)].into()).unwrap();
-    assert!(v.add_image("a:1", "x", "docker://a:1").is_err() && v.add_image("py", "x", "python:3.12").is_err());
-    v.add_image("py", "python", "docker://python:3.12").unwrap();
     let mut again = vocab::Vocab::seeded();
     again.keep(file).unwrap();
     assert_eq!(again.preset("overnight").unwrap()["time.spread"], 4.0);
     let mut other = vocab::Vocab::seeded();
     assert!(other.merge(&again.args()).unwrap());
     assert!(other.list()["presets"]["overnight"].is_object() && other.list()["presets"]["fast"].is_object());
-    assert_eq!(other.list()["images"]["py"]["container"], "docker://python:3.12");
     let mut stale = again.args();
-    *stale.images.get_mut("py").unwrap() = vocab::Image { description: "old".into(), container: "docker://python:2".into(), updated: 1 };
     stale.presets.get_mut("overnight").unwrap().updated = 1;
     stale.presets.get_mut("overnight").unwrap().weights = [("time".into(), 9.0)].into();
     assert!(!other.merge(&stale).unwrap(), "an older copy loses");
