@@ -21,8 +21,8 @@ pub struct Expiry {
 /// The stage a sign-in is at and what Tony reads about it, or None while it is good.
 fn due(row: &Value, now_ms: i64) -> Option<(&'static str, String)> {
     let (node, claude) = (row["node"].as_str().unwrap_or_default(), row["platform"] == "cc");
-    let (who, login) = if claude { ("Claude", "claude auth login") } else { ("Codex", "codex login") };
-    let fix = format!("Run `{login}` there. Agents on it stop without it.");
+    let (who, fix) = if claude { ("Claude", "Ask the secretary for the link that renews it.") } else { ("Codex", "Run `codex login` there.") };
+    let fix = format!("{fix} Agents on it stop without it.");
     if row["signed_in"] == json!(false) {
         return Some(("ended", format!("{who}'s sign-in on {node} has ended. {fix}")));
     }
@@ -97,13 +97,13 @@ mod tests {
         watch(row(Value::Null, Value::Null), ends - 11 * DAY).await;
         let got = asked();
         assert_eq!(got.len(), 1, "{got:?}");
-        assert_eq!(got[0].1["reason"], "Claude's sign-in on mizar ends on Sunday 17 January at 9:55. Run `claude auth login` there. Agents on it stop without it.");
+        assert_eq!(got[0].1["reason"], "Claude's sign-in on mizar ends on Sunday 17 January at 9:55. Ask the secretary for the link that renews it. Agents on it stop without it.");
         for now in [ends + DAY, ends + 2 * DAY] {
             watch(row(json!(false), Value::Null), now).await;
         }
         let got = asked();
         assert_eq!(got.len(), 1, "{got:?}");
-        assert_eq!(got[0].1["reason"], "Claude's sign-in on mizar has ended. Run `claude auth login` there. Agents on it stop without it.");
+        assert_eq!(got[0].1["reason"], "Claude's sign-in on mizar has ended. Ask the secretary for the link that renews it. Agents on it stop without it.");
         watch(row(json!(true), json!(ends + 60 * DAY)), ends + 3 * DAY).await;
         assert!(asked().is_empty(), "a renewed sign-in says nothing");
         watch(row(json!(true), json!(ends + 60 * DAY)), ends + 50 * DAY).await;
