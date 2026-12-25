@@ -681,6 +681,25 @@ async fn a20_dropped_link_and_reregister() {
     assert!(matches!(c.status(&ida).await.phase, Phase::Settled { .. }));
 }
 
+/// A container file is known by its name, or by its path when the job names it by type alone.
+#[test]
+fn a_job_runs_in_the_container_among_its_materials() {
+    let start = vec![Fact::at_path("B", "p", "/shared/blender.sif"), Fact::at_path("D", "p", "/data/d.tsv")];
+    let env = |stage: Value, env: Value| {
+        let step = json!({"op": "task", "props": {}, "inputs": [], "spec": {"stage": stage, "env": env}});
+        let mut s = OfferSet { start: start.clone(), ..set(json!({"steps": [step]})) };
+        contain(&mut s).map(|()| s.steps[0].spec["env"].clone())
+    };
+    assert_eq!(env(json!({"d.tsv": {"id": "D"}}), Value::Null), Ok(Value::Null));
+    assert_eq!(env(json!({"blender-5": {"id": "B"}, "d.tsv": {"id": "D"}}), Value::Null), Ok(json!({"image": "blender-5", "archive": false})));
+    assert_eq!(env(json!({"my.oci": {"id": "M"}}), Value::Null), Ok(json!({"image": "my.oci", "archive": true})));
+    let by_env = env(json!({"my.sif": {"id": "M"}}), json!({"stage": "x.env", "image": "my.sif"}));
+    assert_eq!(by_env, Ok(json!({"stage": "x.env", "image": "my.sif", "archive": false})));
+    for (stage, named) in [(json!({"a.sif": {"id": "A"}, "b": {"id": "B"}}), Value::Null), (json!({"a.sif": {"id": "A"}}), json!({"container": "docker://y:1"}))] {
+        assert!(env(stage, named).unwrap_err().contains("one container"));
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn holder_records_fill_start_and_import_goes_straight_to_its_provider() {
     let m = Market::new("market");

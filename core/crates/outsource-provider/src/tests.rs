@@ -21,7 +21,7 @@ impl Mkt {
         let (p_tx, rx) = unbounded_channel();
         let serving = tokio::spawn(Hosted::new(providers, vocab::Vocab::seeded()).serve(Link { tx: p_tx, rx: p_rx }));
         let m = Mkt { tx, rx, serving };
-        m.send("providers", Msg::Vocab(VocabArgs { properties: Default::default(), consumables: Default::default(), presets: Default::default(), images: Default::default() }));
+        m.send("providers", Msg::Vocab(VocabArgs { properties: Default::default(), consumables: Default::default(), presets: Default::default() }));
         m
     }
 
@@ -1045,6 +1045,30 @@ async fn a_staged_image_runs_without_a_pull() {
     assert_eq!(error_of(&o), None);
     let log = std::fs::read_to_string(&log).unwrap();
     assert!(!log.contains("pull") && log.contains(&format!("{} bash -c echo built", sif.display())), "{log}");
+}
+
+/// An archive from `docker save` crosses this provider's own route once and is converted once, so a
+/// second job runs with the source gone.
+#[tokio::test]
+async fn an_archive_is_fetched_and_converted_once() {
+    let d = tempfile::tempdir().unwrap();
+    let (log, fake) = fake_apptainer(d.path());
+    let c = ProviderConfig { apptainer: Some(fake), routes: [("src".into(), "local".into())].into(), ..cfg(d.path(), "p") };
+    let mut m = Mkt::start(vec![Provider::local(c)]);
+    let archive = d.path().join("py.oci");
+    std::fs::write(&archive, "layers").unwrap();
+    for tag in ["a", "b"] {
+        let mut s = task(&[("job", tag)], "", vec!["py".into()]);
+        s.spec = json!({"script": format!("echo {tag} > out.txt"), "stage": {"py.oci": {"id": "py"}}, "outputs": ["out.txt"], "env": {"image": "py.oci", "archive": true}});
+        let set = OfferSet { start: vec![Fact::at_path("py", "src", &archive.to_string_lossy())], ..set_of(vec![s]) };
+        assert_eq!(error_of(&m.run("p", tag, &set).await), None);
+        let _ = std::fs::remove_file(&archive);
+    }
+    let log = std::fs::read_to_string(&log).unwrap();
+    let pulls: Vec<_> = log.lines().filter(|l| l.starts_with("pull")).collect();
+    let held = d.path().join("p/held/py/py.oci");
+    assert!(pulls.len() == 1 && pulls[0].contains(&format!("docker-archive:{}", held.display())), "{log}");
+    assert!(log.contains(&format!("{} bash -c echo b", d.path().join("p/env").join(instance_id(&ty(&[("container", "py")]))).display().to_string() + ".sif")), "{log}");
 }
 
 /// A promise that ended more than 7 days ago leaves state with its work dir; a newer one stays,

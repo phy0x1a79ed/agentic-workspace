@@ -8,7 +8,7 @@ mod store;
 mod tests;
 
 use outsource_proto::{
-    fold_type, raise, raise_msg, vocab, AwardArgs, BidArgs, Caller, DnuArgs, DisposeArgs, Envelope, Fact, Facts, Id, ImageAddArgs, ImportArgs, Ingress, Msg, OfferArgs, OfferSet,
+    fold_type, raise, raise_msg, vocab, AwardArgs, BidArgs, Caller, DnuArgs, DisposeArgs, Envelope, Fact, Facts, Id, ImportArgs, Ingress, Msg, OfferArgs, OfferSet,
     Outcome, Phase, PresetAddArgs, PromiseId, PromiseRef, PromiseStatus, PropSet, PropertyAddArgs, ProviderId, ReviewArgs, RunStats, Scoring, SettleArgs,
     RoomArgs, StartedArgs, Step, TransferArgs, CPUS, EXEC, LEGS, DEFAULT_EST_S, MEM_MB, RETURN, SPEED, STAGE, UTILIZATION, WAIT,
 };
@@ -188,6 +188,34 @@ fn types_of(step: &Step) -> Vec<PropSet> {
 
 fn promises_dir(dir: &Path) -> PathBuf {
     dir.join("promises")
+}
+
+/// Points each step at the container file among its materials, known by the end of its name or of
+/// its path at a holder: `.sif`, or `.oci` for an archive from `docker save`.
+fn contain(set: &mut OfferSet) -> Result<(), String> {
+    let OfferSet { steps, start, .. } = set;
+    for step in steps {
+        let is = |name: &str, item: &Value, end: &str| {
+            let paths = start.iter().filter(|f| f.as_at().is_some_and(|(id, _)| item["id"] == id)).filter_map(Fact::path);
+            std::iter::once(name).chain(paths).any(|p| p.ends_with(end))
+        };
+        let files: Vec<(String, bool)> = (step.spec["stage"].as_object().into_iter().flatten())
+            .map(|(name, item)| (name, is(name, item, ".sif"), is(name, item, ".oci")))
+            .filter(|(_, sif, oci)| *sif || *oci)
+            .map(|(name, _, oci)| (name.clone(), oci))
+            .collect();
+        let env = &step.spec["env"];
+        let named = env["container"].as_str().or(env["image"].as_str()).filter(|n| files.iter().all(|f| f.0 != *n));
+        let all: Vec<&str> = files.iter().map(|f| f.0.as_str()).chain(named).collect();
+        if all.len() > 1 {
+            return Err(outsource_proto::two_containers(&all));
+        }
+        if let Some((name, archive)) = files.first() {
+            step.spec["env"]["image"] = name.as_str().into();
+            step.spec["env"]["archive"] = (*archive).into();
+        }
+    }
+    Ok(())
 }
 
 fn holders_file(dir: &Path) -> PathBuf {
@@ -579,13 +607,6 @@ impl Inner {
                 }
                 Err(e) => raise_msg(raise::BAD_ARGS, e),
             },
-            Msg::ImageAdd(ImageAddArgs { name, description, container }) => match self.vocab.add_image(&name, &description, &container) {
-                Ok(()) => {
-                    self.share_vocab();
-                    ok()
-                }
-                Err(e) => raise_msg(raise::BAD_ARGS, e),
-            },
             Msg::Vocab(a) => {
                 if self.vocab.merge(&a).unwrap_or(true) {
                     self.share_vocab();
@@ -829,6 +850,9 @@ impl Inner {
             if let Some(f) = self.holders.get(input).filter(|f| !set.start.contains(f)) {
                 set.start.push(f.clone());
             }
+        }
+        if let Err(e) = contain(&mut set) {
+            return raise_msg(raise::BAD_ARGS, e);
         }
         let batch = a.caller.as_ref().and_then(|c| c.session.clone()).map(|session| {
             let now = Instant::now();

@@ -190,14 +190,15 @@ fn add(leg: &mut Option<f64>, since: Instant) {
 
 type JobWaiters = Arc<Mutex<HashMap<PromiseId, oneshot::Sender<End>>>>;
 
-/// A step's environment: a container to pull, with its size when the caller's node knew it, or an
-/// image staged as one of the step's own materials, by its name.
+/// A step's environment: a container to pull, with its size when the caller's node knew it, or a
+/// container file staged as one of the step's own materials, by its name.
 enum Image {
     Pull { container: String, bytes: Option<f64> },
-    Staged(String),
+    Staged { name: String, archive: bool },
 }
 
-/// The file that keeps a container's image: one per container line, whoever asks for it.
+/// The file that keeps the image of a container that is not a `.sif` itself: one per address or
+/// archive id, whoever asks for it.
 fn sif_name(container: &str) -> String {
     format!("{}.sif", instance_id(&[("container".to_string(), container.to_string())].into()))
 }
@@ -218,12 +219,12 @@ fn last_lines(text: &str) -> String {
 }
 
 /// What a step runs as: the `(route, shell line)` copies that fetch its inputs, its `run.sh`, and
-/// the path of an image staged with its materials.
+/// the id and path of a container file staged with its materials.
 #[derive(Default)]
 struct Compiled {
     fetch: Vec<(String, String)>,
     script: String,
-    sif: Option<String>,
+    image: Option<(Id, String)>,
 }
 
 type Resolved = HashMap<Id, Id>;
@@ -987,17 +988,20 @@ impl Inner {
     }
 
     /// Copies the inputs and readies the environment of a job that waits for room, so a broken image
-    /// ends it now, not at its turn. It claims nothing that another job could wait on. The run
+    /// ends it now, not at its turn. It claims nothing but the container's copy. The run
     /// repeats the steps, finds them done, and reports an input that fails to copy.
     async fn stage_early(&self, promise: &str, set: &OfferSet) -> Result<(), String> {
         for (idx, step) in set.steps.iter().enumerate().filter(|(_, s)| s.op == "task") {
+            self.doing(promise, "copying inputs");
+            if self.receive_container(promise, set, step, &Resolved::new()).await.is_err() {
+                continue;
+            }
             let workdir = self.workdir(promise, idx);
             let compiled = self.compile_task(set, step, &Resolved::new(), &workdir, &set.resources);
-            let Compiled { fetch, sif, .. } = compiled.unwrap_or_default();
-            self.doing(promise, "copying inputs");
+            let Compiled { fetch, image, .. } = compiled.unwrap_or_default();
             let copied = self.fetch(fetch).await;
             if copied.is_ok() {
-                self.ready_env(promise, step, sif).await?;
+                self.ready_env(promise, step, image).await?;
             }
         }
         self.state.lock().unwrap().doing.remove(promise);
@@ -1297,7 +1301,10 @@ impl Inner {
                 Act::Wait(mut rx) => while rx.changed().await.is_ok() {},
                 Act::Run(eid, typed) => {
                     let t = Instant::now();
-                    let received = self.receive(promise, set, stage_sources(step, resolved), false).await;
+                    let received = match self.receive_container(promise, set, step, resolved).await {
+                        Ok(()) => self.receive(promise, set, stage_sources(step, resolved), false).await,
+                        Err(e) => Err(e),
+                    };
                     add(&mut run.stats.stage_s, t);
                     let made = match received {
                         Ok(()) => self.run_job(promise, idx, step, set, resolved, run).await,
@@ -1334,7 +1341,7 @@ impl Inner {
         let workdir = self.workdir(promise, idx);
         let load = self.load_now(&self.state.lock().unwrap(), promise, set);
         let res = set.resources.granted(load.cores);
-        let Compiled { fetch, script, sif } = match step.op.as_str() {
+        let Compiled { fetch, script, image } = match step.op.as_str() {
             "cargo" => Compiled { script: self.compile_cargo(step, &res)?, ..Compiled::default() },
             _ => self.compile_task(set, step, resolved, &workdir, &res)?,
         };
@@ -1343,7 +1350,7 @@ impl Inner {
             self.doing(promise, "copying inputs");
             self.fetch(fetch).await.map_err(|e| format!("staging inputs: {e}"))?;
             self.hand_over(promise, run);
-            self.ready_env(promise, step, sif).await?;
+            self.ready_env(promise, step, image).await?;
         }
         self.state.lock().unwrap().doing.remove(promise);
         self.hand_over(promise, run);
@@ -1452,7 +1459,7 @@ impl Inner {
             return Err("no apptainer".into());
         }
         match (env["image"].as_str(), env["container"].as_str()) {
-            (Some(name), _) => Ok(Some(Image::Staged(name.into()))),
+            (Some(name), _) => Ok(Some(Image::Staged { name: name.into(), archive: env["archive"].as_bool().unwrap_or(false) })),
             (None, Some(c)) => Ok(Some(Image::Pull { container: c.into(), bytes: env["bytes"].as_f64() })),
             (None, None) => Err("env names no container".into()),
         }
@@ -1480,23 +1487,30 @@ impl Inner {
     /// Makes the step's environment ready on the host itself (a cluster's login node, because
     /// compute nodes may have no route to the registry): pulls its image unless it is held, and
     /// starts `bash` in it, which every job needs. An image that fails is not kept. `staged` is the
-    /// path of an image that came with the materials, when the job's own copy is there to check.
-    async fn ready_env(&self, promise: &str, step: &Step, staged: Option<String>) -> Result<(), String> {
+    /// container file that came with the materials, when the job's own copy is there to check; an
+    /// archive is converted the way an address is pulled.
+    async fn ready_env(&self, promise: &str, step: &Step, staged: Option<(Id, String)>) -> Result<(), String> {
         let (Some(image), Some(apptainer)) = (self.env_of(step)?, &self.apptainer) else { return Ok(()) };
         let app = q(&apptainer.to_string_lossy());
         let check = |sif: &str| format!("{app} exec --containall {sif} bash -c true");
-        let (container, bytes) = match image {
-            Image::Staged(name) => {
-                let Some(staged) = staged else { return Ok(()) };
+        let (key, container, bytes) = match (image, staged) {
+            (Image::Pull { container, bytes }, _) => {
+                self.doing(promise, "pulling image");
+                (container.clone(), container, bytes)
+            }
+            (Image::Staged { .. }, None) => return Ok(()),
+            (Image::Staged { archive: true, .. }, Some((id, path))) => {
+                self.doing(promise, "converting image");
+                (id, format!("docker-archive:{path}"), None)
+            }
+            (Image::Staged { name, .. }, Some((_, path))) => {
                 self.doing(promise, "checking image");
-                let line = check(&q(&staged));
+                let line = check(&q(&path));
                 return self.host.sh(&format!("{}\n{line}\n", self.apptainer_env(None))).await.map(drop).map_err(|e| format!("starting {name}: {}", last_lines(&e.to_string())));
             }
-            Image::Pull { container, bytes } => (container, bytes),
         };
-        self.doing(promise, "pulling image");
         let dir = self.image_dir();
-        let name = sif_name(&container);
+        let name = sif_name(&key);
         let held = self.state.lock().unwrap().images.contains(&name);
         let sif = q(&dir.join(name).to_string_lossy());
         let build = format!("s=$(date +%s); {app} pull --force \"$t\" {} >&2 && {} && echo \"pulled $(($(date +%s) - s))\"", q(&container), check("\"$t\""));
@@ -1583,9 +1597,12 @@ impl Inner {
             (Some(env), Some(apptainer)) => {
                 let sif = match env {
                     Image::Pull { container, .. } => self.image_dir().join(sif_name(&container)).to_string_lossy().into_owned(),
-                    Image::Staged(name) => {
-                        staged = targets.get(name.as_str()).cloned();
-                        staged.clone().ok_or_else(|| format!("env image {name} is not among the materials"))?
+                    Image::Staged { name, archive } => {
+                        let path = targets.remove(name.as_str()).ok_or_else(|| format!("env image {name} is not among the materials"))?;
+                        let id = resolve(resolved, step.spec["stage"][&name]["id"].as_str().unwrap_or_default());
+                        let sif = if archive { self.image_dir().join(sif_name(&id)).to_string_lossy().into_owned() } else { path.clone() };
+                        staged = Some((id, path));
+                        sif
                     }
                 };
                 let vars = template_vars(res);
@@ -1599,7 +1616,7 @@ impl Inner {
             }
             _ => lines.push(script.to_string()),
         }
-        Ok(Compiled { fetch, script: lines.join("\n") + "\n", sif: staged })
+        Ok(Compiled { fetch, script: lines.join("\n") + "\n", image: staged })
     }
 
     fn compile_cargo(&self, step: &Step, res: &Resources) -> Result<String, String> {
@@ -1678,6 +1695,15 @@ impl Inner {
             }
         }
         Ok(())
+    }
+
+    /// Brings the step's container file into `held/`, over a route of this provider too, so the next
+    /// job finds it here. Other plain inputs that this provider can fetch go to each job's work dir.
+    async fn receive_container(&self, promise: &str, set: &OfferSet, step: &Step, resolved: &Resolved) -> Result<(), String> {
+        let Some(name) = step.spec["env"]["image"].as_str() else { return Ok(()) };
+        let id = step.spec["stage"][name]["id"].as_str().map(|id| resolve(resolved, id));
+        let items = stage_sources(step, resolved).into_iter().filter(|i| Some(&i.0) == id.as_ref()).collect();
+        self.receive(promise, set, items, true).await
     }
 
     /// Waits out any copy of `id` in flight, then claims its copy for `promise`, so later callers

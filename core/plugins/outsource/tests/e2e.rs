@@ -136,5 +136,5 @@ fn an_entry_reaches_its_own_providers_and_another_node_through_attach() {
         .iter()
         .map(|t| t["name"].as_str().unwrap().to_string())
         .collect();
-    assert_eq!(names, ["run", "offer", "prep", "import", "property_add", "preset_add", "image_add", "properties", "status", "cancel", "dispose", "review"]);
+    assert_eq!(names, ["run", "offer", "prep", "import", "property_add", "preset_add", "properties", "status", "cancel", "dispose", "review"]);
 }
