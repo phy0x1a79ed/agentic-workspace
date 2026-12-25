@@ -20,6 +20,7 @@ use crate::fleet;
 use crate::gate::Browser;
 use crate::http::{json_body, ApiError, App};
 use crate::page_state::{Page, PageStates};
+use crate::parts::relinked;
 use crate::sites::{address, Site};
 use crate::util::{kept, lock, new_id, now_ms, save};
 
@@ -55,6 +56,23 @@ pub struct Exhibit {
     /// When it was last presented.
     pub at: i64,
     pub source: Source,
+    /// The named rectangles of a picture, which has no place of its own to name them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<Area>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Area {
+    pub id: String,
+    /// Left, top, width and height, as shares of the picture's own.
+    pub at: [f64; 4],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The exhibit, or part of one, that a tap on it opens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -149,6 +167,15 @@ impl Tree {
             self.of_group(&group.id).find(|x| same(&x.title, title))
         });
         found.ok_or_else(|| format!("no exhibit at {place:?}. A place is group/title, and ls with all lists every one"))
+    }
+
+    /// What a link names: an exhibit, or after a `#` one part of it. A title may hold a `#` too, so the whole is tried first.
+    pub fn point(&self, to: &str) -> Result<(&Exhibit, Option<String>), String> {
+        let to = to.replace("%20", " ");
+        self.at(&to).map(|x| (x, None)).or_else(|e| {
+            let (place, part) = to.rsplit_once('#').ok_or(e)?;
+            Ok((self.at(place.trim())?, Some(part.trim().to_string()).filter(|p| !p.is_empty())))
+        })
     }
 
     /// Every exhibit that `place` names: those of a group, or one.
@@ -476,7 +503,7 @@ pub async fn change<T>(app: &App, node: &str, project: &str, scope: &str, plan: 
 fn row(app: &App, browser: &Browser, held: &Held, x: &Exhibit, found: Option<&Found>) -> Value {
     let site = found.and_then(|f| f.site.as_ref());
     json!({
-        "id": x.id, "title": x.title, "group": x.group, "place": held.tree.place(x), "at": x.at,
+        "id": x.id, "title": x.title, "group": x.group, "place": held.tree.place(x), "at": x.at, "parts": x.parts,
         "node": found.map(|f| &f.node), "path": site.map(|s| address(&s.plugin, &s.page)).or_else(|| found.map(|f| f.path.clone())), "site": site.map(|s| s.url(app, browser)), "version": found.map(|f| f.version), "size": found.map(|f| f.size),
         "fresh": found.is_some_and(|f| app.exhibits.fresh(held, x, f.version)),
     })
@@ -507,12 +534,14 @@ async fn one(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id, xi
     let gone = || ApiError::new(404, "gone", "this exhibit is gone");
     let (project, scope) = place_of(&app, &target.node, &target.id).await.map_err(|_| gone())?;
     let held = open(&app, &target.node, &project, Some(&scope)).await.map_err(|e| ApiError::new(502, "node", &e))?;
-    let (held, x) = match held.tree.at(&xid).ok().cloned() {
+    let (held, x) = match held.tree.point(&xid).ok().map(|(x, _)| x.clone()) {
         Some(x) => (held, x),
-        None => anywhere(&app, &target.node, &project, |t| t.at(&xid).ok().cloned()).await.ok_or_else(gone)?,
+        None => anywhere(&app, &target.node, &project, |t| Some(t.point(&xid).ok()?.0.clone())).await.ok_or_else(gone)?,
     };
     let found = locate(&app, &held, [&x.source]).await.remove(0);
-    Ok(Json(row(&app, &browser, &held, &x, found.as_ref())))
+    let mut row = row(&app, &browser, &held, &x, found.as_ref());
+    row["part"] = json!(held.tree.point(&xid).ok().and_then(|(_, part)| part));
+    Ok(Json(row))
 }
 
 #[derive(Deserialize)]
@@ -570,54 +599,16 @@ async fn state_set(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, 
     Ok(Json(json!({})))
 }
 
-const LINK: &str = "](x:";
-
-pub fn has_links(text: &str) -> bool {
-    text.contains(LINK)
-}
-
-/// `text` with the target of every `[…](x:target)` changed. Code stays as written.
-fn relinked(text: &str, change: impl Fn(&str) -> Result<String, String>) -> Result<String, String> {
-    let mut out = String::with_capacity(text.len());
-    let mut fence: Option<&str> = None;
-    for line in text.split_inclusive('\n') {
-        let opens = ["```", "~~~"].into_iter().find(|f| line.trim_start().starts_with(f));
-        if opens.is_some() && (fence.is_none() || fence == opens) {
-            fence = if fence.is_none() { opens } else { None };
-            out.push_str(line);
-            continue;
-        }
-        let mut rest = line;
-        while !rest.is_empty() && fence.is_none() {
-            let ticks = rest.len() - rest.trim_start_matches('`').len();
-            if ticks > 0 {
-                // A code span runs to the next run of as many ticks.
-                let run = &rest[..ticks];
-                let end = rest[ticks..].find(run).map_or(ticks, |n| ticks + n + ticks);
-                out.push_str(&rest[..end]);
-                rest = &rest[end..];
-            } else if let Some(target) = rest.strip_prefix(LINK) {
-                let mut depth = 0;
-                let close = target.char_indices().find(|(_, c)| { depth += match c { '(' => 1, ')' => -1, _ => 0 }; depth < 0 }).map(|(i, _)| i);
-                let close = close.ok_or("a link to an exhibit has no closing )")?;
-                out.push_str(&format!("{LINK}{})", change(target[..close].trim())?));
-                rest = &target[close + 1..];
-            } else {
-                let next = 1 + rest[1..].find(['`', ']']).unwrap_or(rest.len() - 1);
-                out.push_str(&rest[..next]);
-                rest = &rest[next..];
-            }
-        }
-        out.push_str(rest);
-    }
-    Ok(out)
+/// A link's target, after `x:`.
+pub fn address_of(id: &str, part: Option<&str>) -> String {
+    part.map_or(id.into(), |part| format!("{id}#{part}"))
 }
 
 /// `text` with every link to an exhibit by its place made one by its id, which a rename leaves alone.
 pub async fn pinned(app: &App, node: &str, session: &str, text: &str) -> Result<String, String> {
     let (project, scope) = place_of(app, node, session).await?;
     let held = open(app, node, &project, Some(&scope)).await?;
-    relinked(text, |place| held.tree.at(&place.replace("%20", " ")).map(|x| x.id.clone()))
+    relinked(text, |to| held.tree.point(to).map(|(x, part)| address_of(&x.id, part.as_deref())))
 }
 
 pub fn routes() -> Router<Arc<App>> {
@@ -626,23 +617,4 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/session/{node}/{id}/exhibits/seen", post(seen))
         .route("/api/session/{node}/{id}/exhibits/one/{xid}", get(one))
         .route("/api/session/{node}/{id}/exhibits/state/{xid}", get(state_read).post(state_set))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn links_change_outside_code_only() {
-        let up = |t: &str| relinked(t, |p| if p == "no" { Err("gone".into()) } else { Ok(p.to_uppercase()) });
-        for (text, want) in [
-            ("See [the é plot](x:fig/a (2)) and [b](x:b), [c](https://c).", "See [the é plot](x:FIG/A (2)) and [b](x:B), [c](https://c)."),
-            ("`[a](x:a)` [a](x:a) ``[`](x:a)``", "`[a](x:a)` [a](x:A) ``[`](x:a)``"),
-            ("```\n[a](x:a)\n~~~\n```\n[a](x:a)", "```\n[a](x:a)\n~~~\n```\n[a](x:A)"),
-            ("a ` lone tick [a](x:a)\n", "a ` lone tick [a](x:A)\n"),
-        ] {
-            assert_eq!(up(text).unwrap(), want);
-        }
-        assert!(up("[a](x:no)").is_err() && up("[a](x:open").is_err());
-    }
 }

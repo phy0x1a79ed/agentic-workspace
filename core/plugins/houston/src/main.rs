@@ -21,6 +21,7 @@ mod live;
 mod models;
 mod notes;
 mod page_state;
+mod parts;
 mod seats;
 mod services;
 mod sessions;

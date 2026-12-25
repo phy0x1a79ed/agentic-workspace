@@ -25,6 +25,7 @@ use serde_json::{json, Value};
 
 use crate::fleet::CallError;
 use crate::http::{ApiError, App};
+use crate::parts;
 
 const TOOL: &str = "houston-node";
 const CALL: Duration = Duration::from_secs(30);
@@ -250,9 +251,6 @@ static SEAL: LazyLock<String> = LazyLock::new(|| {
 
 /// The addresses in an HTML or SVG page that [`SEAL`] refuses. It sees what the markup names, and not what a script loads.
 pub fn refused(page: &str) -> Vec<String> {
-    static HIDDEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<!--.*?-->|(<script\b[^>]*>).*?</script>").expect("valid regex"));
-    static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?is)<([a-z]+)\b((?:"[^"]*"|'[^']*'|[^>"'])*)>"#).expect("valid regex"));
-    static ATTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?is)(?:^|[\s"'])([a-z:]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))"#).expect("valid regex"));
     static STYLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<style\b[^>]*>(.*?)</style>").expect("valid regex"));
     static CSS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)(?:@import\s+(?:url\()?|url\()\s*["']?([^"')\s;]+)"#).expect("valid regex"));
     let inside = |url: &str| ["data:", "blob:", "#", "about:"].iter().any(|p| url.get(..p.len()).is_some_and(|u| u.eq_ignore_ascii_case(p)));
@@ -267,13 +265,12 @@ pub fn refused(page: &str) -> Vec<String> {
             found.insert(url.to_string());
         }
     };
-    let page = HIDDEN.replace_all(page, "$1");
+    let page = parts::markup(page);
     let mut css: Vec<String> = STYLE.captures_iter(&page).map(|c| c[1].to_string()).collect();
-    for tag in TAG.captures_iter(&page) {
-        let attrs: Vec<(String, &str)> = ATTR.captures_iter(tag.get(2).map_or("", |m| m.as_str())).map(|a| (a[1].to_ascii_lowercase(), a.get(2).or(a.get(3)).or(a.get(4)).map_or("", |m| m.as_str()))).collect();
-        let get = |name: &str| attrs.iter().find(|(n, _)| n == name).map(|(_, v)| *v);
+    for tag in parts::tags(&page).filter(|t| !t.closes) {
+        let get = |name: &str| tag.get(name);
         css.extend(get("style").map(str::to_string));
-        let (names, code): (&[&str], bool) = match tag[1].to_ascii_lowercase().as_str() {
+        let (names, code): (&[&str], bool) = match tag.name.as_str() {
             "script" => (&["src", "href", "xlink:href"], true),
             "link" if get("rel").is_some_and(|r| r.to_ascii_lowercase().contains("stylesheet")) => (&["href"], true),
             "img" | "video" | "audio" | "source" | "track" | "iframe" | "embed" | "input" => (&["src", "poster"], false),

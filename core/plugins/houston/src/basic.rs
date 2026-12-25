@@ -12,6 +12,7 @@ use crate::exhibits;
 use crate::events::{Events, Kind, New, Patch};
 use crate::handover::{self, How};
 use crate::http::App;
+use crate::parts;
 
 pub const TOOL: &str = "basic";
 
@@ -162,7 +163,7 @@ Returns that session's last journal, its open tasks and the end of its chat as t
         service.verb(TOOL, name, description, params, move |mut call: Call| {
             let (events, app) = (events.clone(), app.clone());
             async move {
-                if let Some(text) = text(&call.args, "text").filter(|t| exhibits::has_links(t)) {
+                if let Some(text) = text(&call.args, "text").filter(|t| parts::has_links(t)) {
                     let (node, session, _) = match caller(&call) {
                         Ok(who) => who,
                         Err(refused) => return Ok(refused),
