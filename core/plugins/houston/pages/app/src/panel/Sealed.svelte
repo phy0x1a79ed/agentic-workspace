@@ -34,7 +34,7 @@
 </script>
 
 <svelte:window onmessage={heard} />
-<iframe {src} {title} name="houston" sandbox="allow-scripts" bind:this={frame} onload={() => { ready = false; queueMicrotask(() => (ready = true)); }}></iframe>
+<iframe {src} {title} name="houston" sandbox="allow-scripts" allow="clipboard-write" bind:this={frame} onload={() => { ready = false; queueMicrotask(() => (ready = true)); }}></iframe>
 
 <style>
   iframe { display: block; width: 100%; height: 100%; border: 0; background: #fff; color-scheme: light; }

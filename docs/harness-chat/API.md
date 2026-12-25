@@ -173,6 +173,7 @@ Write a page that works as a site:
 - Start a worker from a `blob:` address.
 - Put a still picture for the gallery at `preview.png`.
 - Draw WebGL with `preserveDrawingBuffer`, or a comment on the canvas carries an empty picture.
+- A button may copy with `navigator.clipboard.writeText`. A frame inside the site needs `allow="clipboard-write"` for it. Do not rely on reading the clipboard.
 - Load large files with a plain `fetch` from the page. Houston answers it from the browser's cache once the server confirms that the file is unchanged. Chrome keeps no other file of a sealed frame between two opens, such as a script, an `<img>`, a file that a worker loads, or a `fetch` with headers of its own.
 
 **WARNING** The ticket is a key. Keep it out of every log. The TLS front, `/etc/awm/houston-tls/nginx.conf` on mizar, gives `/live/` no error log for this reason. It also allows bodies of 65 MB, just over Houston's own limit.
