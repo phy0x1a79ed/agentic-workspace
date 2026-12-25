@@ -127,6 +127,7 @@ Child of `node-prep`, which closes with it.
 - One sentence in the workspace `AGENTS.md`, in the MCP tools list of tools that change how you work: use `outsource` for heavy compute (over about 10 minutes or 4 cores) and load the `outsource` skill.
 - An `outsource` skill holds the how: absolute paths, each repo as its own material, the `.env` material, typed materials and the vocabulary, `prep` before a batch, `import` after a self-run transfer, `to`, and worked examples.
 - No hook.
+- Superseded on mizar by `default` (2026-12-25).
 
 **Landed.** Written at the end, with the deploy, once the verbs settle. The skill must reach every node agents run on (altair included).
 
@@ -217,8 +218,8 @@ Child of `node-prep`, which closes with it.
 
 | level | providers | description |
 |---|---|---|
-| 0 | mizar, capella, lyra, alcor, deneb | Any job, research or not, on Tony's own machines. |
-| 1 | altair, sockeye | Research, including chasing ideas, on general research accelerators (lab and UBC). |
+| 0 | mizar, capella, lyra, alcor, deneb, and altair since `default` | Any job, research or not, on Tony's own machines. |
+| 1 | sockeye | Research, including chasing ideas, on general research accelerators (lab and UBC). |
 | 2 | fir, nibi, trillium | The lab's academic research on DRAC HPCs, allocated or opportunistic. |
 
 The descriptions go in the offer verb's schema and the outsource skill. shogun stops hosting a provider.
@@ -349,3 +350,51 @@ The descriptions go in the offer verb's schema and the outsource skill. shogun s
 **Design.** The acceptance is mcp-tool-curation's: the all-plugin rebuild, offered from mizar at clearance 1 with no `to`, settles and spreads over altair, capella and sockeye. Add these checks: a clearance-0 offer never reaches sockeye or the DRAC clusters and lands on a home node; capella and lyra still bid; a job that exits non-zero comes back as its result.
 
 **Landed.** Handed to awm/mcp-tool-curation.
+
+## default (2026-12-25)
+
+**Question.** Why do agents send heavy work over ssh, and what makes the market the default?
+
+**Found.** altair refused every job at the default clearance. capella did not offer its GPU. A small job took more typing than ssh, and its output did not come back. The rule sent small jobs to the local machine, so they piled up on mizar.
+
+**Tony.** "What's already installed shouldn't be their concern? ... We should think about inherent portability"; "ok, as long as we can set the altair clearnance back to 1 later".
+
+**Design.**
+- On mizar, anything heavier than a quick check goes to the market. This replaces the threshold in `discovery` there. Other nodes keep it.
+- altair's own provider sits at clearance 0, which changes the table in `gate`. sockeye stays at 1 and the DRAC clusters at 2. To go back, set `clearance = 1` for altair in its `~/.outsource/provider.toml` and run `awm gateway reload --restart '["outsource"]'` there. The verb and skill texts name no level for altair, so they hold either way.
+- `run` posts, waits and prints. It waits 45 s, to stay inside the 60 s that Codex is thought to give a tool call. Nobody measured that limit. It builds the same job as `offer`.
+- Every settled job carries its exit code and the end of its log.
+- A refusal starts with the one change that would admit the job. The market suggests a change only when it is enough by itself.
+
+**Landed.** Release 70c34c73.
+
+## images (2026-12-25)
+
+**Question.** How does a job run the same on any machine?
+
+**Found.** Agents called programs staged on one machine by full path. Each `.env` file got its own copy of an image, stored twice, never checked and never deleted. A corrupt image on sockeye failed every job that used it.
+
+**Tony.** On listing what a provider has installed: rejected for portability. On trying the job before its turn: "Check the environment only".
+
+**Design.**
+- A job carries its environment as a container image. Providers never list installed programs.
+- An image's identity is its container line, so every project shares one copy per provider. The cost is that a moving tag keeps the first image pulled, so the skill asks for fixed versions.
+- The provider pulls the image and starts `bash` in it when it wins the job, before the job waits for room or enters a Slurm queue. The job's own command never runs early, so it runs once.
+- A failed pull is the job's result, as in `retry-reliability`. The job does not move to another provider.
+- Ready images have names in the market vocabulary. Their recipes are in `images/`, and `images/publish.sh` builds, tests, publishes and names one. They are public, so they hold open-source programs only.
+
+**Landed.** Release 70c34c73.
+
+## shared-hosts (2026-12-25)
+
+**Question.** How can mizar, alcor and capella's GPU take jobs without harm to what else runs there?
+
+**Tony.** "mizar should be able to run containers"; on alcor: "A capped space under a separate user".
+
+**Design.**
+- mizar offers 2 of its 4 cores. The sessions keep the rest.
+- alcor runs jobs as their own user in a slice of 2 cores and 4 GB, on a 15 GB disk area, with no view of Tony's files, awm's keys, the LAN or the tailnet. The stock services go first. `core/plugins/outsource/capped-space/setup.sh` builds it. `isolated = true` makes the provider copy inputs, because the job user cannot follow a link out of the space.
+- capella offers its GPU. Its GPU jobs run through the lock that its other GPU work uses. `wrap` therefore holds one command per resource, and a job takes the wraps of the resources it counts. Every job counts `cpus`.
+- **CAUTION** On WSL, `--nv` alone finds no GPU. capella's `apptainer_flags` binds `/usr/lib/wsl` and sets `LD_LIBRARY_PATH`.
+
+**Landed.** Release 70c34c73. The settings are in each node's hand-kept `~/.outsource/provider.toml`.

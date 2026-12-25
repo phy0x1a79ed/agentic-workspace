@@ -6,7 +6,7 @@
 
 ## Current
 
-Every handed-over topic is built on feat/outsource (A0 36b2ad68, A2 11cf512f) and goes live with the curation cutover. The acceptance run (curation `verify`) follows the cutover.
+Outsource is the default for heavy work since release 70c34c73 (2026-12-25): see `default` and the sections after it in `DECISIONS.md`.
 
 ## Waiting on the user
 
@@ -24,6 +24,8 @@ Every handed-over topic is built on feat/outsource (A0 36b2ad68, A2 11cf512f) an
 
 ## Stack
 
+- `drac-containers`: whether the login nodes of fir, nibi and trillium may start a container. A pull there now starts `bash` in the image, so a login node that refuses it fails every container job. Run one small container job at each when it is signed in.
+- `image-names-everywhere`: `prep` and `.env` files take no ready-image name, only `run` and `offer` do.
 - `t14-left`: nibi run stats; nf-outsource shared compile (entry accepts the transform shape, or a shared crate) and a time field.
 - `deploy`: "I just meant to now apply these changes and try it for real". Shipped release dbec46b1 (2026-11-22); nodes migrated to ~/.outsource; capella refreshed by the rollout but not migrated (still ~/.baitan); lyra asleep. Live check passed. First real job (solver build, rust-musl .env, no `to`) got NoBids: only altair has apptainer and it declines "no source for input": providers pull, and no node can reach mizar. Tony chose push-along-edges (b) over authorizing keys. Release 2 = dex-poc merge + push + provider-fit, then rerun the solver build. Leftover: refresh-pins.sh exited 0 on a cargo --locked failure; market gives up redialing a link whose binary is missing during rollout; e2e `far` needs ssh in the build container.
   Release 2 d45d926d (dex-poc merge e2aba1b1, push 7c56bf47, fit 04445929). Real job 1 SETTLED 2026-11-22 20:59: altair won (49 s bid vs capella 169 s; 4 nodes declined on cpus), wall 60 s, cpu 81 s, rss 412 MB, binary back on mizar. First attempt broke: protocol built inside the staged repo (skill now says outputs go in the work dir, ee1c3d94). altair now hosts fir + sockeye ([[cluster]], routes); nibi/trillium need a Duo master. mizar has no cluster masters. Instance size reported 107 MB for one 1.3 MB file (whole target dir?).
