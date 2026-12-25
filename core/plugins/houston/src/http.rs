@@ -21,7 +21,6 @@ use crate::drafts::{Draft, Drafts};
 use crate::events::{self, Entry, Events, Kind, State as Closed};
 use crate::exhibits::{self, Exhibits};
 use crate::files;
-use crate::fixes::{self, Fixes};
 use crate::fleet::Fleet;
 use crate::gate::{Browser, Gate, Refusal, SUBJECT};
 use crate::handover;
@@ -82,7 +81,6 @@ pub struct App {
     pub seats: Seats,
     pub exhibits: Exhibits,
     pub comments: Comments,
-    pub fixes: Fixes,
     pub sites: Sites,
 }
 
@@ -658,7 +656,6 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(files::routes())
         .merge(exhibits::routes())
         .merge(comments::routes())
-        .merge(fixes::routes())
         .route("/api/term/{node}", get(term::upgrade))
         .route("/api/term/{node}/shell", get(term::running).post(term::end_shell))
         .route("/api/voice", get(voice::upgrade))
@@ -718,7 +715,6 @@ pub mod tests {
             seats: Default::default(),
             exhibits: Exhibits::open(state.path()),
             comments: Comments::open(state.path()),
-            fixes: Fixes::open(state.path()),
             sites: Sites::new(state.path(), Box::new(|project, _| project == "secret")),
             fleet,
         });
