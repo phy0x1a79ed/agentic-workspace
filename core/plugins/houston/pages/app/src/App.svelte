@@ -103,8 +103,7 @@
 <svelte:window onpointermove={nearing} onclick={(e) => { const a = linkOf(e); if (a) void app.openExhibit(a.dataset.x!); }} onpointerover={(e) => { if (e.pointerType === 'mouse') void named(linkOf(e)); }} onkeydown={(e) => {
   if (e.key !== 'Escape' || e.defaultPrevented) return;
   if (app.stage && saying && panel.contains(document.activeElement)) say(false);
-  else if (app.subs.length) app.pop();
-  else if (!app.desk && app.view) app.show('');
+  else app.escape();
 }} />
 
 <div id="frame" class:desk={app.desk} class:slim={app.desk && app.slim} class:fresh={app.fresh} class:shell={app.tty && !app.isMachine} class:shell2={app.tty} class:under={!chatShown} class:stage={app.stage} class:saying

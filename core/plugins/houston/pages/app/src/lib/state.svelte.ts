@@ -419,6 +419,13 @@ class App {
   }
 
   pop(): void { this.subs = this.subs.slice(0, -1); }
+  /** Esc closes what lies on top. An exhibit stays open: its own page may use the key, and only Back closes it. */
+  escape(): void {
+    if (this.picking || this.listing) this.picking = this.listing = false;
+    else if (this.sub?.kind === 'exhibit') return;
+    else if (this.subs.length) this.pop();
+    else if (!this.desk && this.view) this.show('');
+  }
 
   openFresh(opts: { on?: string; parent?: App['parent'] } = {}): void {
     if (opts.on) this.choice.node = opts.on;
