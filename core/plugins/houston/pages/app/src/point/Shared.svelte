@@ -21,7 +21,7 @@
     if (app.home && !app.selected && shot.screen?.open.session) location.hash = shot.screen.open.address;
     // Android's back button closes this first.
     const back = 'CloseWatcher' in window ? new (window as unknown as { CloseWatcher: new () => { onclose: () => void; destroy(): void } }).CloseWatcher() : null;
-    if (back) back.onclose = drop;
+    if (back) back.onclose = () => drop();
     return () => { back?.destroy(); URL.revokeObjectURL(url); };
   });
 
@@ -36,16 +36,11 @@
   function move(e: PointerEvent) { if (e.pointerId === finger) strokes = [...strokes.slice(0, -1), [...strokes.at(-1)!, place(e)]]; }
   function up(e: PointerEvent) { if (e.pointerId === finger) finger = -1; }
 
-  async function send(text: string, dictated: boolean) {
-    await app.api.addComment({ text, dictated, ...commentOn({ ...shot, strokes }, img) });
-    strokes = [];
-    return 'Sent to Houston support';
-  }
-  function drop() {
+  function drop(sent = false) {
     const held = { ...shot, strokes, words };
     void dropShared();
     onclose();
-    if (strokes.length || words.trim()) app.toast('Screenshot dropped', () => onundo(held));
+    if (!sent && (strokes.length || words.trim())) app.toast('Screenshot dropped', () => onundo(held));
   }
 </script>
 
@@ -60,7 +55,7 @@
     </div>
     {#if strokes.length}<button onclick={() => (strokes = strokes.slice(0, -1))}>Undo</button>{/if}
   </div>
-  <Comment quote={strokes.length ? 'The spot you marked' : 'Draw on the picture to show where'} {send} bind:words onclose={drop} />
+  <Comment quote={strokes.length ? 'The spot you marked' : 'Draw on the picture to show where'} about={() => commentOn({ ...shot, strokes }, img)} bind:words onclose={drop} />
 </div>
 
 <style>

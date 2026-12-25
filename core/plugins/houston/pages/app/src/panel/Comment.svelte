@@ -2,17 +2,18 @@
   import { onMount } from 'svelte';
   import { problem } from '../lib/api';
   import { app } from '../lib/state.svelte';
+  import type { NewComment } from '../lib/types';
   import { Recording } from '../lib/voice';
   import Icon from '../ui/Icon.svelte';
 
-  /** The words for the agent about one spot, typed or dictated: a pop-up beside the spot on a wide screen, a bar at the bottom on a phone. It takes the focus when it has a spot. `send` gives what to tell the person. */
-  let { quote, at, send, words = $bindable(''), onclose }: { quote: string; at?: [number, number]; send: (words: string, dictated: boolean) => Promise<string>; words?: string; onclose: () => void } = $props();
+  /** The words for the agent about one spot, typed or dictated: a pop-up beside the spot on a wide screen, a bar at the bottom on a phone. It takes the focus when it has a spot. `about` gives what the comment is on. */
+  let { quote, at, about, words = $bindable(''), onclose }: { quote: string; at?: [number, number]; about: () => Omit<NewComment, 'text' | 'dictated'>; words?: string; onclose: (sent: boolean) => void } = $props();
   let busy = $state(false);
   let field: HTMLTextAreaElement, box: HTMLElement;
   let [wide, high] = $state([0, 0]);
   const EDGE = 12, OFF = 22;
-  const left = $derived(Math.max(EDGE, Math.min(innerWidth - wide - EDGE, (at?.[0] ?? 0) - 24)));
-  const y = $derived(at?.[1] ?? innerHeight);
+  const [x, y] = $derived(at ?? [0, innerHeight]);
+  const left = $derived(Math.max(EDGE, Math.min(innerWidth - wide - EDGE, x - 24)));
   const top = $derived(y + OFF + high + EDGE <= innerHeight ? y + OFF : Math.max(EDGE, y - OFF - high));
   // The top layer keeps the pop-up over the floating chat.
   onMount(() => { if (app.desk) box.showPopover(); return () => { gone = true; rec?.cancel(); }; });
@@ -39,21 +40,22 @@
     if (busy || hearing || !words.trim()) return;
     busy = true;
     try {
-      app.toast(await send(words, dictated));
+      const { to, waits } = await app.api.addComment({ ...about(), text: words, dictated });
+      app.toast(waits ? 'Kept. It goes to the agent once you answer the plan.' : to.chat ? 'Sent to the chat' : 'Sent to Houston support');
       words = '';
-      onclose();
+      onclose(true);
     } catch (e) { app.toast(`Not sent: ${problem(e)}`); }
     busy = false;
   }
   function key(e: KeyboardEvent) {
     if (e.isComposing) return;
-    if (e.key === 'Escape') { e.preventDefault(); onclose(); }
+    if (e.key === 'Escape') { e.preventDefault(); onclose(false); }
     if (e.key === 'Enter' && !e.shiftKey && app.desk) { e.preventDefault(); void go(); }
   }
 </script>
 
 <div class="cm" class:pop={app.desk} popover={app.desk ? 'manual' : undefined} role="dialog" aria-label="Comment" bind:this={box} bind:offsetWidth={wide} bind:offsetHeight={high} style:left={app.desk ? `${left}px` : undefined} style:top={app.desk ? `${top}px` : undefined}>
-  <div class="qt"><q>{quote}</q><button aria-label="Close the comment" onclick={onclose}><Icon name="x" /></button></div>
+  <div class="qt"><q>{quote}</q><button aria-label="Close the comment" onclick={() => onclose(false)}><Icon name="x" /></button></div>
   <div class="own"><textarea rows="1" bind:this={field} bind:value={words} readonly={hearing} placeholder={hearing ? 'Listening' : 'Comment'} aria-label="Comment" onkeydown={key}></textarea><button class="ic" class:rec={hearing} aria-pressed={hearing} aria-label={hearing ? 'Stop recording' : 'Dictate'} onclick={mic}><Icon name={hearing ? 'stop' : 'mic'} /></button>{#if words.trim() && !hearing}<button class="go" disabled={busy} onclick={go}>Send</button>{/if}</div>
 </div>
 

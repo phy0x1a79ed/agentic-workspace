@@ -200,8 +200,8 @@ export interface Pick { quote: string; spot: Record<string, unknown>; picture?: 
 export interface CommentFile { chat: Selected; exhibit?: string; title: string; path: string }
 /** A comment on its way: on a file, or else on Houston itself. */
 export type NewComment = Pick & { text: string; dictated: boolean; file?: CommentFile };
-/** A person's comment, and where it stands. One with no chat went to Houston support. */
-export interface CommentEntry { id: string; at: number; changed_at: number; chat: Selected | null; on: string; text: string; quote: string; picture: boolean; stage: 'sent' | 'fixing' | 'live' | 'waiting' | 'done'; note: string; delivered: boolean }
+/** A person's comment, and where it stands. It goes to the chat it was made in, or to Houston's support seat. */
+export interface CommentEntry { id: string; at: number; changed_at: number; to: { chat: Selected; seat?: undefined } | { seat: string; chat?: undefined }; on: string; text: string; quote: string; picture: boolean; stage: 'sent' | 'fixing' | 'live' | 'waiting' | 'done'; note: string; delivered: boolean }
 
 // --- Systems ---------------------------------------------------------------------------------
 

@@ -8,17 +8,16 @@
   import List from './List.svelte';
   import Shared from './Shared.svelte';
   import { OWN, pointAt, type Point } from './point';
-  import { forget, record } from './screens';
-  import { dropShared, takeShared, type Shot } from './shared';
+  import { record } from './screens';
+  import { takeShared, type Shot } from './shared';
 
   /** Comments on Houston itself, and the list of all comments. On a wide screen, Alt and a click opens one, and so does the button in the corner: click it, then the spot. On a phone, a screenshot shared to Houston opens one. */
   let point = $state.raw<Point | null>(null);
   let words = $state('');
   let comments = $state.raw<CommentEntry[]>([]);
-  let seat = $state('');
 
   async function load() {
-    try { ({ comments, seat } = await app.api.comments()); app.due = comments.filter((c) => c.stage === 'live' || c.stage === 'waiting').length; } catch { /* the next push or opening reads it again */ }
+    try { ({ comments } = await app.api.comments()); app.due = comments.filter((c) => c.stage === 'live' || c.stage === 'waiting').length; } catch { /* the next push or opening reads it again */ }
   }
   onMount(() => {
     void load();
@@ -27,7 +26,6 @@
 
   let shot = $state.raw<Shot | null>(null);
   onMount(() => {
-    app.api.forget = () => Promise.all([forget(), dropShared()]);
     navigator.serviceWorker?.register('./sw.js').catch((e) => console.error(e));
     void takeShared().then((s) => {
       shot = s;
@@ -35,22 +33,17 @@
       history.replaceState(history.state, '', location.pathname + location.hash);
       if (!s) app.toast('The picture did not arrive. Share it again.');
     });
-    return record();
   });
+  $effect(() => (app.desk ? undefined : record()));
 
   function open(x: number, y: number) {
     app.picking = false;
     point = pointAt(x, y);
     if (!point) app.toast('Nothing to comment on there');
   }
-  async function send(text: string, dictated: boolean) {
-    const { quote, spot } = point!;
-    await app.api.addComment({ text, dictated, quote, spot });
-    return 'Sent to Houston support';
-  }
 
-  /** A file or an exhibit takes comments of its own, which go to the chat. */
-  const others = (e: Element) => !!e.closest(`${OWN},.cm`) || ((app.sub?.kind === 'exhibit' || app.sub?.kind === 'file') && !!e.closest('#sub') && !e.closest('#sub > .r1'));
+  /** What takes the presses on it itself, as a file or an exhibit does, has `data-spots`. */
+  const others = (e: Element) => !!e.closest(`${OWN},[data-spots]`);
   let used = false;
   /** With Alt held or while picking, nothing under the pointer hears the press. */
   function alt(e: MouseEvent) {
@@ -95,11 +88,11 @@
 
 {#if point}
   <div class="ptl ring" style:left="{point.rect.left}px" style:top="{point.rect.top}px" style:width="{point.rect.width}px" style:height="{point.rect.height}px"></div>
-  <div class="ptl low"><Comment quote={point.quote} at={point.at} {send} bind:words onclose={() => (point = null)} /></div>
+  <div class="ptl low"><Comment quote={point.quote} at={point.at} about={() => ({ quote: point!.quote, spot: point!.spot })} bind:words onclose={() => (point = null)} /></div>
 {/if}
 {#if shot}<Shared {shot} onclose={() => (shot = null)} onundo={(s) => (shot = s)} />{/if}
 {#if app.note && !app.desk && (shot || app.listing)}<div class="ptl said" role="status">{app.note.text}</div>{/if}
-{#if app.listing}<List {comments} {seat} changed={load} onclose={() => (app.listing = false)} />{/if}
+{#if app.listing}<List {comments} changed={load} onclose={() => (app.listing = false)} />{/if}
 {#if app.desk}<div class="ptl corner" class:near={near || app.picking}><button class:on={app.picking} aria-pressed={app.picking} aria-label="Comment on a spot" title="Comment on a spot. Alt and a click does it too" onclick={pick}><Icon name="spot" /></button></div>{/if}
 
 <style>

@@ -43,11 +43,13 @@ export class Api {
     return this.request('GET', '/api/me');
   }
 
-  /** Clears what a part of the page keeps in the browser. */
-  forget?: () => Promise<unknown>;
+  /** Also clears the databases and caches of the page, which can hold what a chat showed. */
   async signOut(): Promise<void> {
     await this.request('POST', '/api/signout', {});
-    await this.forget?.().catch(() => {});
+    try {
+      for (const { name } of await indexedDB.databases()) indexedDB.deleteDatabase(name!);
+      for (const name of await caches.keys()) await caches.delete(name);
+    } catch (e) { console.error(e); }
     location.replace('/signed-out');
   }
 
@@ -166,7 +168,7 @@ export class Api {
     return this.request('POST', `${this.sessionPath(node, id)}/exhibits/seen`, { id: exhibit, version });
   }
 
-  comments(): Promise<{ comments: CommentEntry[]; seat: string }> { return this.request('GET', '/api/comments'); }
+  comments(): Promise<{ comments: CommentEntry[] }> { return this.request('GET', '/api/comments'); }
   /** `waits` says that Houston holds the comment until the session's plan is answered. */
   addComment(c: NewComment): Promise<CommentEntry & { waits: boolean }> { return this.request('POST', '/api/comments', c); }
   answerComment(id: string, answer: { good: true } | { text: string }): Promise<CommentEntry> { return this.request('POST', `/api/comments/${encodeURIComponent(id)}`, answer); }

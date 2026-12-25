@@ -55,7 +55,7 @@
         </small>
       </div>
       {#if work?.can_stop && work.state === 'running'}<button class="halt" class:sure onclick={stop}>{sure ? 'Confirm' : 'Stop'}</button>{/if}
-      {#if file && (exhibit?.site || kindOf(file.path) === 'page')}<button class="rd ptl" class:lit={app.picking} aria-pressed={app.picking} aria-label="Comment on a spot" title="Comment on a spot. Alt and a click does it too" onclick={() => (app.picking = !app.picking)}><Icon name="spot" /></button>{/if}
+      {#if file && (exhibit?.site || kindOf(file.path) === 'page')}<button class="rd" data-spots class:lit={app.picking} aria-pressed={app.picking} aria-label="Comment on a spot" title="Comment on a spot. Alt and a click does it too" onclick={() => (app.picking = !app.picking)}><Icon name="spot" /></button>{/if}
       {#if file && !exhibit?.site}<a class="rd" href={app.api.rawUrl(file.node, file.path, true)} download={basename(file.path)} aria-label="Download"><Icon name="download" /></a>{/if}
     </div>
     {#key sub}

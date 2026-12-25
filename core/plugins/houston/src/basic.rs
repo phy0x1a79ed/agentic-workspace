@@ -1,7 +1,9 @@
 //! The tool `basic`: what an agent calls to put something in front of Tony in Houston (docs/harness-chat/API.md § The tool `basic`).
 //! An entry belongs to the calling session, so every verb refuses a call that names none.
 
+use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use awm_plugin_sdk::ids::SessionId;
 use awm_plugin_sdk::{Call, Service, VerbError};
@@ -12,6 +14,7 @@ use crate::exhibits;
 use crate::events::{Events, Kind, New, Patch};
 use crate::handover::{self, How};
 use crate::http::App;
+use crate::util;
 
 pub const TOOL: &str = "basic";
 
@@ -27,6 +30,29 @@ pub fn refusal(why: impl Into<String>) -> Value {
 pub fn caller(call: &Call) -> Result<(String, String, String), Value> {
     let session = call.caller_session().ok_or_else(|| refusal("this verb is for a running session: no calling session"))?;
     Ok((call.caller_node().to_string(), session.to_string(), call.caller.name.clone().unwrap_or_default()))
+}
+
+/// The node and id of the calling session, when Tony trusts it.
+pub fn trusted(call: &Call, otherwise: &str) -> Result<(String, String), String> {
+    let (node, session, _) = caller(call).map_err(|e| util::refusal(&e, "refused"))?;
+    call.trusted().then_some((node, session)).ok_or_else(|| otherwise.to_string())
+}
+
+/// Add the verbs of `tool`, each with its name, description and parameters, that `run` answers.
+pub fn for_sessions<F>(service: Service, app: Arc<App>, tool: &str, timeout: Duration, verbs: impl IntoIterator<Item = (&'static str, impl AsRef<str>, Value)>, run: fn(&'static str, Arc<App>, Call) -> F) -> Service
+where
+    F: Future<Output = Result<Value, String>> + Send + 'static,
+{
+    verbs.into_iter().fold(service, |service, (name, about, params)| {
+        let app = app.clone();
+        service
+            .verb(tool, name, about.as_ref(), params, move |call: Call| {
+                let app = app.clone();
+                // Its own task drops the caller's identity: Houston has checked it, and asks the mesh as itself.
+                async move { tokio::spawn(run(name, app, call)).await.map(|done| done.unwrap_or_else(refusal)).map_err(|e| VerbError::runtime(e.to_string())) }
+            })
+            .timeout(timeout)
+    })
 }
 
 pub fn text(args: &Value, key: &str) -> Option<String> {

@@ -6,7 +6,7 @@ use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use awm_plugin_sdk::{Call, Service, VerbError};
+use awm_plugin_sdk::{Call, Service};
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::HeaderMap;
@@ -17,12 +17,12 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::basic::{caller, p, refusal, text};
+use crate::basic::{for_sessions, p, trusted};
 use crate::exhibits::on_node;
 use crate::files::{image_type, piece_args, PIECE};
 use crate::http::{deliver, json_body, ApiError, App};
 use crate::notes::{self, Note};
-use crate::util::{self, cut, kept, lock, new_id, now_ms, safe, save};
+use crate::util::{cut, kept, lock, new_id, now_ms, safe, save, text};
 
 const TOOL: &str = "comments";
 const TIMEOUT: Duration = Duration::from_secs(90);
@@ -53,13 +53,22 @@ struct Chat {
     id: String,
 }
 
+/// Where a comment goes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum To {
+    /// The chat that it was made in.
+    Chat(Chat),
+    /// The support seat.
+    Seat(String),
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Comment {
     id: String,
     at: i64,
     changed_at: i64,
-    /// The chat that it goes to. None: the support seat.
-    chat: Option<Chat>,
+    to: To,
     /// The title of the exhibit, or Houston.
     on: String,
     text: String,
@@ -76,7 +85,7 @@ struct Comment {
 impl Comment {
     fn shown(&self) -> Value {
         json!({
-            "id": self.id, "at": self.at, "changed_at": self.changed_at, "chat": self.chat, "on": self.on, "text": self.text, "quote": self.quote,
+            "id": self.id, "at": self.at, "changed_at": self.changed_at, "to": self.to, "on": self.on, "text": self.text, "quote": self.quote,
             "picture": self.picture.is_some(), "stage": self.stage, "note": self.note, "delivered": self.outbox.is_empty(),
         })
     }
@@ -93,7 +102,7 @@ pub struct Comments {
 impl Comments {
     pub fn open(state: &FsPath) -> Comments {
         let file = state.join("comments.json");
-        Comments { all: Mutex::new(kept(&file)), file, pictures: state.join("patches"), sending: Default::default() }
+        Comments { all: Mutex::new(kept(&file)), file, pictures: state.join("pictures"), sending: Default::default() }
     }
 
     /// Whether a message waits to go out.
@@ -148,31 +157,27 @@ fn changed(app: &App) {
 }
 
 /// A message would end a plan that waits for its answer, so it goes when the plan has one.
-fn held(app: &App, chat: Option<&Chat>) -> bool {
-    chat.is_some_and(|c| app.events.plan_waits(&c.node, &c.id))
+fn held(app: &App, to: &To) -> bool {
+    matches!(to, To::Chat(c) if app.events.plan_waits(&c.node, &c.id))
 }
 
-async fn hand(app: &App, chat: Option<&Chat>, message: &str) -> Result<(), ApiError> {
-    match chat {
-        Some(c) => deliver(app, &app.target(&c.node, &c.id)?, message).await,
-        None => app.seats.post(app, &app.settings.support_seat, message).await.map(drop),
+async fn hand(app: &App, to: &To, message: &str) -> Result<(), ApiError> {
+    match to {
+        To::Chat(c) => deliver(app, &app.target(&c.node, &c.id)?, message).await,
+        To::Seat(seat) => app.seats.post(app, seat, message).await.map(drop),
     }
 }
 
 /// Hand each agent what waits for it, oldest first, until it refuses one.
 pub async fn release(app: &App) {
     let Ok(_sending) = app.comments.sending.try_lock() else { return };
-    let mut shut: Vec<Option<Chat>> = vec![];
+    let mut shut: Vec<To> = vec![];
     loop {
-        let next = lock(&app.comments.all).iter().filter(|c| !shut.contains(&c.chat)).find_map(|c| Some((c.id.clone(), c.chat.clone(), c.outbox.first()?.clone())));
-        let Some((id, chat, message)) = next else { return };
-        if held(app, chat.as_ref()) {
-            shut.push(chat);
-            continue;
-        }
-        if let Err(e) = hand(app, chat.as_ref(), &message).await {
+        let next = lock(&app.comments.all).iter().find(|c| !c.outbox.is_empty() && !shut.contains(&c.to) && !held(app, &c.to)).map(|c| (c.id.clone(), c.to.clone(), c.outbox[0].clone()));
+        let Some((id, to, message)) = next else { return };
+        if let Err(e) = hand(app, &to, &message).await {
             tracing::warn!("houston: comment {id} waits on: {}", e.detail());
-            shut.push(chat);
+            shut.push(to);
             continue;
         }
         // Tony may have closed it meanwhile, which empties the outbox.
@@ -227,7 +232,7 @@ struct New {
 
 async fn add(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Result<Json<Value>, ApiError> {
     app.own_page(&headers)?;
-    let New { text, dictated, file, quote, mut spot, picture } = json_body(&headers, &body)?;
+    let New { text, dictated, file, quote, spot, picture } = json_body(&headers, &body)?;
     let text = words(&text)?.to_string();
     let exhibit = file.as_ref().and_then(|f| f.exhibit.as_deref());
     if !spot.is_object() || spot.to_string().len() > SPOT_MAX || exhibit.is_some_and(|x| !safe(x, "", 16)) {
@@ -241,22 +246,18 @@ async fn add(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Re
     let on = file.as_ref().map_or_else(|| "Houston".to_string(), |f| plain(&f.title));
     let name = exhibit.map_or_else(|| on.clone(), |x| format!("[{on}](x:{x})"));
     let quoted = if quote.is_empty() { name } else { format!("{name}: {quote}") };
-    let told = match &file {
-        Some(f) => json!({"id": id, "exhibit": f.exhibit, "title": f.title, "path": f.path, "picture": picture.is_some(), "spot": spot}),
-        None => {
-            spot["id"] = json!(id);
-            spot["picture"] = json!(picture.is_some());
-            spot["served"] = json!(app.web.root().await.1);
-            spot
-        }
+    let mut told = match &file {
+        Some(f) => json!({"exhibit": f.exhibit, "title": f.title, "path": f.path}),
+        None => json!({"served": app.web.root().await.1}),
     };
+    (told["id"], told["picture"], told["spot"]) = (json!(id), json!(picture.is_some()), spot);
     let told = told.to_string();
     let mut said = vec![if file.is_some() { Note::Comment(&told) } else { Note::Houston(&told) }];
     said.extend(dictated.then_some(Note::Dictated));
     let message = notes::write(&format!("> {quoted}\n\n{text}"), &said);
-    let chat = file.map(|f| f.chat);
-    let waits = held(&app, chat.as_ref());
-    let comment = Comment { id, at, changed_at: at, chat, on, text, quote, picture, stage: Stage::Sent, note: String::new(), outbox: vec![message] };
+    let to = file.map_or_else(|| To::Seat(app.settings.support_seat.clone()), |f| To::Chat(f.chat));
+    let waits = held(&app, &to);
+    let comment = Comment { id, at, changed_at: at, to, on, text, quote, picture, stage: Stage::Sent, note: String::new(), outbox: vec![message] };
     let mut shown = comment.shown();
     shown["waits"] = json!(waits);
     app.comments.change(|all| { all.push(comment); Ok(()) })?;
@@ -266,7 +267,7 @@ async fn add(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Re
 
 async fn list(State(app): State<Arc<App>>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     app.reader(&headers)?;
-    Ok(Json(json!({"comments": app.comments.shown(|_| true), "seat": app.settings.support_seat})))
+    Ok(Json(json!({"comments": app.comments.shown(|_| true)})))
 }
 
 /// Tony's word on a comment: that it is done with, or more words for the agent.
@@ -309,7 +310,7 @@ fn stands(app: &App, id: &str, args: &Value) -> Result<Value, String> {
         Some("waiting") => Stage::Waiting,
         _ => return Err("stage is fixing, live or waiting".into()),
     };
-    let note = text(args, "note").unwrap_or_default().trim().to_string();
+    let note = text(args, "note").unwrap_or_default();
     if stage == Stage::Waiting && note.is_empty() {
         return Err("waiting needs a note: what Tony must answer".into());
     }
@@ -341,26 +342,28 @@ async fn picture(app: &App, node: &str, name: &str) -> Result<Value, String> {
 
 /// Run `verb` for the session `id` of `node`, which reaches only the comments sent to it.
 async fn act(verb: &str, app: &App, node: &str, session: &str, args: &Value) -> Result<Value, String> {
-    let support = app.seats.of_now(app, node, session).await.as_deref() == Some(&app.settings.support_seat);
-    let me = Chat { node: node.into(), id: session.into() };
-    let mine = |c: &Comment| c.chat.as_ref().map_or(support, |chat| *chat == me);
-    if verb == "list" {
-        return Ok(json!({"ok": true, "comments": app.comments.shown(|c| mine(c) && c.stage != Stage::Done)}));
+    let id = text(args, "id");
+    let asked = |c: &Comment| id.as_ref().map_or(c.stage != Stage::Done, |id| c.id == *id);
+    let mut me = vec![To::Chat(Chat { node: node.into(), id: session.into() })];
+    // The answer can take a call to another service, so it is asked for only when it matters.
+    if lock(&app.comments.all).iter().any(|c| asked(c) && matches!(c.to, To::Seat(_))) {
+        me.extend(app.seats.of_now(app, node, session).await.map(To::Seat));
     }
-    let id = text(args, "id").ok_or("id is required")?;
-    let kept = lock(&app.comments.all).iter().find(|c| c.id == id && mine(c)).map(|c| c.picture.clone()).ok_or("no comment sent to you has that id")?;
+    let mine = |c: &Comment| asked(c) && me.contains(&c.to);
+    if verb == "list" {
+        return Ok(json!({"ok": true, "comments": app.comments.shown(mine)}));
+    }
+    let id = id.as_deref().ok_or("id is required")?;
+    let kept = lock(&app.comments.all).iter().find(|c| mine(c)).map(|c| c.picture.clone()).ok_or("no comment sent to you has that id")?;
     match verb {
-        "stage" => stands(app, &id, args),
+        "stage" => stands(app, id, args),
         "picture" => picture(app, node, &kept.ok_or("that comment has no picture")?).await,
         _ => Err("no such verb".into()),
     }
 }
 
 async fn run(verb: &'static str, app: Arc<App>, call: Call) -> Result<Value, String> {
-    let (node, session, _) = caller(&call).map_err(|e| util::refusal(&e, "refused"))?;
-    if !call.trusted() {
-        return Err("only a trusted session works on Tony's comments".into());
-    }
+    let (node, session) = trusted(&call, "only a trusted session works on Tony's comments")?;
     act(verb, &app, &node, &session, &call.declared_args()).await
 }
 
@@ -375,16 +378,7 @@ pub fn register(service: Service, app: Arc<App>) -> Service {
         ])),
         ("picture", "Get the picture of a comment as a file on your machine: the spot, or Tony's screenshot with his drawing on it.", json!([id()])),
     ];
-    verbs.into_iter().fold(service, |service, (name, about, params)| {
-        let app = app.clone();
-        service
-            .verb(TOOL, name, about, params, move |call: Call| {
-                let app = app.clone();
-                // Its own task drops the caller's identity: Houston has checked it, and asks the mesh as itself.
-                async move { tokio::spawn(run(name, app, call)).await.map(|done| done.unwrap_or_else(refusal)).map_err(|e| VerbError::runtime(e.to_string())) }
-            })
-            .timeout(TIMEOUT)
-    })
+    for_sessions(service, app, TOOL, TIMEOUT, verbs, run)
 }
 
 #[cfg(test)]
@@ -438,7 +432,7 @@ mod tests {
         assert_eq!(ask(&site, Method::POST, &uri, &headers, HOST, r#"{"good": true}"#).await.2["stage"], json!("done"));
         assert!(!site.app.comments.any());
         let (_, _, all) = ask(&site, Method::GET, "/api/comments", &site.signed_in, HOST, "").await;
-        assert_eq!((all["comments"].as_array().unwrap().len(), &all["seat"]), (1, &json!("awm/houston-support")));
+        assert_eq!((all["comments"].as_array().unwrap().len(), &all["comments"][0]["to"]), (1, &json!({"seat": "awm/houston-support"})));
         assert_eq!(ask(&site, Method::GET, "/api/comments", &HeaderMap::new(), HOST, "").await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(ask(&site, Method::POST, "/api/comments", &site.signed_in, HOST, &body).await.0, StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }

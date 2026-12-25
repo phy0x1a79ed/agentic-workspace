@@ -28,10 +28,11 @@ export function meant(under: Element): { e: Element; control: boolean } {
   return { e: control ?? under.closest(':not(svg *)') ?? under, control: !!control };
 }
 
-/** What is open in the page. */
-export function opened() {
-  const s = app.selected;
-  return { address: location.hash, home: app.home, tab: app.tab, view: app.view, over: app.subs.map((o) => o.kind), session: s && !app.home ? `${s.node}/${s.id}` : null };
+/** What the window shows. */
+export function view() {
+  const s = app.selected, window: [number, number] = [innerWidth, innerHeight];
+  const open = { address: location.hash, home: app.home, tab: app.tab, view: app.view, over: app.subs.map((o) => o.kind), session: s && !app.home ? `${s.node}/${s.id}` : null };
+  return { open, window, pixels: devicePixelRatio };
 }
 /** The browser and the build of the page. */
 export const running = () => ({
@@ -58,10 +59,8 @@ export function pointAt(x: number, y: number): Point | null {
       region,
       element: { left: Math.round(rect.left), top: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) },
       at: [Math.round(x), Math.round(y)],
-      window: [innerWidth, innerHeight],
-      pixels: devicePixelRatio,
       layout: app.desk ? 'wide' : 'phone',
-      open: opened(),
+      ...view(),
       ...running(),
     },
   };

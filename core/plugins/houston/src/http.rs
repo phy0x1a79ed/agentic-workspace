@@ -8,7 +8,7 @@ use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -620,6 +620,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/me", get(me))
         .route("/api/signout", post(sign_out))
         .route("/signed-out", get(|| async { Html(r#"<!doctype html><title>Houston</title><p>Signed out of Houston.</p><a href="/">Sign in</a>"#) }))
+        // The page's service worker takes a shared picture before it gets here. Without the worker the page opens and says that the picture is lost.
+        .route("/shared", any(|| async { Redirect::to("/?shared") }))
         .route("/api/sessions", get(sessions))
         .route("/api/tree", get(tree))
         .route("/api/join", get(join))

@@ -40,11 +40,10 @@
   function open(p: Pick, spot: [number, number] | null, x: number, y: number) { pick = p; mark = spot; at = [x, y]; }
   /** A bare Alt would move the focus to the browser's menu, away from the words. */
   const alt = (e: KeyboardEvent) => { if (e.key === 'Alt' && app.desk) e.preventDefault(); };
-  async function send(text: string, dictated: boolean) {
+  function about() {
     const s = app.selected;
     if (!s) throw new Error('no session is open');
-    const { waits } = await app.api.addComment({ ...pick!, text, dictated, file: { chat: s, exhibit: exhibit?.id, title, path } });
-    return waits ? 'Kept. It goes to the agent once you answer the plan.' : 'Sent to the chat';
+    return { ...pick!, file: { chat: s, exhibit: exhibit?.id, title, path } };
   }
   function close() { pick = mark = null; app.picking = false; CSS.highlights?.delete('spot'); }
   $effect(() => close);
@@ -65,6 +64,7 @@
 </script>
 
 <svelte:window onkeydown={alt} onkeyup={alt} />
+<div class="spots" data-spots>
 {#if kind === 'picture'}
   <Picture src={app.api.rawUrl(node, path, false, version)} alt={title} {mark} onspot={(spot, img) => { const r = img.getBoundingClientRect(); open(pictureAt(spot, img), spot, r.left + spot[0] * r.width, r.top + spot[1] * r.height); }} />
   {#if app.stage}<p class="name">{title}</p>{/if}
@@ -82,9 +82,11 @@
     {:else}<pre>{text}</pre>{/if}
   </div>
 {/if}
-{#if pick}<Comment quote={pick.quote} {at} {send} bind:words onclose={close} />{/if}
+{#if pick}<Comment quote={pick.quote} {at} {about} bind:words onclose={close} />{/if}
+</div>
 
 <style>
+  .spots { display: contents; }
   .name { flex: none; margin: 0; padding: 10px 24px 14px; font-weight: 600; }
   .page { flex: 1; min-height: 0; position: relative; overflow: hidden; }
   /* A page may scale to its frame, so the comment lies over it and the spot stays where it is. */
