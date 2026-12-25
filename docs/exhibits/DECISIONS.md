@@ -60,6 +60,7 @@ On an HTML page a tap must still work the page, so a button in the header switch
 - Icons are Tabler outline icons: 5,654, MIT, each with a category and tags in `icons.json` of the npm package `@tabler/icons`. The agent searches them by meaning, then names one explicitly for each group. awm never picks for it.
 - The gallery holds the project's exhibits that the scope's mask exposes. Every session in the scope shares it.
 - The first group, Questions and approvals, holds only the open session's own. It is the one group that differs between sessions of a scope.
+- The gallery opens on the group that was open last in the project, and the browser remembers it. Questions and approvals opens only in a project with no such group yet.
 - A new item goes to the top of its group unless the agent gives a position. An updated item keeps its place and carries a dot until Tony opens it.
 - Tony cannot rearrange or hide items. The agent keeps the order.
 - Cells show real previews: the image, the top of a document, and the HTML page itself, live and in small.
