@@ -6,12 +6,12 @@ Track open questions about the information that manuscripts, figures and other p
 
 ## Current
 
-**manuscript**. Tony picked it on 2026-12-24, with figures folded in: “The main thing is now connected exhibits. There are smaller views or maybe an indexed exhibit that the main manuscript one can refernece so that the clicks on sentnces works and the clicks on figures can reference other foigures/tables”. Proposed: one evidence index per manuscript, whose entries point to full exhibits.
+**manuscript**. Tony picked it on 2026-12-24, with figures folded in: “The main thing is now connected exhibits. There are smaller views or maybe an indexed exhibit that the main manuscript one can refernece so that the clicks on sentnces works and the clicks on figures can reference other foigures/tables”. He then set the general form: “soem system for an exhibit to partition itself and index the partitions. THen another exhibit can point to those partiions by its index and that gets displayed somehow”. This replaces the separate evidence index. Proposed: a page marks its parts, awm lists them, a link names one part, and the part opens in a floating window. On the window: “we already have floating windows like the chat, this can become one of those that gets doc'ed. I imagine for manuscript we will ahve margins with room. for figures, im imagining more of an infinite canvas type deal”. An accordion that opens the next exhibit to the right can chain, “but this is awkward for manuscript case”.
 
 ## Waiting on the user
 
-- How the evidence behind a manuscript is kept: one index, or an exhibit for each piece.
-- His word on the new banner and the fading chat glass. Built on feat/exhibits, not released.
+- What a tap inside a part window does in a manuscript: a new window below, or the same window moves on.
+- His word on the new banner and the fading chat glass.
 - His impressions of the live base view: a comment on a sentence, an image and a figure, the copy button of the reference site (x0327ad0c), and a comment on a 3D view there.
 
 ## Preferences
