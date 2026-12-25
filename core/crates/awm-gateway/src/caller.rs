@@ -65,6 +65,19 @@ pub fn lookup_expected(load: &crate::loader::LoadResult, cfg: &crate::config::Co
     named || load.refused.iter().any(|r| r.plugin == LOOKUP_PLUGIN)
 }
 
+/// Whether this node runs a plugin that hosts sessions, or should run one. A plugin the loader
+/// refused counts when its manifest claims the contract, and one the config names but no root
+/// holds counts always, because its sessions may still be alive.
+pub fn harness_expected(load: &crate::loader::LoadResult, cfg: &crate::config::Config) -> bool {
+    let claims = |dir: &std::path::Path| std::fs::read_to_string(dir.join("awm-plugin.toml")).map_or(true, |text| text.contains("\"harness@"));
+    let missing = |name: &String| {
+        name != "*" && cfg.wants(name) && !load.plugins.iter().any(|p| p.name == *name) && !load.refused.iter().any(|r| r.plugin == *name)
+    };
+    load.plugins.iter().flat_map(|p| &p.tools).any(|t| t.implements.iter().any(|(c, _)| c == "harness"))
+        || load.refused.iter().any(|r| cfg.wants(&r.plugin) && claims(r.dir.as_ref()))
+        || cfg.plugins.iter().any(missing)
+}
+
 /// The variable a harness plugin sets on the process that runs its sessions. Their shells and
 /// tools inherit it, so a caller is a session's even while the plugin is down.
 pub const HARNESS_ENV: &str = "AWM_HARNESS";
@@ -215,6 +228,40 @@ mod tests {
         });
         assert!(lookup_expected(&refused, &config(&["*"])), "refused at load");
         assert!(lookup_expected(&load, &config(&["journal", "reflection"])), "named but in no root");
+    }
+
+    #[test]
+    fn a_harness_is_expected_until_the_node_leaves_every_one_out() {
+        let root = tempfile::tempdir().unwrap();
+        let plugin = |name: &str, tool: &str| {
+            let dir = root.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("run.sh"), "#!/bin/sh\n").unwrap();
+            std::fs::write(dir.join("awm-plugin.toml"), format!("[plugin]\nname='{name}'\n[[service]]\nname='{name}'\n[[tool]]\nname='{name}'\nverbs=['get']\n{tool}")).unwrap();
+        };
+        plugin("notes", "");
+        plugin("cch", "implements = [\"harness@1\"]\n");
+        let expected = |text: &str| {
+            let cfg: crate::config::Config = toml::from_str(text).unwrap();
+            let load = crate::loader::load(&crate::loader::LoadInput {
+                wants: &|p| cfg.wants(p),
+                wants_service: &|_, _| true,
+                core_roots: &[root.path().to_path_buf()],
+                plugin_roots: &[],
+                profiles: &[],
+                reserved: &[],
+                enabled: &Default::default(),
+                peer_tools: &Default::default(),
+                failed_installs: &Default::default(),
+            });
+            harness_expected(&load, &cfg)
+        };
+        assert!(expected("plugins = ['notes', 'cch']"));
+        assert!(!expected("plugins = ['notes', 'cch']\nexclude = ['cch']"), "alcor, whose reflection serves other nodes");
+        assert!(!expected("plugins = ['notes']"));
+        assert!(expected("plugins = ['notes', 'cxh']"), "named but in no root");
+        plugin("cch", "implements = [\"harness@1\"]\nnonsense = 1\n[[tool]]\n");
+        assert!(expected("plugins = ['notes', 'cch']"), "refused at load");
     }
 
     #[test]
