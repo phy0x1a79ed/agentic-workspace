@@ -346,15 +346,21 @@ input::-webkit-search-cancel-button{display:none}
 .rd.lit{background:var(--ac)!important;color:#fff}
 .xl{color:#9cc2ff;text-align:left;text-decoration:underline;text-decoration-color:#9cc2ff66;text-underline-offset:3px;overflow-wrap:anywhere}
 .about{display:block;border-left:3px solid var(--ac);padding-left:10px;margin:2px 0 8px;color:var(--tx2);font-size:14px}.about :is(.xl,b){display:block;font-weight:600}
-/* an open exhibit has all but the left column, and the chat floats over it in a panel that blurs what is behind */
+/* an open exhibit has all but the left column. The banner over it names the session, with the bars along its foot, and the chat floats in a glass panel that fades out upward */
 #chat{display:contents}
-.stage #drop{visibility:hidden!important}.stage#frame #sub{inset:0 0 0 var(--wl);width:auto;--bg:#222220}.stage #sub #smsgs{padding:8px max(24px,calc((100% - 720px)/2)) 40px}
-.stage #chat{position:absolute;z-index:8;right:min(var(--cx),calc(100% - 400px));bottom:min(var(--cy),calc(100% - min(600px,100% - 32px)));width:400px;height:min(600px,100% - 32px);display:flex;flex-direction:column;overflow:hidden;border-radius:22px;background:#1b1b1a99;-webkit-backdrop-filter:blur(18px) brightness(.5);backdrop-filter:blur(18px) brightness(.5);box-shadow:0 10px 44px #000b,inset 0 0 0 1px #fff2}
+.stage #drop{visibility:hidden!important}.stage#frame #sub{inset:0 0 0 var(--wl);width:auto;--bg:#222220}.stage #sub #smsgs{padding:28px max(24px,calc((100% - 720px)/2)) 40px}
+.stage #chat{position:absolute;z-index:8;right:min(var(--cx),calc(100% - 400px));bottom:min(var(--cy),calc(100% - var(--bar) - min(680px,100% - 78px)));width:400px;height:min(680px,100% - 78px);display:flex;flex-direction:column;overflow:hidden;border-radius:22px}
+.stage #chat::before{content:"";position:absolute;inset:0;z-index:-1;background:#1b1b1a99;-webkit-backdrop-filter:blur(18px) brightness(.5);backdrop-filter:blur(18px) brightness(.5);-webkit-mask-image:linear-gradient(transparent,#000 42%);mask-image:linear-gradient(transparent,#000 42%)}
 .stage:not(.saying) #chat{visibility:hidden}
-.stage#frame #top{position:relative;inset:auto;flex:none;width:auto;height:auto;padding:12px 58px 8px 18px;background:none;cursor:grab;touch-action:none;user-select:none;pointer-events:auto}.stage#frame #top .r1{height:auto}.stage#frame #gauge{width:calc(100% + 40px);padding:8px 0 0}.stage#frame #top:active{cursor:grabbing}.stage#frame #who{cursor:inherit}.stage#frame #who small{position:static;height:auto;padding:0}.stage .mist{display:none}
-.stage#frame #msgs{padding:14px 16px 12px;-webkit-mask-image:linear-gradient(transparent,#000 28px);mask-image:linear-gradient(transparent,#000 28px)}.stage #msgs>:first-child{margin-top:auto}
+.stage #sub .r1{height:var(--bar);padding:0 10px 6px}.stage #sub .r1 .who{visibility:hidden}.stage #sub .r1 .rd{width:36px;height:36px;background:none}.stage #sub .r1 .rd svg{width:19px;height:19px}
+.stage#frame #top{z-index:6;left:var(--wl);right:0;padding:0 100px 6px 54px;background:none;pointer-events:none}.stage#frame #top .pm{pointer-events:auto;height:27px}
+.stage#frame #who{flex-direction:row;align-items:center;justify-content:flex-start;gap:12px;pointer-events:none}.stage#frame #who small{position:static;height:auto;padding:0;margin:0}.stage #who b{flex:0 1 auto}
+.stage#frame #gauge{position:absolute;inset:auto 0 0;width:100%;gap:2px;padding:0}.stage #gauge .g{height:3px;border-radius:0}.stage .mist{display:none}
+.stage#frame #msgs{padding:14px 16px 12px;-webkit-mask-image:linear-gradient(transparent 12%,#000 46%);mask-image:linear-gradient(transparent 12%,#000 46%)}.stage #msgs>:first-child{margin-top:auto}
 .stage#frame #foot{width:auto;margin:0 10px 10px;background:#30302ecc}.stage #tty{display:none}
-.stage #end{right:16px;bottom:calc(var(--foot) + 14px)}.stage #sbm{top:64px;right:0;bottom:calc(var(--foot) + 8px)}
+.stage #end{right:16px;bottom:calc(var(--foot) + 14px)}.stage #sbm{top:42%;right:0;bottom:calc(var(--foot) + 8px)}
 .stage#frame #toast{left:calc(50% + var(--wl)/2)}
-#hush{position:absolute;z-index:6;top:10px;right:12px;width:36px;height:36px;border-radius:50%;display:grid;place-items:center;color:var(--tx2)}#hush svg{width:18px;height:18px}
+#grip{position:absolute;z-index:5;inset:0 0 auto;height:40px;cursor:grab;touch-action:none;-webkit-user-select:none;user-select:none}#grip:active{cursor:grabbing}#grip::after{content:"";position:absolute;top:16px;left:50%;width:40px;height:5px;margin-left:-20px;border-radius:3px;background:#8a8883;box-shadow:0 0 0 1px #0004}
+#hush{position:absolute;z-index:6;top:2px;right:10px;width:34px;height:34px;border-radius:50%;display:grid;place-items:center;background:#1b1b1acc;color:var(--tx2)}#hush svg{width:16px;height:16px}
+@media(hover:hover){:is(#grip,#hush){opacity:0;transition:opacity .15s}#chat:is(:hover,:focus-within)>:is(#grip,#hush){opacity:1}}
 #say{position:absolute;z-index:8;right:16px;bottom:16px;width:52px;height:52px;border-radius:50%;background:var(--ac);color:#fff;display:grid;place-items:center;box-shadow:0 4px 18px #0009}#say i{position:absolute;top:2px;right:2px;width:12px;height:12px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px #222220}

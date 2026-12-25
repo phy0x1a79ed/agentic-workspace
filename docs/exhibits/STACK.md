@@ -6,11 +6,12 @@ Track open questions about the information that manuscripts, figures and other p
 
 ## Current
 
-**stories**. Tony starts the next set of improvements on 2026-12-24. He has not picked the first item. The proposal is **manuscript**, because he described that case in the most detail.
+**manuscript**. Tony picked it on 2026-12-24, with figures folded in: “The main thing is now connected exhibits. There are smaller views or maybe an indexed exhibit that the main manuscript one can refernece so that the clicks on sentnces works and the clicks on figures can reference other foigures/tables”. Proposed: one evidence index per manuscript, whose entries point to full exhibits.
 
 ## Waiting on the user
 
-- The first item of the next set.
+- How the evidence behind a manuscript is kept: one index, or an exhibit for each piece.
+- His word on the new banner and the fading chat glass. Built on feat/exhibits, not released.
 - His impressions of the live base view: a comment on a sentence, an image and a figure, the copy button of the reference site (x0327ad0c), and a comment on a 3D view there.
 
 ## Preferences
@@ -23,9 +24,9 @@ Track open questions about the information that manuscripts, figures and other p
 
 ## Stack
 
-- **stories** — current. “work out what the ideal end state should look like”
+- **stories** — “work out what the ideal end state should look like”
   - **data-analysis** — “how does this adapt to other use cases like data analysis questions?” Deferred with the piping: “We can worry about how they're created and how they connect later.” Proposed: an analysis answer is a small manuscript tree.
-  - **manuscript** — “one of the primary cases is writing a manuscript.” Toggle, tap a sentence, a side panel shows its tree of facts, decisions and deductions. A node opens as a figure (dataviz/standard templates), as data that can generate a figure, or as a document. A node can quote one decision from a document such as a DECISIONS.md.
+  - **manuscript** — current. “one of the primary cases is writing a manuscript.” Toggle, tap a sentence, a side panel shows its tree of facts, decisions and deductions. A node opens as a figure (dataviz/standard templates), as data that can generate a figure, or as a document. A node can quote one decision from a document such as a DECISIONS.md.
   - **design-doc** — an itemized list of the exhibits to design, as a design doc that is itself an exhibit.
   - **dex** — “the dex visualizer”. Revisit navigator journal c3a8e5b3-5433-433d-a430-0a9f433a88af for shared selections and dd9fc5fb-c3be-4209-bb1b-7445276ed7d9 for the move to scopeview.
   - **reading** — “pull relavent items near as it is scrolled”
