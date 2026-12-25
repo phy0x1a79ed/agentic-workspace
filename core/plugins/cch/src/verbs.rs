@@ -36,7 +36,7 @@ pub const DESCRIPTION: &str = "The Claude Code harness: finds, starts, stops, re
 pub const CONTRACT_VERBS: [&str; 12] =
     ["platform", "resolve", "find", "status", "list", "send", "interrupt", "start", "stop", "resume", "set", "compact"];
 /// The optional verbs `platform` lists as capabilities: every verb outside the contract.
-pub const OPTIONAL_VERBS: [&str; 31] = [
+pub const OPTIONAL_VERBS: [&str; 32] = [
     "models",
     "read",
     "plan",
@@ -47,6 +47,7 @@ pub const OPTIONAL_VERBS: [&str; 31] = [
     "work_stop",
     "take_back",
     "account",
+    "sign_in",
     "default_model",
     "allowance",
     "mode",
@@ -330,6 +331,12 @@ pub fn specs() -> Vec<Spec> {
             "Whether Claude Code is signed in on this node, when that ends, and the saved default model and effort. For a plugin.",
             json!([]),
             Some(30),
+        ),
+        spec(
+            "sign_in",
+            "Renew this node's Claude sign-in, in the same account. Answers the page for Tony to approve. Call again with the code that page shows him. Only he approves it: never press it for him.",
+            json!([opt("code", "string", "The code Tony brings back, whole, with its #.")]),
+            Some(120),
         ),
         spec(
             "default_model",
@@ -726,11 +733,12 @@ impl Viewed {
 pub struct App<B> {
     pub backend: B,
     usage: catalogue::Usage,
+    renewal: tokio::sync::Mutex<Option<account::Renewal>>,
 }
 
 impl<B: Backend> App<B> {
     pub fn new(backend: B) -> Self {
-        Self { backend, usage: catalogue::Usage::default() }
+        Self { backend, usage: catalogue::Usage::default(), renewal: Default::default() }
     }
 
     /// Run one verb for `who`.
@@ -775,6 +783,7 @@ impl<B: Backend> App<B> {
             "work_output" => self.work_output(args, who).await,
             "account" if who.plugin.is_none() => Ok(contract::refusal("account answers only a plugin")),
             "account" => Ok(self.account().await),
+            "sign_in" => Ok(self.sign_in(opt_text(args.get("code"))).await.unwrap_or_else(contract::refusal)),
             "plan_answer" | "work_stop" | "take_back" | "default_model" if who.plugin.as_deref() != Some("houston") => {
                 Ok(contract::refusal(format!("{verb} answers only the plugin houston")))
             }
@@ -805,6 +814,24 @@ impl<B: Backend> App<B> {
             "ok": true, "service": "claude", "signed_in": login.signed_in, "expires_at": login.expires_at, "detail": login.detail,
             "default_model": model, "default_effort": effort, "can_set_default": true, "credit": null, "engine": null,
         })
+    }
+
+    async fn sign_in(&self, code: Option<String>) -> Result<Value, String> {
+        let paths = self.backend.paths();
+        let mut renewal = self.renewal.lock().await;
+        let Some(code) = code else {
+            *renewal = None;
+            let (new, page) = account::Renewal::begin(&paths.claude_bin, &paths.home, paths.service_dir.join("sign-in")).await?;
+            *renewal = Some(new);
+            return Ok(json!({
+                "ok": true, "url": page,
+                "next": "Give Tony `url`. He approves it in his own browser, and the page then shows him a code. Call sign_in again on this node with that `code`.",
+            }));
+        };
+        let under_way = renewal.take().ok_or("no sign-in is under way here: start one without `code`")?;
+        under_way.finish(&paths.home, code.trim()).await?;
+        let login = account::sign_in(&paths.claude_bin, &paths.home.root).await;
+        Ok(json!({"ok": login.signed_in == Some(true), "signed_in": login.signed_in, "expires_at": login.expires_at, "detail": login.detail}))
     }
 
     async fn default_model(&self, args: &Value) -> Value {
