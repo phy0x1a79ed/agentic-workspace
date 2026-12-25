@@ -170,6 +170,7 @@ Write a page that works as a site:
 - Use relative addresses for files, functions and frames. `/p/<plugin>/<page>/` is out of reach.
 - Expect no `localStorage`, no cookies and no service worker. Keep settings in the backend.
 - Compare no `location.origin`. The origin of every document is `null`, also between frames of the site.
+- Ignore each `message` event that the page does not know. Houston's script posts its own, marked `houston: true`, to the site's window and between its frames.
 - Start a worker from a `blob:` address.
 - Put a still picture for the gallery at `preview.png`.
 - Draw WebGL with `preserveDrawingBuffer`, or a comment on the canvas carries an empty picture.
@@ -182,12 +183,25 @@ Write a page that works as a site:
 
 A comment on a spot goes to the session as a message: a quote with a link to the exhibit, the person's words, and a `comment` note with the spot. Houston keeps the newest 300 pictures in its state folder. While the session's plan waits for an answer Houston holds the comment, because a message would reject the plan. It sends the comment once the plan has its answer.
 
+## Comments on Houston
+
+A comment on Houston itself goes to the seat `awm/houston-support`, whichever chat is open. `AWM_HOUSTON_SUPPORT_SEAT` names another. `SUPPORT.md` tells the seat's agent how to work. A comment inside an exhibit or a file still goes to the session.
+
+- `POST /api/comments {text, dictated, quote, spot}` keeps the comment, then sends it. While the seat takes no message, Houston holds it and tries again.
+- `GET /api/comments` gives `{comments, seat}`. A comment is `{id, at, changed_at, text, quote, stage, note, delivered}`. `stage` is `sent`, `fixing`, `live`, `waiting` or `done`.
+- `POST /api/comments/{id}` takes `{good: true}`, which closes it, or `{text}`, which goes to the agent and sets the stage back to `sent`.
+- The agent reads the open ones with `houston comments` and sets a stage with `houston comment_stage`.
+- The push `{t: "fixes"}` tells every page to read the list again.
+
+**CAUTION** The page loads this part apart from the rest, inside a boundary of its own. Keep it so: a fault in comments must not stop the chat.
+
 ## Houston's notes to the agent
 
 Houston adds a note at the end of a message for what only the agent needs. The form is `\n\n<houston-note kind="dictated">…</houston-note>`. The note comes last, because a message that starts with a tag shows as a system line. Houston writes the notes and takes them out again: every `user` item, waiting message and taken-back text that passes through Houston loses its notes, and so do the names and details that a harness makes from a message. The item gains `dictated: true` or `seeded: {node, id}` instead. A message from an agent keeps its text as it is, so that no agent can hide words from the page. A person's own text that holds such a tag gets a `\` in the tag, which Houston takes out again. A slash command takes no note.
 
 - `dictated` says that the message was dictated, that a misheard word can usually be worked out, and that the agent should ask about one that makes no sense.
 - `seed` carries the `text` of a handover, with the attributes `node` and `session`.
+- `houston` carries the spot of a comment on Houston: the element's `path` and place, the window, what was open, the browser and the page's build.
 - `comment` carries `{exhibit, title, path, picture, spot}` as JSON. `spot` depends on what was tapped, such as the words around a sentence, the data row of a figure's mark, or the element of a page. `picture` is the `id` for `exhibits patch`.
 
 ## Events

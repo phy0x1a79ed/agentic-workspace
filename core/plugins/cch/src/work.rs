@@ -112,6 +112,10 @@ fn todos(s: &Session, told: &[Value]) -> Vec<Value> {
     if items.is_empty() {
         items = s.transcript.map(todowrite_list).unwrap_or_default();
     }
+    todo_rows(&items)
+}
+
+fn todo_rows(items: &[Value]) -> Vec<Value> {
     items
         .iter()
         .filter(|t| str_of(t.get("status")) != "deleted")
@@ -136,6 +140,8 @@ struct Scan {
     /// How work ended, by its id: the notification's status, and when.
     ended: HashMap<String, (String, i64)>,
     tasks: Vec<Value>,
+    /// The finished lists that a newer one replaced, oldest first.
+    earlier: Vec<Vec<Value>>,
     /// The `TaskUpdate` calls that have no result yet, by the id of the call.
     updates: HashMap<String, Value>,
 }
@@ -143,8 +149,8 @@ struct Scan {
 impl Scan {
     /// A task made after every other one is completed starts a new list, as Claude Code does.
     fn create(&mut self, task: &Value) {
-        if self.tasks.iter().all(|t| t["status"] == "completed") {
-            self.tasks.clear();
+        if !self.tasks.is_empty() && self.tasks.iter().all(|t| t["status"] == "completed") {
+            self.earlier.push(std::mem::take(&mut self.tasks));
         }
         self.tasks.push(json!({"id": task["id"], "subject": task["subject"], "status": "pending"}));
     }
@@ -397,7 +403,8 @@ fn list(s: &Session, found: &Scan) -> Vec<Work> {
 /// The `work` verb's answer.
 pub fn answer(s: &Session) -> Value {
     let found = s.told();
-    json!({"ok": true, "todos": todos(s, &found.tasks), "work": list(s, &found).iter().map(Work::json).collect::<Vec<_>>()})
+    let earlier: Vec<_> = found.earlier.iter().rev().map(|l| todo_rows(l)).collect();
+    json!({"ok": true, "todos": todos(s, &found.tasks), "earlier": earlier, "work": list(s, &found).iter().map(Work::json).collect::<Vec<_>>()})
 }
 
 // --- output ------------------------------------------------------------------------
@@ -631,6 +638,7 @@ mod tests {
         told += &create("4", "d");
         std::fs::write(&transcript, &told).unwrap();
         assert_eq!(shown(&s), ["4 d pending"], "a new list takes its place");
+        assert_eq!(answer(&s)["earlier"], json!([[{"id": "1", "text": "a", "state": "completed"}, {"id": "3", "text": "c, renamed", "state": "completed"}]]));
         let files = home.root.join("tasks/s1");
         std::fs::create_dir_all(&files).unwrap();
         std::fs::write(files.join("4.json"), json!({"id": "4", "subject": "d", "status": "in_progress"}).to_string()).unwrap();

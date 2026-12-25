@@ -1,7 +1,7 @@
 <script lang="ts">
   import { app } from '../lib/state.svelte';
   import { dated, span, tokens } from '../lib/format';
-  import type { Work } from '../lib/types';
+  import type { Todo, Work } from '../lib/types';
   import Icon from '../ui/Icon.svelte';
   import EndShell from './EndShell.svelte';
 
@@ -9,6 +9,7 @@
   const { context, percent, week: quota } = $derived(app);
   const credit = $derived(app.accounts.find((a) => a.node === session?.node && a.platform === session?.platform)?.credit);
   const todos = $derived(app.work?.todos ?? []);
+  const earlier = $derived(app.work?.earlier ?? []);
   const done = $derived(todos.filter((t) => t.state === 'completed').length);
   const place = $derived(session?.project ? `${session.project}${session.scope ? `/${session.scope}` : ''}` : 'lobby');
   const groups = $derived([['Agents', 'agent'], ['Commands', 'task']].map(([title, kind]) => {
@@ -43,6 +44,10 @@
   <button class="ln" onclick={() => app.push({ kind: 'work', work: w })}><b>{w.title}</b><span>{w.state === 'running' ? (w.started_at ? span(now - w.started_at) : '') : ending[w.state]}</span><Icon name="chev" /></button>
 {/snippet}
 
+{#snippet todo(t: Todo)}
+  <div class="td" class:ok={t.state === 'completed'} class:now={t.state === 'in_progress'}><i>{#if t.state === 'completed'}<Icon name="tick" />{/if}</i>{t.text}</div>
+{/snippet}
+
 <div class="mt"><b>Context</b><span>{context ? `${percent}%, ${tokens(context.used)} of ${tokens(context.limit)}` : 'not known yet'}</span></div>
 <div class="g g2"><i class="c" style:width="{percent ?? 0}%"></i></div>
 {#if quota}
@@ -55,9 +60,15 @@
 {/if}
 {#if todos.length}
   <h3 class="sp2">To do<span>{done} of {todos.length} done</span></h3>
-  {#each todos as t (t.id)}
-    <div class="td" class:ok={t.state === 'completed'} class:now={t.state === 'in_progress'}><i>{#if t.state === 'completed'}<Icon name="tick" />{/if}</i>{t.text}</div>
-  {/each}
+  {#each todos as t (t.id)}{@render todo(t)}{/each}
+  {#if earlier.length}
+    {#if past.includes('todos')}
+      {#each earlier as list, i (earlier.length - i)}
+        <h3 class="sp2">Earlier<span>{list.length} done</span></h3>
+        {#each list as t (t.id)}{@render todo(t)}{/each}
+      {/each}
+    {:else}<button class="ln dim" onclick={() => (past = [...past, 'todos'])}>Earlier: {earlier.flat().length} done</button>{/if}
+  {/if}
 {/if}
 {#each groups as g (g.title)}
   {#if g.live.length || g.over.length}
