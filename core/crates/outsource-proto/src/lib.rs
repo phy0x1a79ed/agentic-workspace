@@ -67,8 +67,6 @@ pub enum Msg {
     PropertyAdd(PropertyAddArgs),
     #[serde(rename = "preset_add")]
     PresetAdd(PresetAddArgs),
-    #[serde(rename = "image_add")]
-    ImageAdd(ImageAddArgs),
     Properties(PropertiesArgs),
     /// Entry to a node's providers and back: the sender's whole vocabulary, to merge.
     Vocab(VocabArgs),
@@ -94,7 +92,7 @@ pub enum Msg {
 }
 
 pub const SELECTORS: &[&str] = &[
-    "offer", "status", "cancel", "dispose", "import", "property_add", "preset_add", "image_add", "properties", "vocab", "review", "watch", "register", "bid", "started", "settle", "room", "transfer",
+    "offer", "status", "cancel", "dispose", "import", "property_add", "preset_add", "properties", "vocab", "review", "watch", "register", "bid", "started", "settle", "room", "transfer",
     "award", "event", "release", "return", "raise", "doesNotUnderstand",
 ];
 
@@ -194,15 +192,6 @@ pub struct PresetAddArgs {
     pub weights: BTreeMap<String, f64>,
 }
 
-/// Names a ready image, or points a name added before at another container.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ImageAddArgs {
-    pub name: String,
-    pub description: String,
-    pub container: String,
-}
-
 /// Reads the property vocabulary: each key with its description and allowed values, if listed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -219,8 +208,6 @@ pub struct VocabArgs {
     /// The scoring presets added at run time; the seeded ones are known to every build.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub presets: BTreeMap<String, vocab::Preset>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub images: BTreeMap<String, vocab::Image>,
 }
 
 /// A type's values are case-folded before its id is taken; keys are exact.
@@ -581,6 +568,11 @@ impl Fact {
             .then(|| Some((self.s.get("id")?.as_str(), self.o.get("provider")?.as_str())))
             .flatten()
     }
+}
+
+/// The refusal of a job whose inputs hold more than one container.
+pub fn two_containers(names: &[&str]) -> String {
+    format!("a job runs in one container, and this one has {}: {}", names.len(), names.join(", "))
 }
 
 pub fn props<'a>(kv: impl IntoIterator<Item = (&'a str, &'a str)>) -> PropSet {
@@ -946,7 +938,7 @@ const OFFER_SUMMARY: &str = "Post one job to the compute market; returns a promi
 For a simple job use `run`. \
 `requires`: an absolute path on this node (file or folder; only the `outsource` command line knows the cwd) that appears in the work dir under its base name, or `{path?, type?, name?}`. \
 A `type` is a property set (string to string, keys from `properties`) that is the material's identity in place of its stat or commit, so a provider that holds it fetches nothing; a type with no `path` names material already at a provider. \
-A `.env` file in `requires` (YAML `container: docker://...`, or `container: <name>` of a .sif in `requires`) is the environment: the protocol runs inside it with apptainer. `image` names one without a file. Pass each git repo as its own path. \
+The protocol runs in the container among `requires`: a `.sif` file, a `.oci` file from `docker save`, or an address such as `docker://python:3.12-slim`. A `.env` file (YAML `container: docker://...`, or `container: <name>` of a container file in `requires`) also names one. Pass each git repo as its own path. \
 `protocol`: one bash command run in the work dir; `$OUTSOURCE_CPUS` and the thread variables hold the cores granted. `produces`: paths relative to the work dir, copied back into the absolute path `dest`, or `{path, type}` kept at the provider. \
 `est`: the job's runtime alone on one core of mizar, e.g. `90s`, `40m`, `2h`, `1.5d` (default `40m`). Estimate it from what you know; never run or time the job to find it. \
 A job that runs and fails (non-zero exit, bad image) settles with its `error`; it is not re-run. \
@@ -954,17 +946,17 @@ Example: \
 {\"requires\":[\"/data/iphop.env\",\"/data/counts.tsv\",{\"type\":{\"db\":\"uniref50\",\"release\":\"2024_01\"},\"name\":\"uniref50\"}],\"produces\":[\"out/fit.rds\"],\"protocol\":\"mkdir out && Rscript fit.R counts.tsv uniref50 out/fit.rds\",\"est\":\"6h\",\"resources\":{\"cpus\":{\"min\":4,\"max\":16},\"mem_mb\":32000},\"clearance\":1}. \
 A download keeps a typed output at the provider: {\"requires\":[],\"produces\":[{\"path\":\"uniref50.dmnd\",\"type\":{\"db\":\"uniref50\",\"release\":\"2024_01\"}}],\"protocol\":\"wget -q https://example.org/uniref50.fa.gz && diamond makedb --in uniref50.fa.gz -d uniref50\",\"to\":\"sockeye\",\"clearance\":1,\"internet\":true}";
 
-const OFFER_SCHEMA: &str = r#"{"type":"object","properties":{"requires":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","properties":{"path":{"type":"string"},"type":{"type":"object","additionalProperties":{"type":"string"}},"name":{"type":"string"}},"additionalProperties":false}]},"description":"Inputs: a path on the caller's node (file or folder, lands in the work dir under its base name), or {path?, type?, name?}. One may be a .env file."},"produces":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","properties":{"path":{"type":"string"},"type":{"type":"object","additionalProperties":{"type":"string"}}},"required":["path","type"],"additionalProperties":false}]},"description":"Paths relative to the work dir to copy back (a folder brings its files), or {path, type} to keep at the provider under that type."},"protocol":{"type":"string","description":"One bash command, run in the work dir."},"image":{"type":"string","description":"Container to run in, in place of a .env file: a ready image's name (see `properties`) or an address with a fixed version, e.g. python:3.12-slim or docker://quay.io/org/name:1.0."},"est":{"type":["string","number"],"description":"Runtime alone on one mizar core: seconds, or 90s, 40m, 2h, 1.5d. Default 40m. Estimate; never time the job first."},"resources":{"type":"object","additionalProperties":{"oneOf":[{"type":"integer"},{"type":"object","properties":{"min":{"type":"integer"},"max":{"type":"integer"}},"required":["min","max"],"additionalProperties":false}]},"description":"Counts of consumables (see `properties`): cpus, mem_mb, gpu, ...; default {cpus:1, mem_mb:2048}. mem_mb covers every process of the job together, and a cluster ends a job that passes it. cpus may be {min, max}: the provider grants what it can spare."},"clearance":{"type":"integer","description":"0 (default) any job; 1 research, including chasing ideas, may also use general research accelerators such as sockeye; 2 the lab's academic research, may also use DRAC HPCs (fir, nibi, trillium)."},"internet":{"type":"boolean","description":"The protocol itself downloads; image pulls need no flag. Default false."},"bottleneck":{"type":"array","items":{"enum":["cpu","memory","disk"]},"description":"What the job is bottlenecked by, which picks the machine speeds its runtime scales with. Default [cpu]. Name another only when it limits the job."},"scoring":{"type":["string","object"],"description":"A preset (balanced default, fast, frugal, or any in `properties`), or weights {time, utilization, time.spread}; lowest weighted cost wins."},"place":{"type":"object","additionalProperties":{"type":"string"},"description":"Provider properties a provider must have."},"omit":{"type":"array","items":{"type":"object","additionalProperties":{"type":"string"}},"description":"Property sets; a provider that has every property of any one is left out, e.g. [{\"name\":\"fir\"}]."},"to":{"type":"string","description":"Provider id: only it is asked to bid."},"dest":{"type":"string","description":"Absolute path of the directory the produces are copied into; required when any come back."}},"required":["requires","produces","protocol"],"additionalProperties":false}"#;
+const OFFER_SCHEMA: &str = r#"{"type":"object","properties":{"requires":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","properties":{"path":{"type":"string"},"type":{"type":"object","additionalProperties":{"type":"string"}},"name":{"type":"string"}},"additionalProperties":false}]},"description":"Inputs: a path on the caller's node (file or folder, lands in the work dir under its base name), or {path?, type?, name?}. One may be the container to run in: a .sif, a .oci from `docker save`, or a docker:// address."},"produces":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","properties":{"path":{"type":"string"},"type":{"type":"object","additionalProperties":{"type":"string"}}},"required":["path","type"],"additionalProperties":false}]},"description":"Paths relative to the work dir to copy back (a folder brings its files), or {path, type} to keep at the provider under that type."},"protocol":{"type":"string","description":"One bash command, run in the work dir."},"est":{"type":["string","number"],"description":"Runtime alone on one mizar core: seconds, or 90s, 40m, 2h, 1.5d. Default 40m. Estimate; never time the job first."},"resources":{"type":"object","additionalProperties":{"oneOf":[{"type":"integer"},{"type":"object","properties":{"min":{"type":"integer"},"max":{"type":"integer"}},"required":["min","max"],"additionalProperties":false}]},"description":"Counts of consumables (see `properties`): cpus, mem_mb, gpu, ...; default {cpus:1, mem_mb:2048}. mem_mb covers every process of the job together, and a cluster ends a job that passes it. cpus may be {min, max}: the provider grants what it can spare."},"clearance":{"type":"integer","description":"0 (default) any job; 1 research, including chasing ideas, may also use general research accelerators such as sockeye; 2 the lab's academic research, may also use DRAC HPCs (fir, nibi, trillium)."},"internet":{"type":"boolean","description":"The protocol itself downloads; image pulls need no flag. Default false."},"bottleneck":{"type":"array","items":{"enum":["cpu","memory","disk"]},"description":"What the job is bottlenecked by, which picks the machine speeds its runtime scales with. Default [cpu]. Name another only when it limits the job."},"scoring":{"type":["string","object"],"description":"A preset (balanced default, fast, frugal, or any in `properties`), or weights {time, utilization, time.spread}; lowest weighted cost wins."},"place":{"type":"object","additionalProperties":{"type":"string"},"description":"Provider properties a provider must have."},"omit":{"type":"array","items":{"type":"object","additionalProperties":{"type":"string"}},"description":"Property sets; a provider that has every property of any one is left out, e.g. [{\"name\":\"fir\"}]."},"to":{"type":"string","description":"Provider id: only it is asked to bid."},"dest":{"type":"string","description":"Absolute path of the directory the produces are copied into; required when any come back."}},"required":["requires","produces","protocol"],"additionalProperties":false}"#;
 
 const RUN_SUMMARY: &str = "Run one command on whichever machine wins, as easily as over ssh: posts the job, waits up to 45 s, and returns its `exit` code, the end of its printed `output` and the `provider`. A longer job returns its promise id; poll `status`, whose `stats` hold the same `exit` and `log`. \
-`files` land in the work dir under their base names, and `out` lists the paths to copy back into `dest`. Count on nothing being installed beyond a bare shell: name an `image` that holds the programs. \
-The same command on unchanged files returns the stored result, marked `reused`, without running again. Use `offer` for typed materials, scoring or a choice of providers. Example: \
-{\"command\":\"python fit.py data.csv > fit.json\",\"files\":[\"/home/me/fit.py\",\"/home/me/data.csv\"],\"image\":\"python:3.12-slim\",\"out\":[\"fit.json\"],\"dest\":\"/home/me/results\",\"est\":\"20m\",\"resources\":{\"cpus\":8}}";
+`files` land in the work dir under their base names, and `out` lists the paths to copy back into `dest`. Count on nothing being installed beyond a bare shell: the command runs in the container among `files`, which is a `.sif` file, a `.oci` file from `docker save`, or an address such as `docker://python:3.12-slim`. \
+The same command on unchanged files returns the stored result, marked `reused`, without running again. Use `offer` for typed outputs, scoring or a choice of providers. Example: \
+{\"command\":\"python fit.py data.csv > fit.json\",\"files\":[\"/home/me/fit.py\",\"/home/me/data.csv\",\"docker://python:3.12-slim\"],\"out\":[\"fit.json\"],\"dest\":\"/home/me/results\",\"est\":\"20m\",\"resources\":{\"cpus\":8}}";
 
-const RUN_SCHEMA: &str = r#"{"type":"object","properties":{"command":{"type":"string","description":"One bash command, run in the work dir."},"files":{"type":"array","items":{"type":"string"},"description":"Inputs: absolute paths of files or folders on this node."},"image":{"type":"string","description":"Container to run in: a ready image's name (see `properties`) or an address with a fixed version, e.g. python:3.12-slim."},"out":{"type":"array","items":{"type":"string"},"description":"Paths relative to the work dir to copy back into dest."},"dest":{"type":"string","description":"Absolute path of the directory `out` is copied into; required with `out`."},"est":{"type":["string","number"],"description":"Runtime alone on one mizar core, e.g. 90s, 40m, 2h. Default 40m."},"resources":{"type":"object","description":"As in `offer`, e.g. {\"cpus\":8,\"mem_mb\":16000,\"gpu\":1}; default 1 cpu, 2048 MB."},"clearance":{"type":"integer","description":"As in `offer`: 0 (default) any job, 1 research, 2 the lab's academic research."},"internet":{"type":"boolean","description":"The command itself downloads. Default false."},"to":{"type":"string","description":"Provider id: only it is asked to bid."}},"required":["command"],"additionalProperties":false}"#;
+const RUN_SCHEMA: &str = r#"{"type":"object","properties":{"command":{"type":"string","description":"One bash command, run in the work dir."},"files":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","properties":{"path":{"type":"string"},"type":{"type":"object","additionalProperties":{"type":"string"}},"name":{"type":"string"}},"additionalProperties":false}]},"description":"Inputs: absolute paths of files or folders on this node, or {type} for material shared by type. One may be the container to run in: a .sif, a .oci from `docker save`, or a docker:// address."},"out":{"type":"array","items":{"type":"string"},"description":"Paths relative to the work dir to copy back into dest."},"dest":{"type":"string","description":"Absolute path of the directory `out` is copied into; required with `out`."},"est":{"type":["string","number"],"description":"Runtime alone on one mizar core, e.g. 90s, 40m, 2h. Default 40m."},"resources":{"type":"object","description":"As in `offer`, e.g. {\"cpus\":8,\"mem_mb\":16000,\"gpu\":1}; default 1 cpu, 2048 MB."},"clearance":{"type":"integer","description":"As in `offer`: 0 (default) any job, 1 research, 2 the lab's academic research."},"internet":{"type":"boolean","description":"The command itself downloads. Default false."},"to":{"type":"string","description":"Provider id: only it is asked to bid."}},"required":["command"],"additionalProperties":false}"#;
 
 const PREP_SUMMARY: &str = "Stage materials at one provider ahead of the jobs that need them: the data-transfer form of a directed offer, with no protocol. \
-The provider fetches each material it lacks (rsync) and pulls a `.env` image into its cache; material it holds, or has in flight, costs nothing. Returns a promise id like `offer`. \
+The provider fetches each material it lacks (rsync) and pulls a container given by its address; material it holds, or has in flight, costs nothing. Returns a promise id like `offer`. \
 `requires` takes the same entries as `offer`. Example: \
 {\"to\":\"sockeye\",\"clearance\":1,\"requires\":[\"/data/iphop.env\",\"/data/counts.tsv\",{\"type\":{\"db\":\"uniref50\",\"release\":\"2024_01\"}}]}";
 
@@ -988,13 +980,8 @@ const PRESET_ADD_SUMMARY: &str = "Add a scoring preset that any offer can name i
 
 const PRESET_ADD_SCHEMA: &str = r#"{"type":"object","properties":{"name":{"type":"string"},"description":{"type":"string","description":"When to use it, so the next agent reuses it."},"weights":{"type":"object","additionalProperties":{"type":"number"},"description":"Weight per axis: time, utilization, time.spread."}},"required":["name","description","weights"],"additionalProperties":false}"#;
 
-const IMAGE_ADD_SUMMARY: &str = "Name a ready image that any `run` or `offer` can use in `image`, or point a name at a new version. The container needs a full address with a fixed version that every provider can pull without a login. Check `properties` first for one that fits. Example: \
-{\"name\":\"samtools\",\"description\":\"samtools 1.21 and htslib\",\"container\":\"docker://quay.io/biocontainers/samtools:1.21--h50ea8bc_0\"}";
-
-const IMAGE_ADD_SCHEMA: &str = r#"{"type":"object","properties":{"name":{"type":"string"},"description":{"type":"string","description":"The programs in it and their versions, so the next agent reuses it."},"container":{"type":"string","description":"Its address, e.g. docker://quay.io/org/name:1.0."}},"required":["name","description","container"],"additionalProperties":false}"#;
-
-const PROPERTIES_SUMMARY: &str = "List the property vocabulary for typed materials and outputs (each key with its description and, when it has one, its allowed values), the consumables `resources` counts, the scoring presets, and the ready images that `image` can name. Read it before typing a material or writing a container. Example reply: \
-{\"properties\":{\"db\":{\"description\":\"reference database name\"},\"format\":{\"description\":\"file format\",\"values\":[\"fasta\",\"tsv\"]}},\"consumables\":[\"cpus\",\"gpu\",\"mem_mb\"],\"presets\":{\"balanced\":{\"description\":\"...\",\"weights\":{\"time\":1,\"utilization\":0.5}}},\"images\":{\"samtools\":{\"description\":\"...\",\"container\":\"docker://...\"}}}";
+const PROPERTIES_SUMMARY: &str = "List the property vocabulary for typed materials and outputs (each key with its description and, when it has one, its allowed values), the consumables `resources` counts, and the scoring presets. Read it before typing a material. Example reply: \
+{\"properties\":{\"db\":{\"description\":\"reference database name\"},\"format\":{\"description\":\"file format\",\"values\":[\"fasta\",\"tsv\"]}},\"consumables\":[\"cpus\",\"gpu\",\"mem_mb\"],\"presets\":{\"balanced\":{\"description\":\"...\",\"weights\":{\"time\":1,\"utilization\":0.5}}}}";
 
 /// The single catalog the CLI, MCP and HTTP surfaces are generated from. Provider verbs are absent.
 pub const CALLER_VERBS: &[VerbSpec] = &[
@@ -1033,12 +1020,6 @@ pub const CALLER_VERBS: &[VerbSpec] = &[
         summary: PRESET_ADD_SUMMARY,
         cli_only: false,
         schema: PRESET_ADD_SCHEMA,
-    },
-    VerbSpec {
-        name: "image_add",
-        summary: IMAGE_ADD_SUMMARY,
-        cli_only: false,
-        schema: IMAGE_ADD_SCHEMA,
     },
     VerbSpec {
         name: "properties",

@@ -2,7 +2,7 @@
 
 use crate::client::Client;
 use crate::offer::{self, Site};
-use outsource_proto::{raise, raise_msg, Caller, Msg, OfferArgs, Phase, PromiseStatus, PropertiesArgs, RunStats, CALLER_VERBS};
+use outsource_proto::{raise, raise_msg, Caller, Msg, OfferArgs, Phase, PromiseStatus, RunStats, CALLER_VERBS};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -44,24 +44,9 @@ fn raised(name: &str, message: impl Into<String>) -> Value {
     serde_json::to_value(raise_msg(name, message)).expect("msg serializes")
 }
 
-async fn ask(client: &Client, verb: &str, mut args: Value, site: &Site, caller: Option<Caller>) -> Result<Value, Value> {
-    if let Some(image) = args.get("image").and_then(Value::as_str).filter(|i| verb == "offer" && !i.contains("://")) {
-        args["image"] = address(client, image).await?.into();
-    }
+async fn ask(client: &Client, verb: &str, args: Value, site: &Site, caller: Option<Caller>) -> Result<Value, Value> {
     let msg = verb_msg(verb, args, site, caller).await.map_err(|e| raised(raise::BAD_ARGS, e))?;
     shown(client.ask(msg).await.map_err(|e| raised("Unavailable", e))?)
-}
-
-/// The full address of an image given by its ready name or as `python:3.12-slim`.
-async fn address(client: &Client, image: &str) -> Result<String, Value> {
-    if image.contains([':', '/']) {
-        return Ok(format!("docker://{image}"));
-    }
-    let vocab = shown(client.ask(Msg::Properties(PropertiesArgs {})).await.map_err(|e| raised("Unavailable", e))?)?;
-    vocab["images"][image]["container"].as_str().map(String::from).ok_or_else(|| {
-        let known: Vec<&str> = vocab["images"].as_object().into_iter().flatten().map(|(k, _)| k.as_str()).collect();
-        raised(raise::BAD_ARGS, format!("no ready image {image:?}; known: [{}]; or give an address with its version, e.g. python:3.12-slim", known.join(", ")))
-    })
 }
 
 /// Posts `command` as an offer and waits for its end, so the reply reads like an ssh call's.

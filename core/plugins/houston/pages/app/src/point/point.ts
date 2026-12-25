@@ -3,8 +3,8 @@ import { app } from '../lib/state.svelte';
 
 export interface Point { quote: string; spot: Record<string, unknown>; at: [number, number]; rect: DOMRect }
 
-/** What this feature draws over the page, which nobody points at. */
-export const OWN = '.ptl';
+/** What this feature draws over the page, which nobody points at. Its button in the corner is part of the page. */
+export const OWN = '.ptl:not(.corner)';
 const LEVELS = 10;
 
 /** An element as the page's source names it. Svelte's own class names are not in the source. */

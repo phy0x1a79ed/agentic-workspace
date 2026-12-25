@@ -374,16 +374,18 @@ The descriptions go in the offer verb's schema and the outsource skill. shogun s
 
 **Found.** Agents called programs staged on one machine by full path. Each `.env` file got its own copy of an image, stored twice, never checked and never deleted. A corrupt image on sockeye failed every job that used it.
 
-**Tony.** On listing what a provider has installed: rejected for portability. On trying the job before its turn: "Check the environment only".
+**Tony.** "We really can't be creating public images every time we need to send something"; "why is image even needed? why cant it just be a plain data? have a look at metasmith for philosophy". On listing what a provider has installed: rejected for portability. On trying the job before its turn: "Check the environment only".
 
 **Design.**
-- A job carries its environment as a container image. Providers never list installed programs.
-- An image's identity is its container line, so every project shares one copy per provider. The cost is that a moving tag keeps the first image pulled, so the skill asks for fixed versions.
+- A job carries its environment as a container. Providers never list installed programs.
+- The container is one of the job's inputs, as in metasmith. The job runs in the `.sif`, the `docker save` file (`.oci`) or the `docker://` address among them. It moves, is typed and is reused as any input is. This replaces an `image` option and a list of image names, which made every private image public first.
+- The market recognises the file, because a job that names a container by type alone does not know its path. The name of the file decides its kind. Nothing on the sending side knows Docker.
+- An address is its own identity, so every project shares one copy per provider. The cost is that a moving tag keeps the first image pulled, so the skill asks for fixed versions.
 - The provider pulls the image and starts `bash` in it when it wins the job, before the job waits for room or enters a Slurm queue. The job's own command never runs early, so it runs once.
 - A failed pull is the job's result, as in `retry-reliability`. The job does not move to another provider.
-- Ready images have names in the market vocabulary. Their recipes are in `images/`, and `images/publish.sh` builds, tests, publishes and names one. They are public, so they hold open-source programs only.
+- Shared containers are typed `{tool, version}` files on altair, with a copy on mizar, which has a route to every node. Their recipes are in `images/`, and `images/publish.sh` builds, tests and registers one. Each entry keeps its own holder records, so the script registers on every node where agents work.
 
-**Landed.** Release 70c34c73.
+**Landed.** Release 70c34c73, and the container as an input in 68d64a6d.
 
 ## shared-hosts (2026-12-25)
 

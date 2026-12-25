@@ -89,7 +89,7 @@
 {#if shot}<Shared {shot} onclose={() => (shot = null)} onundo={(s) => (shot = s)} />{/if}
 {#if app.note && !app.desk && (shot || app.listing)}<div class="ptl said" role="status">{app.note.text}</div>{/if}
 {#if app.listing}<List {comments} changed={load} onclose={() => (app.listing = false)} />{/if}
-{#if app.desk}<div class="ptl corner" class:near={near || app.picking}><button class:on={app.picking} aria-pressed={app.picking} aria-label="Comment on a spot" title="Comment on a spot" onclick={pick}><Icon name="spot" /></button></div>{/if}
+{#if app.desk}<div class="ptl corner" class:near={near || app.picking}><button class:on={app.picking} aria-pressed={app.picking} aria-label="Comment on a spot" title="Comment on a spot" onclick={pick}><Icon name="fix" /></button></div>{/if}
 
 <style>
   .ptl { position: fixed; }

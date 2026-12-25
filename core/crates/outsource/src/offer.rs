@@ -3,14 +3,15 @@
 //! `prep` compiles the same materials into one `prep` step. A material's id comes from its type
 //! when it has one, else from its stat or git commit; content is never read.
 
-use outsource_proto::{fold_type, instance_id, parse_duration, props, slot_id, Fact, OfferSet, PropSet, Resources, Scoring, Step};
+use outsource_proto::{fold_type, instance_id, two_containers, parse_duration, props, slot_id, Fact, OfferSet, PropSet, Resources, Scoring, Step};
 use crate::registry::image_bytes;
 use outsource_provider::{identify, q, Host};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-/// A `requires` entry: a path, or `{path?, type?, name?}` with at least one of path and type.
+/// A `requires` entry: a path, a container's `docker://` address, or `{path?, type?, name?}` with
+/// at least one of path and type.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 pub enum Req {
@@ -49,9 +50,6 @@ pub struct Transform {
     pub requires: Vec<Req>,
     pub produces: Vec<Out>,
     pub protocol: String,
-    /// The container's address, in place of a `.env` file.
-    #[serde(default)]
-    pub image: Option<String>,
     #[serde(default)]
     pub to: Option<String>,
     #[serde(default)]
@@ -122,7 +120,8 @@ struct Material {
     size: u64,
 }
 
-/// The materials of a request: no two share a name, and at most one is a `.env` file.
+/// The materials of a request: no two share a name, and at most one is a `.env` file. The market
+/// finds a container file among them.
 struct Materials {
     all: Vec<Material>,
     env: Option<Value>,
@@ -131,7 +130,14 @@ struct Materials {
 impl Materials {
     async fn gather(reqs: &[Req], site: &Site) -> Result<Materials, String> {
         let mut all: Vec<Material> = vec![];
+        let mut addresses: Vec<&str> = vec![];
         for req in reqs {
+            if let Req::Path(p) = req {
+                if p.starts_with("docker://") {
+                    addresses.push(p);
+                    continue;
+                }
+            }
             let m = material(req, site).await?;
             if all.iter().any(|o| o.name == m.name) {
                 return Err(format!("two requires share the name {}", m.name));
@@ -148,13 +154,21 @@ impl Materials {
                     let mut env = pulled(&container, site).await;
                     env["stage"] = m.name.clone().into();
                     Some(env)
-                } else if all.iter().any(|o| o.name == container && o.file) {
+                } else if all.iter().any(|o| o.name == container) {
                     Some(json!({"stage": m.name, "image": container}))
                 } else {
-                    return Err(format!("{}: container {container:?} is neither a URI nor a file among the requires", m.name));
+                    return Err(format!("{}: container {container:?} is neither a URI nor among the requires", m.name));
                 }
             }
             _ => None,
+        };
+        let named: Vec<&str> = env.iter().filter_map(|e| e["stage"].as_str()).chain(addresses).collect();
+        if named.len() > 1 {
+            return Err(two_containers(&named));
+        }
+        let env = match (&env, named.first()) {
+            (None, Some(address)) => Some(pulled(address, site).await),
+            _ => env,
         };
         Ok(Materials { all, env })
     }
@@ -203,6 +217,9 @@ fn new_set(steps: Vec<Step>, mats: &Materials, site: &Site, to: Option<String>) 
 }
 
 pub async fn compile(args: Value, site: &Site) -> Result<OfferSet, String> {
+    if args.get("image").is_some() {
+        return Err("a container is one of the job's inputs: a .sif file, a .oci file from `docker save`, or an address such as docker://python:3.12-slim".into());
+    }
     let t: Transform = serde_json::from_value(args).map_err(|e| e.to_string())?;
     let mats = Materials::gather(&t.requires, site).await?;
 
@@ -232,17 +249,12 @@ pub async fn compile(args: Value, site: &Site) -> Result<OfferSet, String> {
     if !kept.is_empty() {
         identity.insert("typed".into(), Value::Array(kept.clone()).to_string());
     }
-    let env = match (&t.image, mats.env.clone()) {
-        (Some(_), Some(_)) => return Err("give an image or a .env file, not both".into()),
-        (Some(image), None) if image.contains("://") => {
-            identity.insert("image".into(), image.clone());
-            Some(pulled(image, site).await)
-        }
-        (Some(image), None) => return Err(format!("image {image:?} is not a full address such as docker://python:3.12-slim")),
-        (None, env) => env,
-    };
+    // An address is no material, so the inputs do not tell it.
+    if let Some(address) = mats.env.as_ref().filter(|e| e["stage"].is_null()).and_then(|e| e["container"].as_str()) {
+        identity.insert("container".into(), address.into());
+    }
     let mut spec = json!({"script": t.protocol, "stage": mats.stage(), "outputs": outputs});
-    if let Some(env) = env {
+    if let Some(env) = mats.env.clone() {
         spec["env"] = env;
     }
     if !kept.is_empty() {
@@ -428,18 +440,16 @@ mod tests {
             compile(job(&["iphop.env", "b.env"], "x"), &site(&d)).await.unwrap_err()
         };
         assert!(two.contains("more than one .env"), "{two}");
-        // An image needs no file, and is part of the result's identity.
-        let imaged = |requires: &[&str], image: &str| {
-            let mut j = job(requires, "x");
-            j["image"] = image.into();
-            j
-        };
-        let one = compile(imaged(&[], "docker://y:1"), &site(&d)).await.unwrap();
-        let other = compile(imaged(&[], "docker://y:2"), &site(&d)).await.unwrap();
-        assert_eq!(one.steps[0].spec["env"], json!({"container": "docker://y:1"}));
+        // A container's address stages nothing, and is part of the result's identity.
+        let one = compile(job(&["docker://y:1"], "x"), &site(&d)).await.unwrap();
+        let other = compile(job(&["docker://y:2"], "x"), &site(&d)).await.unwrap();
+        assert_eq!((&one.steps[0].spec["env"], &one.steps[0].spec["stage"]), (&json!({"container": "docker://y:1"}), &json!({})));
         assert_ne!(one.steps[0].props["job"], other.steps[0].props["job"]);
-        assert!(compile(imaged(&["b.env"], "docker://y:1"), &site(&d)).await.unwrap_err().contains("not both"));
-        assert!(compile(imaged(&[], "y"), &site(&d)).await.unwrap_err().contains("full address"));
+        for pair in [["b.env", "docker://y:1"], ["docker://y:1", "docker://y:2"]] {
+            assert!(compile(job(&pair, "x"), &site(&d)).await.unwrap_err().contains("one container"));
+        }
+        let old = json!({"requires": [], "produces": [], "protocol": "x", "image": "docker://y:1"});
+        assert!(compile(old, &site(&d)).await.unwrap_err().contains("one of the job's inputs"));
         std::fs::write(d.join("rust.sif"), "image").unwrap();
         std::fs::write(d.join("staged.env"), "container: rust.sif\n").unwrap();
         let staged = compile(job(&["staged.env", "rust.sif"], "x"), &site(&d)).await.unwrap();

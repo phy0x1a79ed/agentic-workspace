@@ -2,7 +2,7 @@
 //! keys name what an offer's `resources` count instead of what a type describes: the seeded ones
 //! live in code, the ones added at run time in a file of their own beside the vocabulary, so the
 //! vocabulary file keeps the shape every build reads. The scoring presets are kept the same way:
-//! the seeded ones in code, the added ones in `presets.json`. The ready images are in `images.json`.
+//! the seeded ones in code, the added ones in `presets.json`.
 
 use crate::{PropSet, Resources, VocabArgs};
 use serde::{Deserialize, Serialize};
@@ -39,17 +39,6 @@ pub struct Preset {
     pub updated: u64,
 }
 
-/// A container image that offers name instead of spelling out its address.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Image {
-    pub description: String,
-    pub container: String,
-    /// Unix milliseconds of its last change; the newer one wins a merge.
-    #[serde(default)]
-    pub updated: u64,
-}
-
 fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
@@ -71,7 +60,6 @@ pub struct Vocab {
     marked: BTreeSet<String>,
     /// Presets added at run time.
     presets: BTreeMap<String, Preset>,
-    images: BTreeMap<String, Image>,
     file: Option<PathBuf>,
 }
 
@@ -106,7 +94,6 @@ impl Vocab {
         }
         self.marked.extend(read_json::<BTreeSet<String>>(&file.with_file_name("consumables.json"))?.unwrap_or_default());
         self.presets.extend(read_json::<BTreeMap<String, Preset>>(&file.with_file_name("presets.json"))?.unwrap_or_default());
-        self.images.extend(read_json::<BTreeMap<String, Image>>(&file.with_file_name("images.json"))?.unwrap_or_default());
         self.file = Some(file);
         Ok(())
     }
@@ -115,12 +102,12 @@ impl Vocab {
         let consumables: Vec<&String> = self.keys.keys().filter(|k| self.is_consumable(k)).collect();
         let mut presets = seeded_presets();
         presets.extend(self.presets.clone());
-        json!({ "properties": self.keys, "consumables": consumables, "presets": presets, "images": self.images })
+        json!({ "properties": self.keys, "consumables": consumables, "presets": presets })
     }
 
     /// The whole vocabulary as one entry or provider sends it to another.
     pub fn args(&self) -> VocabArgs {
-        VocabArgs { properties: self.keys.clone(), consumables: self.marked.clone(), presets: self.presets.clone(), images: self.images.clone() }
+        VocabArgs { properties: self.keys.clone(), consumables: self.marked.clone(), presets: self.presets.clone() }
     }
 
     /// The weights of preset `name`, seeded or added.
@@ -139,19 +126,6 @@ impl Vocab {
         self.save()
     }
 
-    /// Names the image at `container`, or points a name added before at another one.
-    pub fn add_image(&mut self, name: &str, description: &str, container: &str) -> Result<(), String> {
-        let name = one_word("image", name)?;
-        if name.contains([':', '/']) {
-            return Err(format!("image name {name:?} must hold no ':' or '/'"));
-        }
-        if !container.contains("://") {
-            return Err(format!("container {container:?} must be a full address such as docker://quay.io/org/name:1.0"));
-        }
-        self.images.insert(name.into(), Image { description: description.into(), container: container.into(), updated: now_ms() });
-        self.save()
-    }
-
     pub fn keys(&self) -> &Properties {
         &self.keys
     }
@@ -166,7 +140,6 @@ impl Vocab {
         let before = self.args();
         let seeded = seeded_presets();
         take_newer(&mut self.presets, &other.presets, |p| (p.updated, &p.description), |name, p| !seeded.contains_key(name) && check_weights(&p.weights).is_ok());
-        take_newer(&mut self.images, &other.images, |i| (i.updated, &i.container), |_, _| true);
         self.marked.extend(other.consumables.iter().filter(|k| !CONSUMABLES.iter().any(|c| c.0 == k.as_str())).cloned());
         for (k, theirs) in &other.properties {
             let Some(mine) = self.keys.get_mut(k) else {
@@ -224,8 +197,7 @@ impl Vocab {
         let all = || -> std::io::Result<()> {
             write(file, serde_json::to_vec_pretty(&self.keys)?)?;
             write(&file.with_file_name("consumables.json"), serde_json::to_vec_pretty(&self.marked)?)?;
-            write(&file.with_file_name("presets.json"), serde_json::to_vec_pretty(&self.presets)?)?;
-            write(&file.with_file_name("images.json"), serde_json::to_vec_pretty(&self.images)?)
+            write(&file.with_file_name("presets.json"), serde_json::to_vec_pretty(&self.presets)?)
         };
         all().map_err(|e| format!("vocabulary saved in memory only: {}: {e}", file.display()))
     }

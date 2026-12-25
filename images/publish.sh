@@ -1,27 +1,32 @@
 #!/bin/bash
-# images/publish.sh <name>: builds images/<name> on altair, tests it, publishes it to quay.io and
-# names it in the market. Raise the Dockerfile's version label first: a provider keeps the first
-# image it pulled under an address.
+# images/publish.sh <name>: run on mizar. Builds images/<name> on altair, tests it, and registers it as
+# {tool: <name>, version: <the Dockerfile's version label>} for the jobs of every awake node. Run it
+# again to register it on a node that was asleep. Raise the label to build a changed Dockerfile.
 set -euo pipefail
 name=${1:?usage: publish.sh <name>}
 here=$(cd "$(dirname "$0")" && pwd)
-node=${IMAGE_BUILD_NODE:-altair}
+node=altair
+version=$(sed -n 's/.*version="\([^"]*\)".*/\1/p' "$here/$name/Dockerfile")
 dir=/tmp/scratch/outsource-image-$name
-label() { sed -n "s/.*$1=\"\([^\"]*\)\".*/\1/p" "$here/$name/Dockerfile"; }
-repo=hallamlab/outsource-$name
-tag=$(label version)
-manifest() {
-    token=$(curl -fsS "https://quay.io/v2/auth?service=quay.io&scope=repository:$repo:pull" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
-    curl -fsS -o /dev/null -H "Authorization: Bearer $token" -H "Accept: application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json" "https://quay.io/v2/$repo/manifests/$tag"
-}
-if manifest 2>/dev/null; then
-    echo "quay.io/$repo:$tag is already published. Raise the version label to build it again." >&2
-else
+sif=/mnt/scratch/outsource/shared/$name-$version.sif
+if ! ssh "$node" "test -e $sif"; then
     rsync -a --delete "$here/$name/" "$node:$dir/"
-    # The test runs as a provider runs a job: not as root, with no network and no display.
-    ssh "$node" "set -e; docker build -t quay.io/$repo:$tag $dir
-        docker run --rm --network none --user 1000:1000 -e HOME=/tmp -v $dir/test.sh:/test.sh:ro quay.io/$repo:$tag bash /test.sh
-        docker push -q quay.io/$repo:$tag; rm -r $dir"
-    manifest || { echo "quay.io/$repo is private. Make it public, then run this again to name it." >&2; exit 1; }
+    # The test runs as a provider runs a job: in the converted file, with no network and no display.
+    ssh "$node" "set -e; mkdir -p ${sif%/*}; cd $dir; docker build -t outsource-$name:$version .
+        docker save outsource-$name:$version -o image.oci
+        APPTAINER_TMPDIR=$dir APPTAINER_DISABLE_CACHE=1 apptainer pull --force image.sif docker-archive:$dir/image.oci
+        apptainer exec --containall --net --network none --bind $dir/test.sh image.sif bash $dir/test.sh
+        mv image.sif $sif; rm -r $dir"
 fi
-awm outsource image_add --name "$name" --description "$(label description)" --container "docker://quay.io/$repo:$tag"
+# An entry looks for a material at its last registered holder. That is mizar, which has a route to
+# every node, where altair has none to capella or lyra. altair's own entry has no link to mizar.
+here_sif=$HOME/.outsource/shared/${sif##*/}
+mkdir -p "${here_sif%/*}"
+rsync -a "$node:$sif" "$here_sif"
+register() {
+    timeout 30 awm outsource import --to "$2" --node "$1" --materials "[{\"path\":\"$3\",\"type\":{\"tool\":\"$name\",\"version\":\"$version\"}}]" >/dev/null
+}
+for entry in mizar altair capella lyra; do
+    { register "$entry" "$node" "$sif" && { [ "$entry" = altair ] || register "$entry" mizar "$here_sif"; } && echo "$entry: registered" || echo "$entry: not registered" >&2; } &
+done
+wait

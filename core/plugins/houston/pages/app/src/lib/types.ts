@@ -189,7 +189,26 @@ export interface Exhibit {
   node: string | null; path: string | null; version: number | null; size: number | null; fresh: boolean;
   /** Where a live site opens. Its `path` is then the page's address. */
   site?: string | null;
+  /** The named rectangles of a picture. */
+  parts?: Area[];
+  /** The part that the link which found it names. */
+  part?: string | null;
 }
+/** `at` is left, top, width and height, as shares of the picture. */
+export interface Area { id: string; at: [number, number, number, number]; kind?: string; title?: string; link?: string }
+/** A link in an exhibit: what it leads to, and its place among the links there that lead to the same. A page that draws itself opens one with `n` -1, at a spot of the page. */
+export interface XLink { ref: string; n: number; spot?: [number, number, number, number] }
+/** A window around an open exhibit, as the server keeps it. `from` is the window its link is in, and 0 is the exhibit itself. `spot` is where it was dragged. */
+export interface Kept { id: number; from: number; link: XLink; exhibit: string; part: string | null; whole: boolean; side: number; spot: [number, number] | null }
+/** Where a sealed page says its links and its shown part are, from the top left of its frame. */
+export interface Places {
+  links: { ref: string; n: number; rect: [number, number, number, number] }[];
+  part: { rect: [number, number, number, number]; shown: [number, number, number, number]; title: string } | null;
+  scroll: [number, number];
+}
+/** What a sealed page is asked to say of itself: the part to bring into view, whether only that part shows, and whether it hands on the wheel. */
+export interface Watch { part: string | null; cut: boolean; hands: boolean }
+export interface Wheel { dx: number; dy: number; zoom: boolean; x: number; y: number }
 /** `icon` is the inside of an SVG 24 by 24. */
 export interface ExhibitGroup { id: string; title: string; icon: string }
 export interface Gallery { project: string | null; scope: string | null; groups: ExhibitGroup[]; exhibits: Exhibit[] }
