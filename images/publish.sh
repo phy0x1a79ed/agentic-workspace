@@ -1,5 +1,5 @@
 #!/bin/bash
-# images/publish.sh <name>: builds images/<name> on altair, tests it, and registers it there as
+# images/publish.sh <name>: run on mizar. Builds images/<name> on altair, tests it, and registers it as
 # {tool: <name>, version: <the Dockerfile's version label>} for the jobs of every awake node. Run it
 # again to register it on a node that was asleep. Raise the label to build a changed Dockerfile.
 set -euo pipefail
@@ -18,8 +18,15 @@ if ! ssh "$node" "test -e $sif"; then
         apptainer exec --containall --net --network none --bind $dir/test.sh image.sif bash $dir/test.sh
         mv image.sif $sif; rm -r $dir"
 fi
-materials="[{\"path\":\"$sif\",\"type\":{\"tool\":\"$name\",\"version\":\"$version\"}}]"
+# An entry looks for a material at its last registered holder. That is mizar, which has a route to
+# every node, where altair has none to capella or lyra. altair's own entry has no link to mizar.
+here_sif=$HOME/.outsource/shared/${sif##*/}
+mkdir -p "${here_sif%/*}"
+rsync -a "$node:$sif" "$here_sif"
+register() {
+    timeout 30 awm outsource import --to "$2" --node "$1" --materials "[{\"path\":\"$3\",\"type\":{\"tool\":\"$name\",\"version\":\"$version\"}}]" >/dev/null
+}
 for entry in mizar altair capella lyra; do
-    { timeout 30 awm outsource import --to "$node" --materials "$materials" --node "$entry" >/dev/null && echo "$entry: registered" || echo "$entry: not registered" >&2; } &
+    { register "$entry" "$node" "$sif" && { [ "$entry" = altair ] || register "$entry" mizar "$here_sif"; } && echo "$entry: registered" || echo "$entry: not registered" >&2; } &
 done
 wait

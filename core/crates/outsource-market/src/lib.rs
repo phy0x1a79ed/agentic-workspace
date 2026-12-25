@@ -191,10 +191,12 @@ fn promises_dir(dir: &Path) -> PathBuf {
 }
 
 /// Points each step at the container file among its materials, known by the end of its name or of
-/// its path at a holder: `.sif`, or `.oci` for an archive from `docker save`.
+/// its path at a holder: `.sif`, or `.oci` for an archive from `docker save`. A step's payload is
+/// part of its slots' ids, so the steps that take its outputs follow.
 fn contain(set: &mut OfferSet) -> Result<(), String> {
     let OfferSet { steps, start, .. } = set;
-    for step in steps {
+    for n in 0..steps.len() {
+        let step = &mut steps[n];
         let archive = |name: &str, item: &Value| {
             let paths = start.iter().filter(|f| f.as_at().is_some_and(|(id, _)| item["id"] == id)).filter_map(Fact::path);
             std::iter::once(name).chain(paths).find_map(|p| if p.ends_with(".oci") { Some(true) } else { p.ends_with(".sif").then_some(false) })
@@ -207,9 +209,17 @@ fn contain(set: &mut OfferSet) -> Result<(), String> {
         if all.len() > 1 {
             return Err(outsource_proto::two_containers(&all));
         }
-        if let Some((name, archive)) = files.first() {
-            step.spec["env"]["image"] = name.as_str().into();
-            step.spec["env"]["archive"] = (*archive).into();
+        let Some((name, archive)) = files.first() else { continue };
+        let before = step.slot_ids();
+        step.spec["env"]["image"] = name.as_str().into();
+        if *archive {
+            step.spec["env"]["archive"] = true.into();
+        }
+        let after = step.slot_ids();
+        for input in steps[n + 1..].iter_mut().flat_map(|s| &mut s.inputs) {
+            if let Some(i) = before.iter().position(|(_, id)| id == input) {
+                *input = after[i].1.clone();
+            }
         }
     }
     Ok(())

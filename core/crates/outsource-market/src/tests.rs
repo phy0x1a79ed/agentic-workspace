@@ -686,15 +686,20 @@ async fn a20_dropped_link_and_reregister() {
 fn a_job_runs_in_the_container_among_its_materials() {
     let start = vec![Fact::at_path("B", "p", "/shared/blender.sif"), Fact::at_path("D", "p", "/data/d.tsv")];
     let env = |stage: Value, env: Value| {
-        let step = json!({"op": "task", "props": {}, "inputs": [], "spec": {"stage": stage, "env": env}});
+        let step = json!({"op": "task", "props": {}, "inputs": [], "slots": ["out"], "spec": {"stage": stage, "env": env}});
         let mut s = OfferSet { start: start.clone(), ..set(json!({"steps": [step]})) };
-        contain(&mut s).map(|()| s.steps[0].spec["env"].clone())
+        let home = json!({"op": "place", "props": {}, "inputs": [s.steps[0].slot_ids()[0].1], "to": "c"});
+        s.steps.push(serde_json::from_value(home).unwrap());
+        contain(&mut s).map(|()| {
+            assert_eq!(s.steps[1].inputs, [s.steps[0].slot_ids()[0].1.clone()], "the way home still takes the task's output");
+            s.steps[0].spec["env"].clone()
+        })
     };
     assert_eq!(env(json!({"d.tsv": {"id": "D"}}), Value::Null), Ok(Value::Null));
-    assert_eq!(env(json!({"blender-5": {"id": "B"}, "d.tsv": {"id": "D"}}), Value::Null), Ok(json!({"image": "blender-5", "archive": false})));
+    assert_eq!(env(json!({"blender-5": {"id": "B"}, "d.tsv": {"id": "D"}}), Value::Null), Ok(json!({"image": "blender-5"})));
     assert_eq!(env(json!({"my.oci": {"id": "M"}}), Value::Null), Ok(json!({"image": "my.oci", "archive": true})));
-    let by_env = env(json!({"my.sif": {"id": "M"}}), json!({"stage": "x.env", "image": "my.sif"}));
-    assert_eq!(by_env, Ok(json!({"stage": "x.env", "image": "my.sif", "archive": false})));
+    let by_env = json!({"stage": "x.env", "image": "my.sif"});
+    assert_eq!(env(json!({"my.sif": {"id": "M"}}), by_env.clone()), Ok(by_env));
     for (stage, named) in [(json!({"a.sif": {"id": "A"}, "b": {"id": "B"}}), Value::Null), (json!({"a.sif": {"id": "A"}}), json!({"container": "docker://y:1"}))] {
         assert!(env(stage, named).unwrap_err().contains("one container"));
     }
