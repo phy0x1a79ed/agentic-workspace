@@ -3,7 +3,7 @@
 //! The file is `$AWM_DIR/social.toml`, or `AWM_SOCIAL_CONFIG`. Ansible writes it on alcor, and
 //! social never rewrites it. Entries social does not drive are skipped with a log line and stay
 //! in the file: the mira source, Teams, and the keeper's `[seat.*]` and `[keeper]` tables. Tony's
-//! own accounts and `[bucket.*]` drives load through [`crate::own::config`].
+//! own accounts and `[bucket.*]` drives and `[calendar.*]` calendars load through [`crate::own::config`].
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

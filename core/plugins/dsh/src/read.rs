@@ -30,6 +30,9 @@ const COMPACTED: &str = "The conversation was compacted";
 
 static SENDER_LINE: std::sync::LazyLock<Regex> =
     std::sync::LazyLock::new(|| Regex::new(r"\A(?:from channel@[A-Za-z0-9_.-]+(?: \([a-z]+\))?: )?from ([^\n@]+)@[A-Za-z0-9_.-]+(?: \[[^\]]*\])?(?: \([a-z]+\))?: ").expect("valid regex"));
+/// The brief that awm types into a session that moved to another scope.
+static BRIEF_LINE: std::sync::LazyLock<Regex> =
+    std::sync::LazyLock::new(|| Regex::new(r"\AThe brief of [^\s/]+/[^\s:]+: ").expect("valid regex"));
 static TASK_HEADER: std::sync::LazyLock<Regex> =
     std::sync::LazyLock::new(|| Regex::new(r"\AYour task, from the session (\S+)(?: \([^)]*\))?:\n\n").expect("valid regex"));
 
@@ -139,7 +142,7 @@ fn classify(raw: &str, source: &Value) -> Option<Said> {
         return None;
     }
     let raw = raw.trim();
-    if kind != "user" {
+    if kind != "user" || BRIEF_LINE.is_match(raw) {
         return Some(Said { text: raw.into(), from: "system", sender: None });
     }
     let (header, body) = match TASK_HEADER.captures(raw) {

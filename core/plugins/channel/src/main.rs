@@ -76,6 +76,7 @@ fn registry(ch: &Arc<Channels>, host: Option<Arc<seat::Host>>) -> frame::Registr
         .with(Arc::new(kinds::browser::Browser::default()))
         .with(Arc::new(kinds::bucket::Inbox::default()))
         .with(Arc::new(kinds::bucket::Drive::default()))
+        .with(Arc::new(kinds::bucket::Calendar::default()))
         .with(Arc::new(kinds::site::Site::new(ch.clone())))
 }
 
