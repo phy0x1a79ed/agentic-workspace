@@ -2,6 +2,7 @@
 // the spot is on a drawing. A click with Alt held does so at any time. It talks to its parent alone and changes nothing until it is asked. files.rs wraps it in a function
 // together with spots.js.
 const up = (m) => parent.postMessage({ houston: true, ...m }, '*');
+const tell = (frame) => frame?.postMessage({ houston: true, pick: on }, '*');
 let on = false, box = null, waiting = null;
 
 function selector(el) {
@@ -113,12 +114,21 @@ addEventListener('pointermove', (e) => {
 }, true);
 
 addEventListener('message', (e) => {
-  if (e.source !== parent || !e.data || e.data.houston !== true) return;
-  if ('pick' in e.data) {
+  if (!e.data || e.data.houston !== true) return;
+  if (e.source === parent && 'pick' in e.data) {
     on = !!e.data.pick;
     aim(on);
+    for (const f of document.querySelectorAll('iframe')) tell(f.contentWindow);
+    return;
   }
+  // A live site may hold frames of its own, each with this script. What one says goes on up, with the place in this page.
+  const inner = [...document.querySelectorAll('iframe')].find((f) => f.contentWindow === e.source);
+  if (!inner) return;
+  if (e.data.ready) return tell(e.source);
+  const { left, top } = inner.getBoundingClientRect(), p = e.data.pick;
+  up(p ? { ...e.data, pick: { ...p, x: p.x + left + inner.clientLeft, y: p.y + top + inner.clientTop } } : e.data);
 });
+up({ ready: true });
 addEventListener('keydown', (e) => { if (e.key === 'Escape') up({ escape: true }); });
 // A bare Alt would move the focus to the browser's menu.
 addEventListener('keyup', (e) => { if (e.key === 'Alt') { e.preventDefault(); if (!on) aim(false); } });

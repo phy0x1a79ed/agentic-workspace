@@ -298,6 +298,9 @@ pub struct PageDecl {
     pub dir: Option<String>,
     #[serde(default = "default_entry")]
     pub entry: String,
+    /// Lets Houston show the page as an exhibit. It names the functions the page may call there.
+    #[serde(default)]
+    pub exhibit: Option<Vec<String>>,
 }
 
 fn default_entry() -> String {

@@ -13,7 +13,7 @@
 
   /** A file in full, from the chat or as an exhibit. A tap on a spot opens a comment on it. A page takes taps itself, so there it does so only while `picking` or with Alt held. */
   let { node, path, exhibit, picking = false, box = $bindable() }: { node: string; path: string; exhibit?: Exhibit; picking?: boolean; box?: HTMLElement } = $props();
-  const kind = $derived(kindOf(path));
+  const kind = $derived(exhibit?.site ? 'page' : kindOf(path));
   const version = $derived(exhibit?.version ?? null);
   const title = $derived(exhibit?.title ?? basename(path));
   let text = $state<string | null>(null);
@@ -60,7 +60,7 @@
   <Picture src={app.api.rawUrl(node, path, false, version)} alt={title} {mark} onspot={(spot, img) => { const r = img.getBoundingClientRect(); open(pictureAt(spot, img), spot, r.left + spot[0] * r.width, r.top + spot[1] * r.height); }} />
 {:else if kind === 'page'}
   <div class="page" class:over={!!pick && !app.desk} bind:this={page}>
-    <Sealed src={app.api.sealedUrl(node, path, version)} {title} {picking} onpick={(p, spot) => { const r = page!.getBoundingClientRect(); open(p, spot, r.left + spot[0], r.top + spot[1]); }} />
+    <Sealed src={exhibit?.site ?? app.api.sealedUrl(node, path, version)} {title} {picking} onpick={(p, spot) => { const r = page!.getBoundingClientRect(); open(p, spot, r.left + spot[0], r.top + spot[1]); }} />
     {#if mark}<i class="spot" style:left="{mark[0]}px" style:top="{mark[1]}px"></i>{/if}
   </div>
 {:else}

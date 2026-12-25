@@ -32,6 +32,7 @@ use crate::seats::{self, Seats};
 use crate::services;
 use crate::sessions::{RunState, Sessions};
 use crate::settings::{self, Prefs};
+use crate::sites::{self, Sites};
 use crate::start;
 use crate::term;
 use crate::tree::TreeCache;
@@ -78,6 +79,7 @@ pub struct App {
     pub seats: Seats,
     pub exhibits: Exhibits,
     pub comments: Comments,
+    pub sites: Sites,
 }
 
 /// An error answer, `{error, detail}`.
@@ -657,6 +659,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/voice", get(voice::upgrade))
         .fallback(web::serve)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
+        .merge(sites::routes(&app))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .layer(CompressionLayer::new().quality(CompressionLevel::Fastest))
         .with_state(app)
@@ -681,7 +684,7 @@ pub mod tests {
         pub router: Router,
         pub fake: Arc<Fake>,
         pub signed_in: HeaderMap,
-        _state: tempfile::TempDir,
+        pub state: tempfile::TempDir,
     }
 
     pub fn site() -> Site {
@@ -710,9 +713,10 @@ pub mod tests {
             seats: Default::default(),
             exhibits: Exhibits::open(state.path()),
             comments: Comments::open(state.path()),
+            sites: Sites::new(state.path(), Box::new(|project, _| project == "secret")),
             fleet,
         });
-        Site { router: router(app.clone()), app, fake, signed_in, _state: state }
+        Site { router: router(app.clone()), app, fake, signed_in, state }
     }
 
     pub async fn ask(site: &Site, method: Method, uri: &str, headers: &HeaderMap, host: &str, body: &str) -> (StatusCode, HeaderMap, Value) {
@@ -741,7 +745,7 @@ pub mod tests {
         let (status, headers, _) = ask(&site, Method::GET, "/", &page, HOST, "").await;
         assert_eq!(status, StatusCode::SEE_OTHER);
         assert!(headers[header::LOCATION].to_str().unwrap().starts_with("https://auth.example.test/signin?next="));
-        let web = site._state.path().join("web");
+        let web = site.state.path().join("web");
         std::fs::create_dir_all(web.join("v1")).unwrap();
         std::fs::write(web.join("current"), "v1").unwrap();
         for (name, wanted) in [("manifest.webmanifest", StatusCode::OK), ("icon-512.png", StatusCode::OK), ("app.js", StatusCode::UNAUTHORIZED)] {
@@ -842,7 +846,7 @@ pub mod tests {
         assert_eq!(ask(&site, Method::POST, &uri, &foreign, HOST, first).await.0, StatusCode::FORBIDDEN);
         assert_eq!(ask(&site, Method::GET, &uri, &headers, HOST, "").await.2, json!({"text":"","version":0}));
         assert_eq!(ask(&site, Method::POST, &uri, &headers, HOST, first).await.2, json!({"text":" hello ","version":1}));
-        let store = Drafts::new(site._state.path());
+        let store = Drafts::new(site.state.path());
         let target = site.app.target("mizar", CC).unwrap();
         assert_eq!(store.read(&target).await.unwrap().text, " hello ");
         let mut other = target.clone();

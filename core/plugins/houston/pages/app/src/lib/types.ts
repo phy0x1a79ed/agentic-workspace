@@ -181,6 +181,8 @@ export interface WorkOutput { text: string; end: string; done: boolean; skipped:
 export interface Exhibit {
   id: string; title: string; group: string; place: string; at: number;
   node: string | null; path: string | null; version: number | null; size: number | null; fresh: boolean;
+  /** Where a live site opens. Its `path` is then the page's address. */
+  site?: string | null;
 }
 /** `icon` is the inside of an SVG 24 by 24. */
 export interface ExhibitGroup { id: string; title: string; icon: string }

@@ -115,3 +115,20 @@ On an HTML page a tap must still work the page, so a button in the header switch
 - A tap on a group always ends on that group, also when the gallery refreshes on the way.
 
 **Landed.** `core/plugins/houston/src/files.rs` and `exhibits_tool.rs`. `docs/harness-chat/API.md` § Exhibits has the rules.
+
+## live-site (2026-12-24)
+
+**Question.** Can a page with files and a backend of its own be an exhibit?
+
+**Tony's words.** “All we have is allow it, from the infrastructure side. They will have to build the page and hook it up themselves.”
+
+**Decision.**
+
+- The plugin's manifest allows its page and names the functions it may call. Houston and awm's repository hold no list of sites, so a private plugin stays unnamed here.
+- The gateway enforces the list: a service admits Houston for those functions alone.
+- The site runs sealed. A ticket in the path stands in for the cookie that a sealed frame cannot send. The ticket is worked out from the sign-in, so it needs no store and no renewal, and it ends with the sign-in.
+- The site reaches its own path and no library host.
+- The gallery shows the site's `preview.png`, and never runs the site there.
+- A comment works in the site and in the frames inside it.
+
+**Landed.** `core/plugins/houston/src/sites.rs`, and the page's `exhibit` in the gateway. `docs/harness-chat/API.md` § Live sites says what a page has to do.
