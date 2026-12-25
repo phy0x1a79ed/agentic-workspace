@@ -95,7 +95,7 @@ On an HTML page a tap must still work the page, so a button in the header switch
 **Design.**
 
 - An open exhibit, plan, report or review fills all but the left column. Closing it gives the three columns back. Questions, approvals and background work stay in the right column.
-- A round button at the bottom right opens the chat as a floating panel that blurs and darkens what is behind it. The panel holds the messages and the message box. Its title drags it, and it docks when dropped near the corner. The browser remembers its place. New messages push the others up.
+- A round button at the bottom right opens the chat over the exhibit. It has no visible panel, as in a game: the words carry an outline of their own and lie on a blur with no edges (“almost invisible, but somehow still have the text be legible”). The words are dark over a light exhibit and light over a dark one, and the exhibit says which it is. The chat holds the messages and the message box. A grip shows under the mouse and drags it, and it docks when dropped near the corner. The browser remembers its place. New messages push the others up.
 - A green dot on the button says that the agent wrote something while the panel was closed.
 - A comment is a pop-up beside its spot, and a bar at the bottom on a phone. Alt with a click opens it on any page, document or image. The button in the bar does the same for pages without Alt.
 

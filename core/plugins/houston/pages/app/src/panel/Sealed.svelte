@@ -8,6 +8,15 @@
   let ready = $state(false);
   $effect(() => { if (ready) frame.contentWindow?.postMessage({ houston: true, pick: picking }, '*'); });
 
+  /** The page says how light it is behind the chat, and again as it scrolls. */
+  $effect(() => {
+    const g = app.glass;
+    if (!ready || !g) return;
+    const r = frame.getBoundingClientRect();
+    frame.contentWindow?.postMessage({ houston: true, tone: [g.left - r.left, g.top - r.top, g.width, g.height] }, '*');
+  });
+  $effect(() => () => { app.pale = false; });
+
   /** A file of a live site, from this page's cache or the server. A sealed frame has no cache that lasts. */
   const leaving = new AbortController();
   $effect(() => () => leaving.abort());
@@ -25,6 +34,7 @@
   function heard(e: MessageEvent) {
     if (e.source !== frame.contentWindow || e.data?.houston !== true) return;
     if (e.data.escape) app.pop();
+    if (typeof e.data.pale === 'boolean') app.pale = e.data.pale;
     if (e.data.get) void give(String(e.data.get), e.ports[0]);
     if (e.data.pick && typeof e.data.pick.spot === 'object') {
       const { spot, quote, x, y } = e.data.pick;
