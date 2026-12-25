@@ -1,6 +1,7 @@
 //! The gateway's HTTP surface on loopback.
 
 use std::collections::BTreeSet;
+use std::path::{Component, Path as FsPath};
 use std::sync::Arc;
 
 use awm_proto::{CallContext, Caller, Lane, Surface, UsageEvent};
@@ -183,7 +184,7 @@ async fn report_hold(gw: Arc<Gateway>, starts: usize) {
     tracing::error!("HOLD MODE: no blocked card could be posted; the gateway log is the only report");
 }
 
-fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+fn write_private(path: &FsPath, text: &str) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let _ = std::fs::remove_file(path);
@@ -613,7 +614,8 @@ fn serve_page(gw: &Gateway, plugin: &str, page: &str, path: &str) -> Response {
     let Some((dir, entry)) = gw.page_dir(plugin, page) else {
         return (StatusCode::NOT_FOUND, "no such page").into_response();
     };
-    if path.split('/').any(|seg| seg == "..") {
+    // `join` drops the folder for an absolute path, so one that starts with `/` leaves it like a `..`.
+    if path.contains('\0') || !FsPath::new(path).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
         return (StatusCode::BAD_REQUEST, "bad path").into_response();
     }
     let mut file = dir.join(path);
@@ -621,7 +623,7 @@ fn serve_page(gw: &Gateway, plugin: &str, page: &str, path: &str) -> Response {
         file = file.join(&entry);
     }
     // A client-side route has no extension: answer with the entry document.
-    if !file.is_file() && std::path::Path::new(path).extension().is_none() {
+    if !file.is_file() && FsPath::new(path).extension().is_none() {
         file = dir.join(&entry);
     }
     let Ok(bytes) = std::fs::read(&file) else {
