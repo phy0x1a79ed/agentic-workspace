@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { app } from '../lib/state.svelte';
   // An image that zooms at the fingers, the wheel or a double tap, and pans while it is zoomed.
   /** `onspot` gets a single tap, or at once a click with Alt held, as shares of the image's width and height. `mark` shows such a place. */
   let { src, alt, mark = null, onspot }: { src: string; alt: string; mark?: [number, number] | null; onspot?: (at: [number, number], img: HTMLImageElement) => void } = $props();
@@ -30,22 +29,6 @@
     const s = Math.max(1, Math.min(scale * k, Math.max(8, full() * 4)));
     place(s, px + dx - (px - x) * (s / scale), py + dy - (py - y) * (s / scale));
   }
-
-  /** How light the image is behind the chat. */
-  let loaded = $state(false);
-  $effect(() => {
-    void [scale, x, y];
-    const g = app.glass;
-    if (!g || !loaded) return;
-    const r = img.getBoundingClientRect(), n = 12, c = Object.assign(document.createElement('canvas'), { width: n, height: n }).getContext('2d')!;
-    c.fillStyle = '#222220'; c.fillRect(0, 0, n, n);
-    c.drawImage(img, ((r.left - g.left) / g.width) * n, ((r.top - g.top) / g.height) * n, (r.width / g.width) * n, (r.height / g.height) * n);
-    const d = c.getImageData(0, 0, n, n).data;
-    let sum = 0;
-    for (let i = 0; i < d.length; i += 4) sum += d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
-    app.pale = sum / (n * n) > 140;
-  });
-  $effect(() => () => { app.pale = false; });
 
   function down(e: PointerEvent) {
     if (e.button) return;
@@ -106,7 +89,7 @@
 <div class="picture" class:zoomed={scale > 1} class:held bind:this={box} use:gestures
   onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up}>
   <div class="sheet-of" style:transform="translate({x}px, {y}px) scale({scale})">
-    <img {src} {alt} draggable="false" bind:this={img} onload={() => (loaded = true)} />
+    <img {src} {alt} draggable="false" bind:this={img} />
     {#if mark}<i class="spot" style:left="{mark[0] * 100}%" style:top="{mark[1] * 100}%" style:scale={1 / scale}></i>{/if}
   </div>
   {#if scale > 1}

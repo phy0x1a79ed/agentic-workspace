@@ -11,7 +11,7 @@ Track open questions about the information that manuscripts, figures and other p
 ## Waiting on the user
 
 - His impression of the exhibit space mock (`docs/exhibits/space-mock.html`, in the gallery under Design).
-- His word on the chat with no panel: “almost invisible, but somehow still have the text be legible”, as in the game Tera.
+- His word on the chat as speech bubbles, and on the page state demo.
 - His impressions of the live base view: a comment on a sentence, an image and a figure, the copy button of the reference site (x0327ad0c), and a comment on a 3D view there.
 
 ## Preferences
@@ -60,3 +60,4 @@ None active.
 - **desk-layout** — the exhibit over the middle and right columns, and the chat in a floating panel.
 - **polish** — libraries from two hosts, a warning about what will not load, and files that the browser keeps.
 - **live-site** — a plugin's page with its backend as an exhibit, allowed by its own manifest.
+- **page-state** — Houston keeps the values of an interactive page, and the agent reads them when it looks. The arrangement of an exhibit space can use the same store.

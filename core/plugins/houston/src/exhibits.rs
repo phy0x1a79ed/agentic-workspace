@@ -13,12 +13,13 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::files;
 use crate::fleet;
 use crate::gate::Browser;
 use crate::http::{json_body, ApiError, App};
+use crate::page_state::{Page, PageStates};
 use crate::sites::{address, Site};
 use crate::util::{kept, lock, new_id, now_ms, save};
 
@@ -323,13 +324,14 @@ pub struct Exhibits {
     seen_file: PathBuf,
     seen: Mutex<BTreeMap<String, i64>>,
     pub patches: PathBuf,
+    pub pages: PageStates,
     turns: Mutex<HashMap<[String; 3], Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl Exhibits {
     pub fn open(state: &FsPath) -> Exhibits {
         let seen_file = state.join("exhibits-seen.json");
-        Exhibits { seen: Mutex::new(kept(&seen_file)), seen_file, patches: state.join("patches"), turns: Default::default() }
+        Exhibits { seen: Mutex::new(kept(&seen_file)), seen_file, patches: state.join("patches"), pages: PageStates::new(state), turns: Default::default() }
     }
 
     fn saw(&self, project: &str, id: &str, version: i64) -> std::io::Result<()> {
@@ -531,6 +533,43 @@ async fn seen(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)):
     Ok(Json(json!({})))
 }
 
+/// Sets values of an exhibit's page, and tells every open page. `from` is the page that set them, which has them already.
+pub fn set_state(app: &App, of: [&str; 3], by: &str, from: &str, set: &Map<String, Value>) -> Result<Page, String> {
+    let page = app.exhibits.pages.set(of, by, set)?;
+    app.live.tell(json!({"t": "state", "node": of[0], "project": of[1], "id": of[2], "from": from, "set": set}));
+    Ok(page)
+}
+
+#[derive(Deserialize)]
+struct Setting {
+    from: String,
+    set: Map<String, Value>,
+}
+
+/// The project of a session, for the state of one of its exhibits.
+async fn page_of(app: &App, node: &str, id: &str, xid: &str) -> Result<(String, String), ApiError> {
+    if !crate::util::safe(xid, "", 16) {
+        return Err(ApiError::new(400, "bad_id", "not an exhibit's id"));
+    }
+    let target = app.target(node, id)?;
+    let (project, _) = place_of(app, &target.node, &target.id).await.map_err(|e| ApiError::new(404, "gone", &e))?;
+    Ok((target.node, project))
+}
+
+async fn state_read(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id, xid)): Path<(String, String, String)>) -> Reply {
+    app.reader(&headers)?;
+    let (node, project) = page_of(&app, &node, &id, &xid).await?;
+    Ok(Json(json!({"project": project, "values": app.exhibits.pages.read([&node, &project, &xid]).values})))
+}
+
+async fn state_set(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id, xid)): Path<(String, String, String)>, body: Bytes) -> Reply {
+    app.own_page(&headers)?;
+    let Setting { from, set } = json_body(&headers, &body)?;
+    let (node, project) = page_of(&app, &node, &id, &xid).await?;
+    set_state(&app, [&node, &project, &xid], "tony", &from, &set).map_err(|e| ApiError::new(400, "refused", &e))?;
+    Ok(Json(json!({})))
+}
+
 const LINK: &str = "](x:";
 
 pub fn has_links(text: &str) -> bool {
@@ -586,6 +625,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/session/{node}/{id}/exhibits", get(gallery))
         .route("/api/session/{node}/{id}/exhibits/seen", post(seen))
         .route("/api/session/{node}/{id}/exhibits/one/{xid}", get(one))
+        .route("/api/session/{node}/{id}/exhibits/state/{xid}", get(state_read).post(state_set))
 }
 
 #[cfg(test)]

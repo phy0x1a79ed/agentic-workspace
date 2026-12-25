@@ -3,7 +3,7 @@ import { Conversation } from '../chat/conversation.svelte';
 import { store } from './format';
 import { forecast } from './quota';
 import { hashOf, parseHash, type Tab, type View } from './route';
-import type { Account, EventEntry, Exhibit, Fleet, Gallery, ModelsAnswer, NodeStatus, Platform, QuotaRow, SeatRow, Selected, Session, Work, WorkList } from './types';
+import type { Account, EventEntry, Exhibit, Fleet, Gallery, ModelsAnswer, NodeStatus, Platform, QuotaRow, SeatRow, Selected, Session, StatePush, Work, WorkList } from './types';
 import { labelOf } from '../home/seats';
 
 /** What slides over Status: one agent's chat, a command's output, a question or plan, an exhibit by its id or place, or a file. */
@@ -98,9 +98,8 @@ class App {
   shell = $state.raw<Shell | null>(null);
   note = $state.raw<Toast | null>(null);
   sizes = $state({ foot: 0, top: 0 });
-  /** Where the chat floats over an exhibit, and whether what lies behind it there is light. The chat takes its tone from that. */
-  glass = $state.raw<{ left: number; top: number; width: number; height: number } | null>(null);
-  pale = $state(false);
+  /** The open pages that hear when a value they keep changes. */
+  readonly pages = new Set<(p: StatePush) => void>();
   /** The top bar is out of the way while the reader goes down. */
   away = $state(false);
   /** The share panel stands where the keyboard was. */
@@ -175,6 +174,7 @@ class App {
         if (this.seatsDue()) void this.loadSeats();
       }
       else if (p.t === 'events') this.takeOpen(p.open);
+      else if (p.t === 'state') this.pages.forEach((hear) => hear(p));
       else if (p.t === 'exhibits') { if (this.gallery?.project === p.project || this.subs.some((s) => s.kind === 'exhibit')) void this.exhibitsChanged(); }
       else if (p.t === 'conv' && p.node === this.selected?.node && p.id === this.selected.id) this.workSoon();
     });

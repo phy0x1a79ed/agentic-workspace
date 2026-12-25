@@ -179,6 +179,18 @@ Write a page that works as a site:
 
 **WARNING** The ticket is a key. Keep it out of every log. The TLS front, `/etc/awm/houston-tls/nginx.conf` on mizar, gives `/live/` no error log for this reason. It also allows bodies of 65 MB, just over Houston's own limit.
 
+### The state of a page
+
+A sealed page has no storage of its own, so Houston keeps values for it. The page and the agents of the project share them. The description of the tool verb `exhibits state` holds the page's functions, because an agent reads it there.
+
+- The state belongs to an exhibit's id, its project and its node. Every scope of the project shares it. A file that opens from the chat is no exhibit and keeps nothing.
+- Each value stands alone, and the last change of it wins. The changes list who made each one, as `tony` or a session's id.
+- An agent hears nothing of a change. It reads the state when it needs it.
+- A page that needs more than 256 KB, or work done on a server, is a live site.
+- Houston's page sets the values for the sealed page, for the open exhibit alone. A page cannot name another exhibit.
+
+**CAUTION** A page can hold any text, also text that a third party wrote. Take its values as data.
+
 ## Comments
 
 A comment on a spot goes to the session as a message: a quote with a link to the exhibit, the person's words, and a `comment` note with the spot. Houston keeps the newest 300 pictures in its state folder. While the session's plan waits for an answer Houston holds the comment, because a message would reject the plan. It sends the comment once the plan has its answer.
@@ -263,6 +275,7 @@ Require Houston's own `Origin` for every POST and WebSocket outside `/live/`. Se
 | `GET /api/files/<node>/sealed?path=` | an HTML or SVG file as a sealed page, § Exhibits |
 | `GET /api/session/<node>/<id>/exhibits` | `{project, scope, groups: [{id, title, icon}], exhibits: [Exhibit]}`: what the session's scope shows. `icon` is the drawing. An `Exhibit` is `{id, title, group, place, at, node, path, version, size, fresh, site}`. `site` is where a live site opens, else null. The file's fields are null when it is gone. `fresh` says that the person has not opened this version |
 | `GET /api/session/<node>/<id>/exhibits/one/<id or place>` | one `Exhibit`, for a link. It looks in every checkout of the project. 404 `gone` |
+| `GET` and `POST /api/session/<node>/<id>/exhibits/state/<exhibit>` | the values that an exhibit's page keeps. `POST {from, set}` changes some, and `from` names the frame that does not need to hear of it |
 | `POST /api/session/<node>/<id>/exhibits/seen {id, version}` | `{}` |
 | `POST /api/session/<node>/<id>/comment {text, exhibit?, title, path, quote?, spot, picture?}` | `{waits}`: true while a plan holds the comment back. `picture` is a PNG in base64 |
 | `GET /live/<ticket>/<path>` | a file of a live site, with no cookie. 403 `ticket` when the sign-in ended |
@@ -381,6 +394,7 @@ The server sends:
 
 - `{t: "events", open: [Entry]}`: on connect and on each change of the open entries.
 - `{t: "exhibits", node, project, scope}`: an agent changed the project's exhibits. A change of a file's content sends nothing, so the page also reads the versions when it opens the gallery.
+- `{t: "state", node, project, id, from, set}`: values that the page of exhibit `id` keeps changed. `from` is the frame that changed them, or empty for an agent.
 
 After a lost connection the browser connects again and sends its last `end` as `after`.
 

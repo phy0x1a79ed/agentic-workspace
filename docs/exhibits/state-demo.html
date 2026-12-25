@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Which beds to plant</title>
+<style>
+body{margin:0;background:#1b1b1a;color:#e6e4dd;font:16px/1.5 system-ui,sans-serif}main{max-width:620px;margin:0 auto;padding:36px 24px}h1{font-size:26px;margin:0 0 6px}p{color:#a9a69c;margin:0 0 26px}
+label{display:flex;align-items:center;gap:12px;padding:9px 0}input[type=range]{flex:1;accent-color:#6ea8ff}input[type=checkbox]{width:20px;height:20px;accent-color:#6ea8ff}output{width:52px;text-align:right;font-variant-numeric:tabular-nums}
+.bar{height:26px;border-radius:5px;background:#6ea8ff;min-width:2px;transition:width .15s}.off .bar{background:#4a4a46}.off{color:#8d8a80}.row{display:grid;grid-template-columns:150px 1fr;align-items:center}textarea{width:100%;box-sizing:border-box;margin-top:22px;min-height:80px;padding:12px;border-radius:10px;border:0;background:#30302e;color:inherit;font:inherit}
+</style>
+<main><h1>Which beds to plant</h1><p>A made-up example. What you set here is kept, and the agent can read it and change it.</p>
+<label>Least sun, hours a day <input type="range" id="least" min="0" max="8" step="0.1"><output id="says"></output></label>
+<div id="beds"></div><textarea id="note" placeholder="A note for the agent"></textarea></main>
+<script>
+const $ = (id) => document.getElementById(id), state = window.houston?.state;
+const beds = [['Long bed', 7.1], ['East bed', 4.2], ['West bed', 3.9], ['Herb box', 5.6]];
+let least = 4, skip = [];
+$('beds').innerHTML = beds.map(([name], i) => `<div class="row"><label><input type="checkbox" data-i="${i}">${name}</label><div class="bar"></div></div>`).join('');
+function draw() {
+  $('least').value = least; $('says').value = least.toFixed(1) + ' h';
+  [...$('beds').children].forEach((row, i) => { const [name, sun] = beds[i]; row.querySelector('input').checked = !skip.includes(name); row.classList.toggle('off', skip.includes(name) || sun < least); row.querySelector('.bar').style.width = sun / 8 * 100 + '%'; });
+}
+$('least').oninput = (e) => { least = +e.target.value; draw(); state?.set('least_sun_hours', least); };
+$('beds').onchange = (e) => { const name = beds[e.target.dataset.i][0]; skip = e.target.checked ? skip.filter((n) => n !== name) : [...skip, name]; draw(); state?.set('beds_left_out', skip); };
+$('note').oninput = (e) => state?.set('note', e.target.value);
+state?.on('least_sun_hours', (v) => { least = v ?? 4; draw(); });
+state?.on('beds_left_out', (v) => { skip = v ?? []; draw(); });
+state?.on('note', (v) => { $('note').value = v ?? ''; });
+draw();
+</script></html>

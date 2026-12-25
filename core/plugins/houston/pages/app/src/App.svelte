@@ -72,7 +72,6 @@
   const newest = $derived(app.conv?.items.at(-1)?.id);
   $effect(() => { if (!app.stage || saying) read = newest; });
   $effect(() => { void app.conv; read = untrack(() => newest); });
-  $effect(() => { void [gap, app.slim, left, app.sizes.foot]; app.glass = app.stage && saying ? panel.getBoundingClientRect() : null; });
   let held: { x: number; y: number; right: number; bottom: number } | null = null;
   function grab(e: PointerEvent) {
     if (!app.stage || e.button || !(e.target instanceof Element) || !e.target.closest('#grip')) return;
@@ -101,7 +100,7 @@
   const chatShown = $derived(app.desk || (!app.home && !app.view && !app.subs.length));
 </script>
 
-<svelte:window onresize={() => { if (app.glass) app.glass = panel.getBoundingClientRect(); }} onpointermove={nearing} onclick={(e) => { const a = linkOf(e); if (a) void app.openExhibit(a.dataset.x!); }} onpointerover={(e) => { if (e.pointerType === 'mouse') void named(linkOf(e)); }} onkeydown={(e) => {
+<svelte:window onpointermove={nearing} onclick={(e) => { const a = linkOf(e); if (a) void app.openExhibit(a.dataset.x!); }} onpointerover={(e) => { if (e.pointerType === 'mouse') void named(linkOf(e)); }} onkeydown={(e) => {
   if (e.key !== 'Escape' || e.defaultPrevented) return;
   if (app.stage && saying && panel.contains(document.activeElement)) say(false);
   else if (app.subs.length) app.pop();
@@ -112,7 +111,7 @@
   style:--wl="{app.slim ? 0 : left}px" style:--wr="{right}px" style:--foot="{app.sizes.foot}px" style:--h="{app.sizes.top}px">
   <TopBar />
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div id="chat" class:pale={app.stage && app.pale} bind:this={panel} inert={app.stage && !saying} style:--cx="{gap.right}px" style:--cy="{gap.bottom}px" onpointerdown={grab} onpointermove={drag} onpointerup={drop} onpointercancel={drop}>
+  <div id="chat" bind:this={panel} inert={app.stage && !saying} style:--cx="{gap.right}px" style:--cy="{gap.bottom}px" onpointerdown={grab} onpointermove={drag} onpointerup={drop} onpointercancel={drop}>
   {#if app.fresh}
     <NewChat />
   {:else if app.selected && app.conv}

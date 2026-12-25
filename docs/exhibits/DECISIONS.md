@@ -95,7 +95,7 @@ On an HTML page a tap must still work the page, so a button in the header switch
 **Design.**
 
 - An open exhibit, plan, report or review fills all but the left column. Closing it gives the three columns back. Questions, approvals and background work stay in the right column.
-- A round button at the bottom right opens the chat over the exhibit. It has no visible panel, as in a game: the words carry an outline of their own and lie on a blur with no edges (“almost invisible, but somehow still have the text be legible”). The words are dark over a light exhibit and light over a dark one, and the exhibit says which it is. The chat holds the messages and the message box. A grip shows under the mouse and drags it, and it docks when dropped near the corner. The browser remembers its place. New messages push the others up.
+- A round button at the bottom right opens the chat over the exhibit. It has no panel: each message is a speech bubble over the exhibit, and the bubbles fade out near the top (“no background but messages themselves get a speech bubble”). The chat holds the messages and the message box. A grip shows under the mouse and drags it, and it docks when dropped near the corner. The browser remembers its place. New messages push the others up.
 - A green dot on the button says that the agent wrote something while the panel was closed.
 - A comment is a pop-up beside its spot, and a bar at the bottom on a phone. Alt with a click opens it on any page, document or image. The button in the bar does the same for pages without Alt.
 
@@ -133,3 +133,13 @@ On an HTML page a tap must still work the page, so a button in the header switch
 - Houston's page fetches a site's files for it, because Chrome gives a sealed frame a new, empty cache on each open. The page hands over files of that site alone. A real origin per site would cache scripts and pictures too, and needs a name and a certificate of its own.
 
 **Landed.** `core/plugins/houston/src/sites.rs`, and the page's `exhibit` in the gateway. `docs/harness-chat/API.md` § Live sites says what a page has to do.
+
+## page-state, 2026-12-25
+
+**Question.** How does an agent learn what Tony changes in an interactive exhibit?
+
+**Tony's words.** “if the agent does something and then I change something within the exhibit or HTML that they built, they should be able to somehow have like an easy to set up stand-up backend”. On when the agent hears of it: “C. Only when it looks.”
+
+**Design.** Houston is the backend. It keeps a small set of values for each exhibit, which the page and the agent both read and change. An open page changes at once when the agent sets a value. The agent gets no message about a change.
+
+**Landed.** `core/plugins/houston/src/page_state.rs`, `sealed.js` and the verb `exhibits state`. `docs/harness-chat/API.md` § The state of a page has the rules. `docs/exhibits/state-demo.html` is an example.
