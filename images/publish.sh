@@ -20,5 +20,6 @@ if ! ssh "$node" "test -e $sif"; then
 fi
 materials="[{\"path\":\"$sif\",\"type\":{\"tool\":\"$name\",\"version\":\"$version\"}}]"
 for entry in mizar altair capella lyra; do
-    timeout 30 awm outsource import --to "$node" --materials "$materials" --node "$entry" >/dev/null && echo "$entry: registered" || echo "$entry: not registered" >&2
+    { timeout 30 awm outsource import --to "$node" --materials "$materials" --node "$entry" >/dev/null && echo "$entry: registered" || echo "$entry: not registered" >&2; } &
 done
+wait

@@ -195,15 +195,12 @@ fn promises_dir(dir: &Path) -> PathBuf {
 fn contain(set: &mut OfferSet) -> Result<(), String> {
     let OfferSet { steps, start, .. } = set;
     for step in steps {
-        let is = |name: &str, item: &Value, end: &str| {
+        let archive = |name: &str, item: &Value| {
             let paths = start.iter().filter(|f| f.as_at().is_some_and(|(id, _)| item["id"] == id)).filter_map(Fact::path);
-            std::iter::once(name).chain(paths).any(|p| p.ends_with(end))
+            std::iter::once(name).chain(paths).find_map(|p| if p.ends_with(".oci") { Some(true) } else { p.ends_with(".sif").then_some(false) })
         };
-        let files: Vec<(String, bool)> = (step.spec["stage"].as_object().into_iter().flatten())
-            .map(|(name, item)| (name, is(name, item, ".sif"), is(name, item, ".oci")))
-            .filter(|(_, sif, oci)| *sif || *oci)
-            .map(|(name, _, oci)| (name.clone(), oci))
-            .collect();
+        let files: Vec<(String, bool)> =
+            step.spec["stage"].as_object().into_iter().flatten().filter_map(|(name, item)| Some((name.clone(), archive(name, item)?))).collect();
         let env = &step.spec["env"];
         let named = env["container"].as_str().or(env["image"].as_str()).filter(|n| files.iter().all(|f| f.0 != *n));
         let all: Vec<&str> = files.iter().map(|f| f.0.as_str()).chain(named).collect();

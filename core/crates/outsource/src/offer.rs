@@ -121,23 +121,20 @@ struct Material {
 }
 
 /// The materials of a request: no two share a name, and at most one is a `.env` file. The market
-/// finds a container file among them; `address` is a container that the provider pulls.
+/// finds a container file among them.
 struct Materials {
     all: Vec<Material>,
     env: Option<Value>,
-    address: Option<String>,
 }
 
 impl Materials {
     async fn gather(reqs: &[Req], site: &Site) -> Result<Materials, String> {
         let mut all: Vec<Material> = vec![];
-        let mut address = None;
+        let mut addresses: Vec<&str> = vec![];
         for req in reqs {
             if let Req::Path(p) = req {
                 if p.starts_with("docker://") {
-                    if let Some(other) = address.replace(p.clone()) {
-                        return Err(two_containers(&[&other, p]));
-                    }
+                    addresses.push(p);
                     continue;
                 }
             }
@@ -157,20 +154,23 @@ impl Materials {
                     let mut env = pulled(&container, site).await;
                     env["stage"] = m.name.clone().into();
                     Some(env)
-                } else if all.iter().any(|o| o.name == container && o.file) {
+                } else if all.iter().any(|o| o.name == container) {
                     Some(json!({"stage": m.name, "image": container}))
                 } else {
-                    return Err(format!("{}: container {container:?} is neither a URI nor a file among the requires", m.name));
+                    return Err(format!("{}: container {container:?} is neither a URI nor among the requires", m.name));
                 }
             }
             _ => None,
         };
-        let env = match (env, &address) {
-            (Some(env), Some(a)) => return Err(two_containers(&[env["stage"].as_str().unwrap_or_default(), a])),
-            (None, Some(a)) => Some(pulled(a, site).await),
-            (env, None) => env,
+        let named: Vec<&str> = env.iter().filter_map(|e| e["stage"].as_str()).chain(addresses).collect();
+        if named.len() > 1 {
+            return Err(two_containers(&named));
+        }
+        let env = match (&env, named.first()) {
+            (None, Some(address)) => Some(pulled(address, site).await),
+            _ => env,
         };
-        Ok(Materials { all, env, address })
+        Ok(Materials { all, env })
     }
 
     fn stage(&self) -> Value {
@@ -249,8 +249,9 @@ pub async fn compile(args: Value, site: &Site) -> Result<OfferSet, String> {
     if !kept.is_empty() {
         identity.insert("typed".into(), Value::Array(kept.clone()).to_string());
     }
-    if let Some(address) = &mats.address {
-        identity.insert("container".into(), address.clone());
+    // An address is no material, so the inputs do not tell it.
+    if let Some(address) = mats.env.as_ref().filter(|e| e["stage"].is_null()).and_then(|e| e["container"].as_str()) {
+        identity.insert("container".into(), address.into());
     }
     let mut spec = json!({"script": t.protocol, "stage": mats.stage(), "outputs": outputs});
     if let Some(env) = mats.env.clone() {

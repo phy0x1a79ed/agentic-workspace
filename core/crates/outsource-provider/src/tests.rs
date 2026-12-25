@@ -1047,8 +1047,8 @@ async fn a_staged_image_runs_without_a_pull() {
     assert!(!log.contains("pull") && log.contains(&format!("{} bash -c echo built", sif.display())), "{log}");
 }
 
-/// An archive from `docker save` crosses this provider's own route once and is converted once, so a
-/// second job runs with the source gone.
+/// An archive from `docker save` crosses this provider's own route once and is converted once, by a
+/// prep as by a job, so the jobs after it run with the source gone.
 #[tokio::test]
 async fn an_archive_is_fetched_and_converted_once() {
     let d = tempfile::tempdir().unwrap();
@@ -1057,8 +1057,11 @@ async fn an_archive_is_fetched_and_converted_once() {
     let mut m = Mkt::start(vec![Provider::local(c)]);
     let archive = d.path().join("py.oci");
     std::fs::write(&archive, "layers").unwrap();
-    for tag in ["a", "b"] {
+    for tag in ["prep", "a", "b"] {
         let mut s = task(&[("job", tag)], "", vec!["py".into()]);
+        if tag == "prep" {
+            (s.op, s.slots) = ("prep".into(), vec![]);
+        }
         s.spec = json!({"script": format!("echo {tag} > out.txt"), "stage": {"py.oci": {"id": "py"}}, "outputs": ["out.txt"], "env": {"image": "py.oci", "archive": true}});
         let set = OfferSet { start: vec![Fact::at_path("py", "src", &archive.to_string_lossy())], ..set_of(vec![s]) };
         assert_eq!(error_of(&m.run("p", tag, &set).await), None);
