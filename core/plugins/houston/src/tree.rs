@@ -47,6 +47,7 @@ const PLACE_KEEP_MS: i64 = crate::http::DAYS_MAX as i64 * DAY_MS;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EdgeKind {
+    Follows,
     Continued,
     Seeded,
     Cleared,
@@ -61,15 +62,22 @@ impl EdgeKind {
     /// The place among the kinds that a journal records as a parent, strongest first.
     fn rank(self) -> u8 {
         match self {
-            EdgeKind::Continued | EdgeKind::Seeded => 0,
-            EdgeKind::Cleared => 1,
-            _ => 2,
+            EdgeKind::Follows => 0,
+            EdgeKind::Continued | EdgeKind::Seeded => 1,
+            EdgeKind::Cleared => 2,
+            _ => 3,
         }
+    }
+
+    /// Whether the earlier session handed its work over, with a text.
+    fn handed(self) -> bool {
+        matches!(self, EdgeKind::Continued | EdgeKind::Seeded)
     }
 
     /// The kind of a parent link, as the journal names it.
     fn of(how: &str) -> Option<EdgeKind> {
         match how {
+            "follows" => Some(EdgeKind::Follows),
             "continued" => Some(EdgeKind::Continued),
             "seeded" => Some(EdgeKind::Seeded),
             "clear" => Some(EdgeKind::Cleared),
@@ -386,7 +394,7 @@ fn edges_of(nodes: &[TreeNode], written: &BTreeMap<&str, Vec<&Post>>, live: &[Se
         let mut mine: Vec<TreeEdge> = vec![];
         for l in links.get(to).into_iter().flatten() {
             let Some(parent) = shown(&l.parent).filter(|p| older(p) && !mine.iter().any(|e| e.kind == l.kind && e.from == p.id)) else { continue };
-            mine.push(if l.kind.rank() == 0 {
+            mine.push(if l.kind.handed() {
                 let title = Some(parent.title.clone()).filter(|t| !t.is_empty() && !parent.private);
                 let holds = if title.is_some() { Holds::Handover } else { Holds::Nothing };
                 TreeEdge { from: parent.id.clone(), to: to.into(), kind: l.kind, main: false, at: l.at, title, score: None, holds }
@@ -394,7 +402,7 @@ fn edges_of(nodes: &[TreeNode], written: &BTreeMap<&str, Vec<&Post>>, live: &[Se
                 left_by(parent, l.kind)
             });
         }
-        if links.get(to).is_none_or(|l| l.iter().all(|l| l.kind.rank() == 0)) {
+        if links.get(to).is_none_or(|l| !l.iter().any(|l| matches!(l.kind, EdgeKind::Cleared | EdgeKind::Started))) {
             mine.extend(starter.get(to).and_then(|by| shown(by)).filter(|p| older(p)).map(|p| left_by(p, EdgeKind::Started)));
         }
         // A session sits in the project it works in. A link from another one only shows.
@@ -921,6 +929,8 @@ mod tests {
         let all = [link(1, 4, Started, 40), link(2, 4, Cleared, 41), link(1, 4, Seeded, 90), link(3, 4, Continued, 60)];
         let of = |links: &[Parent]| lines(&grown(&posts, links, &[], &[], &[]));
         assert_eq!(of(&all), [(3, 4, Continued, true), (1, 4, Seeded, false), (2, 4, Cleared, false), (1, 4, Started, false), (2, 4, Cites, false)]);
+        let named = [&all[..], &[link(2, 4, Follows, 95)]].concat();
+        assert_eq!(of(&named)[..2], [(2, 4, Follows, true), (3, 4, Continued, false)], "the one named comes first");
         assert_eq!(of(&all[..2])[0], (2, 4, Cleared, true));
         assert_eq!(of(&all[..1])[0], (1, 4, Started, true));
         assert_eq!(of(&[]), [(3, 4, Scope, true), (2, 4, Cites, false)], "a citation is a link only");
@@ -972,6 +982,9 @@ mod tests {
         let got: Vec<_> = tree.nodes.iter().map(|n| (n.title.as_str(), n.project.as_deref(), n.live, n.node.as_str(), n.private)).collect();
         assert_eq!(got, [("live 1", Some("q"), true, "mizar", true), ("live 2", Some("q"), true, "mizar", false)]);
         assert_eq!(lines(&tree), [(1, 2, EdgeKind::Started, true)]);
+        let live = [row(1, json!({"project": "p"})), row(2, json!({"project": "p"})), row(3, json!({"project": "p", "parent": id(1)}))];
+        let tree = grown(&[], &[link(2, 3, EdgeKind::Follows, 900)], &[], &[], &live);
+        assert_eq!(lines(&tree)[1..], [(2, 3, EdgeKind::Follows, true), (1, 3, EdgeKind::Started, false)], "its starter still shows");
     }
 
     #[test]

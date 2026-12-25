@@ -27,7 +27,7 @@ git push -q github dev
 cd "$awm/release-candidate"
 scripts/remote-pins.sh
 PATH="$HOME/miniforge3/envs/dsh/bin:$PATH" scripts/run-tests.sh --smoke --changed release
-git add -u scripts
+git add scripts
 git diff --cached --quiet || git commit -m "release: refresh the pins"
 
 cd "$awm/release"

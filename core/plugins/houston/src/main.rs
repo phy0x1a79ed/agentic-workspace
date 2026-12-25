@@ -7,6 +7,7 @@ mod comments;
 mod conv;
 mod drafts;
 mod events;
+mod expiry;
 mod exhibits;
 mod exhibits_tool;
 mod facts;
@@ -74,6 +75,7 @@ async fn main() -> anyhow::Result<()> {
         prefs: settings::Prefs::open(state_dir.join("settings.json"))?,
         models: Default::default(),
         facts: Default::default(),
+        expiry: expiry::Expiry::open(state_dir.join("sign-ins-seen.json")),
         seats: Default::default(),
         exhibits: exhibits::Exhibits::open(&state_dir),
         comments: comments::Comments::open(&state_dir),

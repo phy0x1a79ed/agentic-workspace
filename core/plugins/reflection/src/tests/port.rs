@@ -189,6 +189,12 @@ async fn list_other_names_each_failing_provider_and_each_rows_node_and_fills_eve
     fx.run("list_other", json!({})).await;
     assert_eq!(fx.ds().calls_of("list").len(), 3, "a local provider is never marked down");
 
+    // The short list names only what finds a session, and asks a harness nothing new.
+    let short = fx.run("list_other", json!({"brief": true})).await;
+    for row in short["sessions"].as_array().unwrap() {
+        assert!(row["id"].is_string() && row.as_object().unwrap().iter().all(|(k, v)| ["name", "id", "node", "scope", "state", "needs", "link"].contains(&k.as_str()) && v.is_string()), "{row}");
+    }
+
     // telemetry reads a row with no node as its own node's, and every node lists every harness.
     fx.ds().down.store(false, std::sync::atomic::Ordering::SeqCst);
     fx.ds().set("d1", json!({"session_id": "ds00000000000000000000000000000001"}));

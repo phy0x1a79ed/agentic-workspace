@@ -96,6 +96,13 @@ fn missing(id: &str) -> AxResponse {
 
 async fn token(State(s): State<St>, Form(f): Form<HashMap<String, String>>) -> AxResponse {
     let mut st = s.lock().unwrap();
+    if f.get("grant_type").is_some_and(|g| g == "authorization_code") {
+        assert!(!f["code_verifier"].is_empty() && f["redirect_uri"] == "http://localhost:8765/");
+        // `other` is the consent of an account that cannot open the drive, and `less` one with the drive left out.
+        let token = if f["code"] == "other" { "r-other" } else { "r-test" };
+        let scope = if f["code"] == "less" { "openid" } else { SCOPE };
+        return Json(json!({"access_token": "a", "refresh_token": token, "scope": scope})).into_response();
+    }
     if f.get("grant_type").map(String::as_str) != Some("refresh_token") || f.get("refresh_token").map(String::as_str) != Some("r-test") {
         return (Sc::BAD_REQUEST, Json(json!({"error": "invalid_grant", "error_description": "Bad Request"}))).into_response();
     }
@@ -322,6 +329,7 @@ fn cfg(root: &str) -> BucketConfig {
         client_id: "c-test".into(),
         client_secret: "s-test".into(),
         refresh_token: "r-test".into(),
+        token_file: None,
         cooperative: false,
     }
 }
@@ -419,6 +427,41 @@ async fn token_is_cached_then_refreshed_once_on_a_401() {
     b.probe().await.unwrap();
     b.probe().await.unwrap();
     assert_eq!(s.st.lock().unwrap().issued, 4);
+}
+
+#[tokio::test]
+async fn a_dead_drive_is_signed_in_again_with_the_address_google_returned_to() {
+    let s = stand(tree()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("g.token");
+    std::fs::write(&file, "r-dead\n").unwrap();
+    let b = GoogleDrive::with_urls(BucketConfig { refresh_token: "r-dead".into(), token_file: Some(file.clone()), ..cfg("") }, s.urls.clone()).unwrap();
+    let kept = || std::fs::read_to_string(&file).unwrap();
+    assert!(b.probe().await.unwrap_err().message.contains("invalid_grant"));
+    assert!(b.reconnect(Some("http://localhost:8765/?code=x")).await.unwrap_err().message.contains("no reconnect is under way"));
+
+    let url = b.reconnect(None).await.unwrap()["url"].as_str().unwrap().to_string();
+    assert!(url.contains("access_type=offline") && url.contains(&urlencoding::encode(SCOPE).into_owned()));
+    let state = url.split("state=").nth(1).unwrap().split('&').next().unwrap();
+    for (answer, why) in [
+        (format!("https://evil.example/?state={state}&code=ok"), "starts with"),
+        ("http://localhost:8765/?state=forged&code=ok".to_string(), "another reconnect"),
+        (format!("http://localhost:8765/?state={state}&error=access_denied"), "Google refused"),
+        (format!("http://localhost:8765/?state={state}&code=less"), "left out access"),
+    ] {
+        let e = b.reconnect(Some(&answer)).await.unwrap_err();
+        assert!(e.message.contains(why), "{}", e.message);
+    }
+    assert_eq!(kept(), "r-dead\n");
+    b.reconnect(Some(&format!("http://localhost:8765/?state={state}&code=ok"))).await.unwrap();
+    b.probe().await.unwrap();
+    assert_eq!(kept(), "r-test\n");
+
+    let url = b.reconnect(None).await.unwrap()["url"].as_str().unwrap().to_string();
+    let state = url.split("state=").nth(1).unwrap().split('&').next().unwrap();
+    assert!(b.reconnect(Some(&format!("http://localhost:8765/?state={state}&code=other"))).await.unwrap_err().message.contains("does not open this drive"));
+    b.probe().await.unwrap();
+    assert_eq!(kept(), "r-test\n", "a sign-in to the wrong account changes nothing");
 }
 
 #[test]

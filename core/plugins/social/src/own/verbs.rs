@@ -17,7 +17,8 @@ use crate::own::gmail::{Draft, DraftFile, Endpoints, GmailConnector};
 use crate::own::slack::SlackUser;
 use crate::own::Account;
 
-const PROBE_TIMEOUT_S: u64 = 20;
+/// A chat site's tab may load first.
+const PROBE_TIMEOUT_S: u64 = 45;
 
 type R = Result<Value, VerbError>;
 
@@ -129,8 +130,8 @@ impl Own {
 
     // -- mail and chat ---------------------------------------------------------------
 
-    /// Each account, probed now unless `probe` is false, then the chat sites.
-    pub async fn accounts(&self, probe: bool) -> R {
+    /// Each account and then each chat site, probed now unless `probe` is false.
+    pub async fn accounts(&self, hub: &awm_plugin_sdk::Hub, probe: bool) -> R {
         let probes = self.accounts.iter().map(|(name, a)| async move {
             let mut row = json!({"name": name, "platform": a.platform(), "via": "account"});
             if probe {
@@ -138,8 +139,15 @@ impl Own {
             }
             row
         });
-        let mut rows = futures_util::future::join_all(probes).await;
-        rows.extend(crate::own::config::SITES.iter().map(|site| json!({"name": site, "platform": site, "via": "browser"})));
+        let sites = crate::own::config::SITES.iter().map(|site| async move {
+            let mut row = json!({"name": site, "platform": site, "via": "browser"});
+            if probe {
+                live(&mut row, probed(async { Chat::new(hub, site)?.probe().await }).await);
+            }
+            row
+        });
+        let (accounts, sites) = tokio::join!(futures_util::future::join_all(probes), futures_util::future::join_all(sites));
+        let rows = [accounts, sites].concat();
         Ok(json!({"accounts": rows}))
     }
 
@@ -373,6 +381,11 @@ impl Own {
     pub async fn bucket_cp(&self, call: Call) -> R {
         let b = self.bucket(&s(&call.args, "bucket"))?;
         Ok(json!({"entry": b.cp(&s(&call.args, "src"), &s(&call.args, "dst"), truthy(call.args.get("overwrite")), truthy(call.args.get("parents"))).await?}))
+    }
+
+    pub async fn bucket_reconnect(&self, call: Call) -> R {
+        let answer = Some(s(&call.args, "answer")).filter(|a| !a.is_empty());
+        self.bucket(&s(&call.args, "bucket"))?.reconnect(answer.as_deref()).await
     }
 
     pub async fn bucket_search(&self, call: Call) -> R {

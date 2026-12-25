@@ -1018,6 +1018,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite 0.26.2",
  "tracing",
+ "url",
  "urlencoding",
  "uuid",
 ]
@@ -1458,6 +1459,25 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "awm-plugin-secrets"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "awm-plugin-sdk 0.4.0",
+ "awm-trust 0.4.0",
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "futures-util",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]

@@ -49,6 +49,10 @@ export interface SeatRow {
   breaker: { hold_until: number } | null;
   /** The last line into the seat. Its agent's replies are only in its transcript. */
   last_line: { who: string; text: string; at: number } | null;
+  /** The person's lines that the agent has not taken yet, oldest first. */
+  waiting?: { text: string; dictated: boolean }[];
+  /** The question open in the agent's terminal, which holds the lines back. */
+  asking?: string | null;
 }
 export interface ImageRef { ref: string; mime: string }
 
@@ -100,7 +104,7 @@ export interface TreeNode {
   private: boolean;
 }
 /** `from` is the older session. A session has at most one `main` edge to it, which places it in the tree. */
-export type EdgeKind = 'continued' | 'seeded' | 'cleared' | 'started' | 'scope' | 'cites' | 'opened' | 'alike';
+export type EdgeKind = 'follows' | 'continued' | 'seeded' | 'cleared' | 'started' | 'scope' | 'cites' | 'opened' | 'alike';
 export interface TreeEdge { from: string; to: string; kind: EdgeKind; main: boolean; at: number; title: string | null; score?: number }
 export interface Tree { nodes: TreeNode[]; edges: TreeEdge[]; order: { projects: string[]; families: string[]; hues?: Record<string, number> }; at: number }
 export interface Join { title: string | null; text: string; at: number | null }

@@ -45,6 +45,17 @@ fn channel_node(app: &App) -> Result<String, ApiError> {
     nodes.iter().find(|n| **n == app.node).or(nodes.first()).cloned().ok_or_else(|| ApiError::new(502, "node", NO_CHANNEL))
 }
 
+/// Take the notes out of the lines that a seat's row shows.
+fn clean(row: &mut Value) {
+    if let Some(said) = row["last_line"]["text"].as_str().map(notes::read) {
+        row["last_line"]["text"] = json!(said.text);
+    }
+    for line in row.get_mut("waiting").and_then(Value::as_array_mut).into_iter().flatten() {
+        let said = notes::read(line.as_str().unwrap_or_default());
+        *line = json!({"text": said.text, "dictated": said.dictated});
+    }
+}
+
 impl Seats {
     /// The seats, read again when the last read is older than `max_age`. A failed read keeps the last good rows.
     async fn current(&self, app: &App, max_age: Duration) -> Kept {
@@ -59,7 +70,11 @@ impl Seats {
         let mut kept = lock(&self.0);
         kept.at = Some(Instant::now());
         match asked {
-            Ok(answer) => (kept.rows, kept.error) = (answer["channels"].as_array().cloned().unwrap_or_default(), None),
+            Ok(mut answer) => {
+                let mut rows = answer["channels"].as_array_mut().map(std::mem::take).unwrap_or_default();
+                rows.iter_mut().for_each(clean);
+                (kept.rows, kept.error) = (rows, None);
+            }
             Err(e) => kept.error = Some(e),
         }
         kept.clone()
@@ -159,6 +174,17 @@ mod tests {
         let (_, _, slow) = ask(&site, Method::GET, "/api/seats", &site.signed_in, HOST, "").await;
         assert_eq!((started.elapsed(), &slow["seats"], slow["error"].as_str()), (LIST_TIMEOUT, &json!([row]), Some("no answer in time")));
         assert_eq!(ask(&site, Method::GET, "/api/seats", &HeaderMap::new(), HOST, "").await.0, StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn a_seats_lines_show_without_their_notes() {
+        let spoken = notes::write("call Sam", &[Note::Dictated]);
+        let mut row = json!({"last_line": {"who": "Tony", "text": spoken}, "waiting": ["typed", spoken]});
+        clean(&mut row);
+        assert_eq!(row, json!({"last_line": {"who": "Tony", "text": "call Sam"}, "waiting": [{"text": "typed", "dictated": false}, {"text": "call Sam", "dictated": true}]}));
+        let mut bare = json!({"name": "a", "last_line": null});
+        clean(&mut bare);
+        assert_eq!(bare, json!({"name": "a", "last_line": null}));
     }
 
     #[tokio::test]

@@ -25,6 +25,8 @@ pub const MAX_REASON: usize = 200;
 pub const PARENT_KINDS: [&str; 2] = ["start", "clear"];
 /// A session took up the work of an earlier one: an agent asked for it, or Tony seeded the new session with it.
 pub const HANDOVER_KINDS: [&str; 2] = ["continued", "seeded"];
+/// The session that this one continues from in the tree, as someone named it. It carries no authority.
+pub const FOLLOWS: &str = "follows";
 pub const MAX_EDGES: usize = 200;
 
 /// Beside the schema and not a version of it, so the previous build still opens the database. A
@@ -38,6 +40,12 @@ CREATE TABLE IF NOT EXISTS session_handovers (
     at       REAL NOT NULL,
     text     TEXT NOT NULL,
     PRIMARY KEY (session, parent)
+);
+CREATE TABLE IF NOT EXISTS session_follows (
+    session  TEXT PRIMARY KEY,
+    parent   TEXT NOT NULL,
+    node     TEXT NOT NULL DEFAULT '',
+    at       REAL NOT NULL
 );
 ";
 
@@ -245,7 +253,7 @@ impl Journals {
     /// Record who started a session. The first link wins; false when nothing changed.
     pub fn set_parent(&self, session_id: &str, parent_id: &str, how: &str, node: &str, at: Option<f64>) -> Result<bool> {
         if !PARENT_KINDS.contains(&how) {
-            return Err(Fail::value(format!("how is one of ('start', 'clear', 'continued', 'seeded'), not {}", str_repr(how))));
+            return Err(Fail::value(format!("how is one of ('start', 'clear', 'continued', 'seeded', 'follows'), not {}", str_repr(how))));
         }
         let Some((session, parent)) = pair(session_id, parent_id)? else { return Ok(false) };
         let at = at.unwrap_or_else(|| awm_pycompat::time::now_us() as f64 / 1e6);
@@ -279,16 +287,38 @@ impl Journals {
         })
     }
 
-    /// The parent edges of one session: its handovers, first given first, then its start or clear.
+    /// Name the session that `session_id` continues from in place of the one named before, or none
+    /// when `parent_id` is empty. False when nothing changed.
+    pub fn set_follows(&self, session_id: &str, parent_id: &str, node: &str) -> Result<bool> {
+        if parent_id.is_empty() {
+            let session = SessionId::checked(session_id).ok_or_else(|| Fail::value("session_id is a session id"))?;
+            return self.db.blocking_write(move |tx| Ok::<_, Fail>(tx.execute("DELETE FROM session_follows WHERE session=?", [session])? > 0));
+        }
+        let Some((session, parent)) = pair(session_id, parent_id)? else { return Ok(false) };
+        let (node, at) = (node.to_string(), awm_pycompat::time::now_us() as f64 / 1e6);
+        self.db.blocking_write(move |tx| {
+            let n = tx.execute(
+                "INSERT INTO session_follows (session, parent, node, at) VALUES (?,?,?,?) \
+                 ON CONFLICT(session) DO UPDATE SET parent=excluded.parent, node=excluded.node, at=excluded.at WHERE parent != excluded.parent",
+                params![session, parent, node, at],
+            )?;
+            Ok::<_, Fail>(n > 0)
+        })
+    }
+
+    /// The parent edges of one session: the one it follows, its handovers, first given first, then its start or clear.
     fn parent_edges(&self, session: &str, text: bool) -> Result<Vec<Value>> {
         let s = session.to_string();
         let mut edges: Vec<Value> = self.db.blocking_read(move |c| {
-            let mut stmt = c.prepare("SELECT parent, how, node, at, text FROM session_handovers WHERE session=? ORDER BY at, parent")?;
+            let mut stmt = c.prepare(
+                "SELECT parent, 'follows', node, at, NULL AS text FROM session_follows WHERE session=?1 \
+                 UNION ALL SELECT * FROM (SELECT parent, how, node, at, text FROM session_handovers WHERE session=?1 ORDER BY at, parent)",
+            )?;
             let rows = stmt.query_map([&s], |r| {
                 let mut edge = json!({"from": s, "to": r.get::<_, String>(0)?, "kind": "parent", "how": r.get::<_, String>(1)?,
                                       "node": r.get::<_, String>(2)?, "at": r.get::<_, f64>(3)?});
-                if text {
-                    edge["text"] = json!(r.get::<_, String>(4)?);
+                if let Some(given) = r.get::<_, Option<String>>(4)?.filter(|_| text) {
+                    edge["text"] = json!(given);
                 }
                 Ok(edge)
             })?;

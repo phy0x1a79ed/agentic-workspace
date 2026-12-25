@@ -57,6 +57,8 @@ pub const RC_WINDOW: Duration = Duration::from_secs(120);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Op {
     Message { text: String, confirm: bool },
+    /// The first message of a session that was just resumed.
+    WakeMessage { text: String },
     Interrupt,
     Model(String),
     Effort(String),
@@ -630,6 +632,7 @@ impl Backend for Live {
         let (fx, job, caller) = (&self.fx, job.as_deref(), caller.as_deref());
         match op {
             Op::Message { text, confirm } => control::message(fx, job, &text, caller, confirm).await,
+            Op::WakeMessage { text } => control::wake_message(fx, job, &text, caller).await,
             Op::Interrupt => control::interrupt(fx, job, caller).await,
             Op::Model(name) => control::model(fx, &name, job, caller).await,
             Op::Effort(level) => control::effort(fx, &level, job, caller).await,

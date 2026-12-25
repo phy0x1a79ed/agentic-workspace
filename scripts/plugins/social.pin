@@ -1,5 +1,5 @@
 # The social core plugin binary (static musl) that a deploy places at <AWM_DIR>/bin/social.
 # Written by the deploy on mizar (scripts/refresh-pins.sh). Do not edit.
-version=social-4d076302d429
-file=awm-plugin-social-4d076302d429-linux-x86_64-musl
-sha256=e435ed45af77c8d139b037a24eda813591675e67b24f2972a651ce067c923c1b
+version=social-a34b64b862f5
+file=awm-plugin-social-a34b64b862f5-linux-x86_64-musl
+sha256=1bb2a7994731fd0b02a00ab4fbe91f49fb8ac0fcd7de3b2690a8956117544afc
