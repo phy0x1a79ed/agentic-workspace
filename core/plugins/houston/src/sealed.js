@@ -171,12 +171,22 @@ function open(ref, el) {
   const [x, y, w, h] = el ? rectOf(el) : [down[0] - 12, down[1] - 12, 24, 24];
   up({ open: { ref, n: known ? known.n : -1, spot: [x + scrollX, y + scrollY, w, h] } });
 }
+// Safari does not always make a click of a tap, so a finger opens a link as it lifts. A scroll cancels it.
+let finger = null, lifted = -1e9;
+function follow(e) {
+  const el = e.target instanceof Element ? e.target.closest(LINKS) : null, ref = el && refOf(el);
+  if (ref && e.timeStamp - lifted > 700) open(ref, el);
+  return ref;
+}
+addEventListener('pointerdown', (e) => { finger = e.pointerType === 'touch' && e.isPrimary ? e.target : null; });
+addEventListener('pointercancel', () => { finger = null; });
+addEventListener('pointerup', (e) => {
+  if (finger === e.target && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 12 && follow(e)) lifted = e.timeStamp;
+  finger = null;
+});
 addEventListener('click', (e) => {
   tapped = performance.now();
-  const el = e.target instanceof Element ? e.target.closest(LINKS) : null, ref = el && refOf(el);
-  if (!ref) return;
-  e.preventDefault();
-  open(ref, el);
+  if (follow(e)) e.preventDefault();
 });
 // A chart that draws itself opens a link this way. Only a tap opens one, and never the page by itself.
 window.houston.open = (to, el = null) => {

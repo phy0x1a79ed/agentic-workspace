@@ -79,11 +79,11 @@
     const f = frame!.getBoundingClientRect(), k = f.width / frame!.offsetWidth;
     return new DOMRect(f.left + x * k, f.top + y * k, w * k, h * k);
   }
-  /** Where a link is on the screen, a box for each row of its words. None when it does not show, and null when it is not there. */
-  export function rectsOf(l: XLink): DOMRect[] | null {
+  /** Where a link is on the screen, a box for each row of its words. None when it does not show, null when it is not there any more, and undefined while the file loads. */
+  export function rectsOf(l: XLink): DOMRect[] | null | undefined {
     if (kind === 'picture') { const a = areas.filter((a) => a.link === l.ref)[l.n]; return a && picture ? [picture.rectOf(a.at)] : null; }
-    if (kind !== 'page') { const a = links().filter((e) => e.dataset.x === l.ref)[l.n]; return a ? [...a.getClientRects()] : null; }
-    if (!places || !frame) return null;
+    if (kind !== 'page') { const a = links().filter((e) => e.dataset.x === l.ref)[l.n]; return a ? [...a.getClientRects()] : drawn ? null : undefined; }
+    if (!places || !frame) return undefined;
     const r = places.links.find((o) => o.ref === l.ref && o.n === l.n)?.rect ?? (l.n < 0 && l.spot ? [l.spot[0] - places.scroll[0], l.spot[1] - places.scroll[1], l.spot[2], l.spot[3]] as [number, number, number, number] : null);
     return r && [onScreen(r)];
   }
@@ -140,7 +140,7 @@
   <Picture bind:this={picture} bind:ratio src={app.api.rawUrl(node, path, false, version)} alt={title} {mark} {areas} {picking} still={bare} cut={cut ? area?.at : undefined} lit={cut ? null : area?.at} onlink={(a) => follow({ ref: a.link!, n: areas.filter((o) => o.link === a.link).indexOf(a) })} onspot={(spot, img) => { const r = img.getBoundingClientRect(); open(pictureAt(spot, img), spot, r.left + spot[0] * r.width, r.top + spot[1] * r.height); }} />
   {#if app.stage && !bare}<p class="name">{title}</p>{/if}
 {:else if kind === 'page'}
-  <div class="page" class:over={!!pick && !app.desk} bind:this={page} bind:clientWidth={clip} style:--part={shown ? `${shown[2]}px` : undefined}>
+  <div class="page" class:over={!!pick && !app.desk} bind:this={page} bind:clientWidth={clip} style:--part={shown ? `${shown[2]}px` : undefined} style:flex={shown ? 'none' : undefined} style:height={shown ? `${size[1]}px` : undefined}>
     <div class="frame" bind:this={frame} style:width={cut ? `${WIDE}px` : undefined} style:height={cut ? `${high}px` : undefined} style:transform={shown ? `scale(${shrunk}) translate(${-shown[0]}px, ${-shown[1]}px)` : undefined}>
       <Sealed src={exhibit?.site ?? app.api.sealedUrl(node, path, version)} {title} {picking} exhibit={exhibit?.id} watch={{ part, cut, hands: !!onwheel }} onlink={follow} onplaces={(p) => { places = p; }} onwheel={onwheel && ((w) => { const { x, y } = onScreen([w.x, w.y, 0, 0]); onwheel({ ...w, x, y }); })} {ontouched}
         onpick={(p, spot) => { const { x, y } = onScreen([...spot, 0, 0]); open(p, spot, x, y); }} />

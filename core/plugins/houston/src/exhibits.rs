@@ -19,7 +19,7 @@ use crate::files;
 use crate::fleet;
 use crate::gate::Browser;
 use crate::http::{json_body, ApiError, App};
-use crate::page_state::{Page, PageStates};
+use crate::page_state::{Page, PageStates, Window};
 use crate::parts::relinked;
 use crate::sites::{address, Site};
 use crate::util::{kept, lock, new_id, now_ms, save};
@@ -599,6 +599,20 @@ async fn state_set(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, 
     Ok(Json(json!({})))
 }
 
+async fn space_read(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id, xid)): Path<(String, String, String)>) -> Reply {
+    app.reader(&headers)?;
+    let (node, project) = page_of(&app, &node, &id, &xid).await?;
+    Ok(Json(json!(app.exhibits.pages.read([&node, &project, &xid]).space)))
+}
+
+async fn space_set(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id, xid)): Path<(String, String, String)>, body: Bytes) -> Reply {
+    app.own_page(&headers)?;
+    let space: Vec<Window> = json_body(&headers, &body)?;
+    let (node, project) = page_of(&app, &node, &id, &xid).await?;
+    app.exhibits.pages.set_space([&node, &project, &xid], space).map_err(|e| ApiError::new(400, "refused", &e))?;
+    Ok(Json(json!({})))
+}
+
 /// A link's target, after `x:`.
 pub fn address_of(id: &str, part: Option<&str>) -> String {
     part.map_or(id.into(), |part| format!("{id}#{part}"))
@@ -617,4 +631,5 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/session/{node}/{id}/exhibits/seen", post(seen))
         .route("/api/session/{node}/{id}/exhibits/one/{xid}", get(one))
         .route("/api/session/{node}/{id}/exhibits/state/{xid}", get(state_read).post(state_set))
+        .route("/api/session/{node}/{id}/exhibits/space/{xid}", get(space_read).post(space_set))
 }

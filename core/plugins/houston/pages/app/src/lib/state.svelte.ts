@@ -416,7 +416,9 @@ class App {
     this.subs = [...this.subs, sub];
   }
 
-  pop(): void { this.subs = this.subs.slice(0, -1); }
+  /** The windows on top of an exhibit on a phone, and how to close the topmost. */
+  inner = $state.raw<{ depth: number; back: () => void } | null>(null);
+  pop(): void { if (this.inner?.depth) this.inner.back(); else this.subs = this.subs.slice(0, -1); }
 
   openFresh(opts: { on?: string; parent?: App['parent'] } = {}): void {
     if (opts.on) this.choice.node = opts.on;
@@ -448,6 +450,7 @@ class App {
     ...(this.home ? [] : ['chat']),
     ...(this.view ? ['view'] : []),
     ...this.subs.map(() => 'sub'),
+    ...Array(this.subs.length ? (this.inner?.depth ?? 0) : 0).fill('window'),
     ...(this.tty ? ['tty'] : []),
   ]);
   private depth = 0;

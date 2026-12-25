@@ -1,5 +1,5 @@
 import { Live } from './live';
-import type {
+import type { Kept,
   Accounts, ConvPage, EventAnswer, EventEntry, Exhibit, FileText, Fix, Fleet, FolderList, Gallery, History, Job, Join, LivePush, Me, ModelsAnswer, NodeStatus, Pick,
   Platform, SeatRow, Selected, Session, Settings, Tree, WorkList, WorkOutput,
 } from './types';
@@ -158,6 +158,8 @@ export class Api {
   /** One exhibit by its id or its place, of any project. */
   exhibit(node: string, id: string, ref: string): Promise<Exhibit> { return this.request('GET', `${this.sessionPath(node, id)}/exhibits/one/${encodeURIComponent(ref)}`); }
   pageState(node: string, id: string, exhibit: string): Promise<{ project: string; values: Record<string, unknown> }> { return this.request('GET', `${this.sessionPath(node, id)}/exhibits/state/${exhibit}`); }
+  space(node: string, id: string, exhibit: string): Promise<Kept[]> { return this.request('GET', `${this.sessionPath(node, id)}/exhibits/space/${exhibit}`); }
+  setSpace(node: string, id: string, exhibit: string, space: Kept[]): Promise<unknown> { return this.request('POST', `${this.sessionPath(node, id)}/exhibits/space/${exhibit}`, space); }
   setPageState(node: string, id: string, exhibit: string, from: string, set: Record<string, unknown>): Promise<unknown> { return this.request('POST', `${this.sessionPath(node, id)}/exhibits/state/${exhibit}`, { from, set }); }
   seenExhibit(node: string, id: string, exhibit: string, version: number): Promise<unknown> {
     return this.request('POST', `${this.sessionPath(node, id)}/exhibits/seen`, { id: exhibit, version });
