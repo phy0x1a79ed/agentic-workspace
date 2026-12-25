@@ -587,3 +587,16 @@ Tony: "Plan indicator poorly placed" and "Full question is not readable -> shoul
 - The page of a question, plan or review names its kind and time in the bar. The whole title opens the text and scrolls with it, unless the text already starts with it.
 
 **Where it landed.** `TopBar.svelte`, `SubPanel.svelte` and `Doc.svelte`.
+
+## comments-on-houston, 2026-12-24
+
+How does Tony point at something wrong in Houston and get it fixed?
+
+Tony: "I want houston to have a feature where I can click on a spot, write a comment and that goes to an agent that gets fixed." On the agent: "need a constant houston support seat", with the session harness-chat/houston-support-opus as the example of how it works. On the machinery of exhibits: "you will use the same system for the live houston page."
+
+- Alt and a click opens the exhibits comment box on any part of the page. A tab at the right edge does it on every screen, and moves up and down.
+- Every comment goes to one seat with an agent of its own. The example session stays as it is.
+- The list shows each comment as sent, being fixed, live or waiting for an answer. Tony marks a fix as good or not fixed.
+- A comment carries no picture, because a page cannot picture itself.
+
+**Where it landed.** `fixes.rs`, the page's `point/`, and `SUPPORT.md`.
