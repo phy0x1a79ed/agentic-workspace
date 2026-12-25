@@ -64,11 +64,13 @@ const plotOf = (e) => (e.target instanceof Element ? e.target.closest('.js-plotl
 const stop = (e) => { e.preventDefault(); e.stopImmediatePropagation(); };
 
 // Safari on a phone makes no click of a tap on plain text, so the press itself is the tap. A scroll cancels it.
-let down = [0, 0], press = null, took = 0;
+let down = [0, 0], press = null, took = 0, plotted = false;
 addEventListener('pointerdown', (e) => {
   down = [e.clientX, e.clientY];
   press = null;
-  if (!picks(e) || e.button || !e.isPrimary || plotOf(e) || !(e.target instanceof Element)) return;
+  // Plotly covers the page while a button is down, so the release of a press on a figure lands outside it.
+  plotted = !!plotOf(e);
+  if (!picks(e) || e.button || !e.isPrimary || plotted || !(e.target instanceof Element)) return;
   press = e.target;
   stop(e);
 }, true);
@@ -83,8 +85,8 @@ addEventListener('pointerup', (e) => {
   if (Math.hypot(e.clientX - x, e.clientY - y) < 12) void pick(el, x, y, plain(el, x, y));
 }, true);
 // The page hears nothing of a press that picks.
-for (const name of ['mousedown', 'mouseup', 'click']) addEventListener(name, (e) => { if (!plotOf(e) && (picks(e) || e.timeStamp - took < 500)) stop(e); }, true);
-for (const name of ['touchstart', 'touchmove']) addEventListener(name, (e) => { if (on && !plotOf(e)) e.stopImmediatePropagation(); }, { capture: true, passive: true });
+for (const name of ['mousedown', 'mouseup', 'click']) addEventListener(name, (e) => { if (!plotted && (picks(e) || e.timeStamp - took < 500)) stop(e); }, true);
+for (const name of ['touchstart', 'touchmove']) addEventListener(name, (e) => { if (on && !plotted) e.stopImmediatePropagation(); }, { capture: true, passive: true });
 
 // Plotly says which mark a click is on, a moment after the click. Of a touch it makes a click of its own, with no place in it.
 addEventListener('click', (e) => {

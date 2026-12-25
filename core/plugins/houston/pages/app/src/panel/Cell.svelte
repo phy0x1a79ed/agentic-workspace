@@ -54,5 +54,7 @@
   .top { overflow: hidden; padding: 20px 22px; font-size: 22px; line-height: 1.4; color: var(--tx2); text-align: left; }
   .top pre { margin: 0; font: 18px/1.5 ui-monospace, Menlo, monospace; white-space: pre; }
   .cell > :global(svg) { width: 34%; height: 34%; }
+  /* Safari gives a tap to a page that listens for touches, whatever its frame says. */
+  .cell::after { content: ''; position: absolute; inset: 0; }
   .dot { position: absolute; top: 8px; right: 8px; width: 11px; height: 11px; border-radius: 50%; background: var(--ac); box-shadow: 0 0 0 2px var(--bg); }
 </style>
