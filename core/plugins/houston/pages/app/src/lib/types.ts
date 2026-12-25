@@ -124,6 +124,7 @@ export type LivePush =
   | ({ t: 'conv'; node: string; id: string } & Omit<ConvPage, 'start'>)
   | { t: 'stale'; node: string; id: string }
   | { t: 'events'; open: EventEntry[] }
+  | { t: 'fixes' }
   | { t: 'exhibits'; node: string; project: string; scope: string };
 
 export interface Selected { node: string; id: string }
@@ -189,6 +190,9 @@ export interface ExhibitGroup { id: string; title: string; icon: string }
 export interface Gallery { project: string | null; scope: string | null; groups: ExhibitGroup[]; exhibits: Exhibit[] }
 /** A place in a file that a person points at: the words there, and the spot as data for the agent. */
 export interface Pick { quote: string; spot: Record<string, unknown>; picture?: string | null }
+
+/** Tony's comment on Houston itself, and where its fix stands. */
+export interface Fix { id: string; at: number; changed_at: number; text: string; quote: string; stage: 'sent' | 'fixing' | 'live' | 'waiting' | 'done'; note: string; delivered: boolean }
 
 // --- Systems ---------------------------------------------------------------------------------
 

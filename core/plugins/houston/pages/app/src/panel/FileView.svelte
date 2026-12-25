@@ -38,6 +38,12 @@
   function open(p: Pick, spot: [number, number] | null, x: number, y: number) { pick = p; mark = spot; at = [x, y]; }
   /** A bare Alt would move the focus to the browser's menu, away from the words. */
   const alt = (e: KeyboardEvent) => { if (e.key === 'Alt' && app.desk) e.preventDefault(); };
+  async function send(text: string, dictated: boolean) {
+    const s = app.selected;
+    if (!s) throw new Error('no session is open');
+    const { waits } = await app.api.comment(s.node, s.id, { ...pick!, text, dictated, exhibit: exhibit?.id, title, path });
+    return waits ? 'Kept. It goes to the agent once you answer the plan.' : 'Sent to the chat';
+  }
   function close() { pick = mark = null; CSS.highlights?.delete('spot'); }
   $effect(() => close);
   $effect(() => { if (!picking && kind === 'page') close(); });
@@ -71,7 +77,7 @@
     {:else}<pre>{text}</pre>{/if}
   </div>
 {/if}
-{#if pick}<Comment {pick} {at} {title} {path} exhibit={exhibit?.id} bind:words onclose={close} />{/if}
+{#if pick}<Comment quote={pick.quote} {at} {send} bind:words onclose={close} />{/if}
 
 <style>
   .page { flex: 1; min-height: 0; position: relative; overflow: hidden; }

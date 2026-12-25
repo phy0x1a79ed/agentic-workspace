@@ -1,6 +1,6 @@
 import { Live } from './live';
 import type {
-  Accounts, ConvPage, EventAnswer, EventEntry, Exhibit, FileText, Fleet, FolderList, Gallery, History, Job, Join, LivePush, Me, ModelsAnswer, NodeStatus, Pick,
+  Accounts, ConvPage, EventAnswer, EventEntry, Exhibit, FileText, Fix, Fleet, FolderList, Gallery, History, Job, Join, LivePush, Me, ModelsAnswer, NodeStatus, Pick,
   Platform, SeatRow, Selected, Session, Settings, Tree, WorkList, WorkOutput,
 } from './types';
 
@@ -161,9 +161,14 @@ export class Api {
     return this.request('POST', `${this.sessionPath(node, id)}/exhibits/seen`, { id: exhibit, version });
   }
   /** `waits` says that Houston holds the comment until the session's plan is answered. */
-  comment(node: string, id: string, c: Pick & { text: string; exhibit?: string; title: string; path: string }): Promise<{ waits: boolean }> {
+  comment(node: string, id: string, c: Pick & { text: string; dictated: boolean; exhibit?: string; title: string; path: string }): Promise<{ waits: boolean }> {
     return this.request('POST', `${this.sessionPath(node, id)}/comment`, c);
   }
+
+  // Comments on Houston itself.
+  fixes(): Promise<{ comments: Fix[]; seat: string }> { return this.request('GET', '/api/comments'); }
+  addFix(c: { text: string; dictated: boolean; quote: string; spot: Record<string, unknown> }): Promise<Fix> { return this.request('POST', '/api/comments', c); }
+  answerFix(id: string, answer: { good: true } | { text: string }): Promise<Fix> { return this.request('POST', `/api/comments/${encodeURIComponent(id)}`, answer); }
 
   // Systems.
   history(after?: number): Promise<History> { return this.request('GET', `/api/history?${qs({ after })}`); }

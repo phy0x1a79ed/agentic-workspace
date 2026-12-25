@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount, untrack } from 'svelte';
+  import { onDestroy, onMount, untrack, type Component } from 'svelte';
   import { app } from './lib/state.svelte';
   import { store } from './lib/format';
   import Icon from './ui/Icon.svelte';
@@ -25,6 +25,10 @@
     if (l >= LEAST.left) left = l;
     if (r >= LEAST.right) right = r;
   } catch { /* a damaged value */ }
+
+  // Comments on Houston load apart and fail alone: the chat must work without them.
+  let Point = $state.raw<Component | null>(null);
+  onMount(() => { void import('./point/Point.svelte').then((m) => { Point = m.default; }).catch((e) => console.error(e)); });
 
   onDestroy(app.route());
   onMount(() => {
@@ -142,3 +146,4 @@
   {#if app.stage && !saying && (app.selected || app.seatName)}<button id="say" aria-label="Open the chat" onclick={() => say(true)}><Icon name="events" />{#if newest !== read}<i></i>{/if}</button>{/if}
   <div id="toast" class:on={!!app.note} role="status">{app.note?.text ?? ''}{#if app.note?.undo}<button onclick={() => { app.note?.undo?.(); app.note = null; }}>Undo</button>{/if}</div>
 </div>
+<svelte:boundary onerror={(e) => console.error(e)}>{#if Point}<Point />{/if}{#snippet failed()}{/snippet}</svelte:boundary>

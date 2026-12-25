@@ -20,8 +20,8 @@ use crate::notes::{self, Note};
 use crate::util::{cut, kept, lock, new_id, safe, save};
 
 const BODY_MAX: usize = 8 << 20;
-const QUOTE_MAX: usize = 300;
-const SPOT_MAX: usize = 16 * 1024;
+pub const QUOTE_MAX: usize = 300;
+pub const SPOT_MAX: usize = 16 * 1024;
 const PATCHES_MAX: usize = 300;
 
 /// A comment that waits. A message would end a plan that waits for its answer, so it goes when the plan has one.
@@ -79,6 +79,8 @@ pub async fn release(app: &App) {
 #[derive(Deserialize)]
 struct Comment {
     text: String,
+    #[serde(default)]
+    dictated: bool,
     /// The exhibit's id, unless the file was opened from the chat.
     exhibit: Option<String>,
     title: String,
@@ -93,7 +95,7 @@ struct Comment {
 }
 
 /// One line of Markdown text that no bracket ends.
-fn plain(text: &str) -> String {
+pub fn plain(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ").replace('[', "(").replace(']', ")")
 }
 
@@ -121,7 +123,10 @@ async fn comment(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id
     let quote = plain(&cut(c.quote.trim(), QUOTE_MAX));
     let quoted = if quote.is_empty() { format!("> {name}") } else { format!("> {name}: {quote}") };
     let spot = json!({"exhibit": c.exhibit, "title": c.title, "path": c.path, "picture": picture, "spot": c.spot});
-    let message = notes::write(&format!("{quoted}\n\n{}", c.text.trim()), &[Note::Comment(&spot.to_string())]);
+    let spot = spot.to_string();
+    let mut said = vec![Note::Comment(&spot)];
+    said.extend(c.dictated.then_some(Note::Dictated));
+    let message = notes::write(&format!("{quoted}\n\n{}", c.text.trim()), &said);
     if app.events.plan_waits(&node, &id) {
         app.comments.change(|w| w.push(Waiting { node, session: id, message })).map_err(|_| ApiError::new(500, "store", "Houston could not keep the comment"))?;
         return Ok(Json(json!({"waits": true})));
