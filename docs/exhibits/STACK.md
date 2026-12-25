@@ -6,11 +6,11 @@ Track open questions about the information that manuscripts, figures and other p
 
 ## Current
 
-**manuscript**. Tony picked it on 2026-12-24, with figures folded in: “The main thing is now connected exhibits. There are smaller views or maybe an indexed exhibit that the main manuscript one can refernece so that the clicks on sentnces works and the clicks on figures can reference other foigures/tables”. He then set the general form: “soem system for an exhibit to partition itself and index the partitions. THen another exhibit can point to those partiions by its index and that gets displayed somehow”. This replaces the separate evidence index. Proposed: a page marks its parts, awm lists them, a link names one part, and the part opens in a floating window. On the window: “we already have floating windows like the chat, this can become one of those that gets doc'ed. I imagine for manuscript we will ahve margins with room. for figures, im imagining more of an infinite canvas type deal”. An accordion that opens the next exhibit to the right can chain, “but this is awkward for manuscript case”. Then one form for both: “maybe manuscript should be an infinite canvase aswell as a sort of tapestry. then windows can chain to the right. maybe then we can have just a seed exhibit within an exhibit space that can open multiple exhibits”. This replaces the margin and the separate figure canvas. Houston keeps the arrangement of a space, per exhibit. On two windows from one exhibit: “different sentences can open a different figure from the same exhibit, so the exhibit is opened twice”. Proposed: a window belongs to the link that opened it, and names one part. He liked the mock: “This is great.” A window opens on the side its link is nearest to, its line circles the words that opened it, windows stand in the order of their links so that lines do not cross, and a covered window shows a tab.
+None. The next choice is the first real manuscript or figure to link.
 
 ## Waiting on the user
 
-- His impression of the exhibit space mock (`docs/exhibits/space-mock.html`, in the gallery under Design).
+- Which real manuscript or figure to link first, and his impression of the linked example (Garden manuscript, in the gallery under Design).
 - His word on the chat as speech bubbles, and on the page state demo.
 - His impressions of the live base view: a comment on a sentence, an image and a figure, the copy button of the reference site (x0327ad0c), and a comment on a 3D view there.
 
@@ -26,7 +26,7 @@ Track open questions about the information that manuscripts, figures and other p
 
 - **stories** — “work out what the ideal end state should look like”
   - **data-analysis** — “how does this adapt to other use cases like data analysis questions?” Deferred with the piping: “We can worry about how they're created and how they connect later.” Proposed: an analysis answer is a small manuscript tree.
-  - **manuscript** — current. “one of the primary cases is writing a manuscript.” Toggle, tap a sentence, a side panel shows its tree of facts, decisions and deductions. A node opens as a figure (dataviz/standard templates), as data that can generate a figure, or as a document. A node can quote one decision from a document such as a DECISIONS.md.
+  - **evidence** — what a manuscript's facts, decisions and deductions look like. A window now shows one marked paragraph. Open: a view of the whole tree under a sentence, and data that can generate a figure.
   - **design-doc** — an itemized list of the exhibits to design, as a design doc that is itself an exhibit.
   - **dex** — “the dex visualizer”. Revisit navigator journal c3a8e5b3-5433-433d-a430-0a9f433a88af for shared selections and dd9fc5fb-c3be-4209-bb1b-7445276ed7d9 for the move to scopeview.
   - **reading** — “pull relavent items near as it is scrolled”
@@ -39,7 +39,7 @@ Track open questions about the information that manuscripts, figures and other p
 - **representation** — “an abstract information representation”. The prose compiler chose ideas smaller than a sentence and Cyc-style triples. Its bottom-up trial grew too fast. Scopeview traces prose and figure marks to exact rows but leaves open what could generate both products.
 - **projection** — “projected into useful products like manuscripts, figures, etc.”
 - **interaction** — Include jumps from prose to source rows and from edits to affected products.
-- **layout** — “what is the general layout?” “it really changes depending what we are doing”. Explore placement on a free canvas and navigation on a phone. From bug-fix: one document or connected objects on a canvas.
+- **layout** — “what is the general layout?” “it really changes depending what we are doing”. The canvas and its phone view are built (**manuscript**). Open, from bug-fix: whether a fix is one document or a space of linked ones.
 
 ## Workers
 
@@ -60,4 +60,5 @@ None active.
 - **desk-layout** — the exhibit over the middle and right columns, and the chat in a floating panel.
 - **polish** — libraries from two hosts, a warning about what will not load, and files that the browser keeps.
 - **live-site** — a plugin's page with its backend as an exhibit, allowed by its own manifest.
-- **page-state** — Houston keeps the values of an interactive page, and the agent reads them when it looks. The arrangement of an exhibit space can use the same store.
+- **page-state** — Houston keeps the values of an interactive page, and the agent reads them when it looks. The windows of a space are kept beside them.
+- **manuscript** — exhibits name their parts, links lead to a part, and windows open on a canvas around the open exhibit.

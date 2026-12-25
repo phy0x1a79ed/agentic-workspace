@@ -10,7 +10,7 @@ import { labelOf } from '../home/seats';
 export type Sub =
   | { kind: 'work'; work: Work }
   | { kind: 'entry'; id: string }
-  | { kind: 'exhibit'; ref: string }
+  | { kind: 'exhibit'; ref: string; part?: string | null }
   | { kind: 'file'; node: string; path: string };
 
 export interface Choice { node: string; platform: Platform; model: string; effort: string }
@@ -300,7 +300,7 @@ class App {
     if (this.browsing()) await this.loadGallery();
     // What the gallery just read needs no read of its own.
     const read = (ref: string) => this.browsing() && !!this.gallery?.exhibits.some((x) => x.id === ref);
-    const open = this.subs.flatMap((s) => (s.kind === 'exhibit' && !read(s.ref) ? [s.ref] : []));
+    const open = [...new Set([...this.subs.flatMap((s) => (s.kind === 'exhibit' ? [s.ref] : [])), ...(this.inner?.refs ?? [])])].filter((ref) => !read(ref));
     this.linked = Object.fromEntries(Object.entries(this.linked).filter(([ref]) => open.includes(ref)));
     for (const ref of open) void this.readExhibit(ref);
   }
@@ -318,12 +318,18 @@ class App {
   exhibit(ref: string): Exhibit | null | undefined {
     return ref in this.linked ? this.linked[ref] : this.gallery?.exhibits.find((x) => x.id === ref || x.place === ref);
   }
-  async readExhibit(ref: string): Promise<Exhibit | null | undefined> {
+  private reading: Record<string, Promise<Exhibit | null | undefined>> = {};
+  /** Many windows can ask for one exhibit at once, and one read answers them all. */
+  readExhibit(ref: string): Promise<Exhibit | null | undefined> {
     const s = this.selected;
-    if (!s) return undefined;
+    if (!s) return Promise.resolve(undefined);
+    const key = `${s.node}/${s.id}/${ref}`;
+    return (this.reading[key] ??= this.fetchExhibit(s, ref).finally(() => { delete this.reading[key]; }));
+  }
+  private async fetchExhibit(s: Selected, ref: string): Promise<Exhibit | null | undefined> {
     try {
       const x = await this.api.exhibit(s.node, s.id, ref);
-      if (this.selected === s) this.linked = { ...this.linked, [ref]: x, [x.id]: x };
+      if (this.selected === s) this.linked = { ...this.linked, [x.id]: { ...x, part: null }, [ref]: x };
       return x;
     } catch (e) {
       if (!(e instanceof ApiError) || e.status !== 404) return undefined;
@@ -331,10 +337,15 @@ class App {
       return null;
     }
   }
-  async openExhibit(ref: string): Promise<void> {
+  /** The exhibit that a link leads to. It says so when there is none. */
+  async lookUp(ref: string): Promise<Exhibit | null> {
     const x = this.exhibit(ref) ?? (await this.readExhibit(ref));
-    if (x) this.push({ kind: 'exhibit', ref: x.id });
-    else this.toast(x === null ? 'This exhibit is gone' : 'The exhibit did not load');
+    if (!x) this.toast(x === null ? 'This exhibit is gone' : 'The exhibit did not load');
+    return x ?? null;
+  }
+  async openExhibit(ref: string): Promise<void> {
+    const x = await this.lookUp(ref);
+    if (x) this.push({ kind: 'exhibit', ref: x.id, part: x.part });
   }
   /** Takes the dot away, here and on the person's other devices. */
   seen(x: Exhibit): void {
@@ -418,7 +429,9 @@ class App {
     this.subs = [...this.subs, sub];
   }
 
-  pop(): void { this.subs = this.subs.slice(0, -1); }
+  /** The windows on top of an exhibit on a phone, and how to close the topmost. */
+  inner = $state.raw<{ depth: number; back: () => void; /** The exhibits in its windows. */ refs: string[] } | null>(null);
+  pop(): void { if (this.inner?.depth) this.inner.back(); else this.subs = this.subs.slice(0, -1); }
   /** Esc closes what lies on top. An exhibit stays open: its own page may use the key, and only Back closes it. */
   escape(): void {
     if (this.picking || this.listing) this.picking = this.listing = false;
@@ -457,6 +470,7 @@ class App {
     ...(this.home ? [] : ['chat']),
     ...(this.view ? ['view'] : []),
     ...this.subs.map(() => 'sub'),
+    ...Array(this.subs.length ? (this.inner?.depth ?? 0) : 0).fill('window'),
     ...(this.tty ? ['tty'] : []),
   ]);
   private depth = 0;

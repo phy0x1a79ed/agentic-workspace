@@ -143,3 +143,22 @@ On an HTML page a tap must still work the page, so a button in the header switch
 **Design.** Houston is the backend. It keeps a small set of values for each exhibit, which the page and the agent both read and change. An open page changes at once when the agent sets a value. The agent gets no message about a change.
 
 **Landed.** `core/plugins/houston/src/page_state.rs`, `sealed.js` and the verb `exhibits state`. `docs/harness-chat/API.md` § The state of a page has the rules. `docs/exhibits/state-demo.html` is an example.
+
+## manuscript, 2026-12-25
+
+**Question.** How does a reader get from a sentence or a figure to what it rests on?
+
+**Tony's words.** “soem system for an exhibit to partition itself and index the partitions. THen another exhibit can point to those partiions by its index and that gets displayed somehow”. On the form: “maybe manuscript should be an infinite canvase aswell as a sort of tapestry … maybe then we can have just a seed exhibit within an exhibit space that can open multiple exhibits”. On two windows from one exhibit: “different sentences can open a different figure from the same exhibit, so the exhibit is opened twice”. On the lines: “I'd like for the line to go over and essentially circle the sentence or a spot that triggered it”, and “make it to where lines try to not cross, but this can be fairly lazy”.
+
+**Design.**
+
+- An exhibit names its parts, and awm lists them. A link names one part, from a document, a page, a picture or the chat. There is no separate index of evidence.
+- The open exhibit is the seed of a canvas. A link opens a window on the side that the link is nearest to, and a chain goes on outward. This one form serves manuscripts and figures, and it replaces the margin and the accordion.
+- A window belongs to the link that opened it. It shows one part, with a button for the whole exhibit.
+- A line circles what opened the window. Windows stand in the order of their links, so that lines rarely cross. A covered window has a tab.
+- An exhibit without an open window looks as it did before.
+- Houston remembers the windows of each exhibit.
+- A phone shows the same chain, one window at a time.
+- Figures open beside the text, not inside it.
+
+**Landed.** `core/plugins/houston/src/parts.rs`, and `panel/Space.svelte` with `lib/space.ts` in the page. `docs/harness-chat/API.md` § Parts and links and § The space of an exhibit have the rules. The example is `docs/exhibits/example/manuscript.md`, in the gallery under Design.

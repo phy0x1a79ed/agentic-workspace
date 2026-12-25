@@ -121,7 +121,8 @@ Houston's plugin serves a third tool, `exhibits`, with which agents arrange what
 
 | Verb | Arguments | Does |
 |---|---|---|
-| `present` | `path`, `title?`, `group?`, `icon?`, `before?`, `after?` | adds an exhibit at the top of its group and exposes it in the scope. The same `path` again updates the exhibit in its place |
+| `present` | `path`, `title?`, `group?`, `parts?`, `icon?`, `before?`, `after?` | adds an exhibit at the top of its group and exposes it in the scope. The same `path` again updates the exhibit in its place |
+| `parts` | `place` | the parts that an exhibit names, each with its link, and the links that lead nowhere, § Parts and links |
 | `ls` | `group?`, `all?` | the groups, and the exhibits that the scope shows |
 | `find` | `query`, `all?` | the exhibits whose place or path holds every word |
 | `grep` | `pattern`, `place?`, `ignore_case?`, `all?` | the lines of the exhibits' files that match, at most 100 |
@@ -140,7 +141,7 @@ Houston's plugin serves a third tool, `exhibits`, with which agents arrange what
 
 Each checkout holds the project's exhibits in the tracked folder `exhibits/`. Houston writes the files through `houston-node`, and the agent commits them. One file per exhibit and per group lets two branches merge without a conflict.
 
-- `x<8 hex>.json` is `{title, group, pos, at, source}`. The highest `pos` comes first.
+- `x<8 hex>.json` is `{title, group, pos, at, source, parts?}`. Only a picture has `parts`. The highest `pos` comes first.
 - `g<8 hex>.json` is `{title, icon, pos}`. The lowest `pos` comes first.
 - `source` is `{scope, path}` for a file of a checkout, `{node, path}` for a file outside the project, `{project, exhibit}`, or `{plugin, page}` for a live site.
 
@@ -157,6 +158,26 @@ A link `[text](x:<place>)` in the text of `ask`, `show` or `edit` is stored with
 The browser keeps the files of `raw` and `sealed`, and asks before each use. Houston checks the sign-in and answers 304 when the file's time and size still match. Sign-out clears the copies.
 
 **WARNING** A 304 carries the same policy as the page. A browser replaces the headers it keeps with those of the 304, so a missing policy would unseal the page.
+
+### Parts and links
+
+An exhibit names its parts, and a link `x:<place>#<part>` leads to one of them. The description of the tool verb `exhibits parts` holds the marks and the forms of a link, because an agent reads it there.
+
+**CAUTION** The server reads the marks from the file in `parts.rs`. Houston's page reads the same marks as it draws, in `lib/markdown.ts` for a document and in `sealed.js` for a page. Change all three together. A part that only a script makes works in the page, and the server calls a link to it broken.
+
+- `present` and `exhibits parts` name each broken link. They refuse nothing, because an agent can write the manuscript before its figures.
+- The tool answers links by id, which outlive a rename. A link by place breaks with it.
+- A sealed page knows no exhibits. It tells Houston where its links and parts are, and which link was tapped. `houston.open` works only right after a tap, so no page opens a window by itself.
+
+### The space of an exhibit
+
+The open exhibit is the seed of a space, and its links open windows around it. A window belongs to the link that opened it and to the window that holds the link, so two links to one exhibit have a window each. A link is known by its target and its number among the links there to the same target.
+
+- Houston keeps the windows of each exhibit beside its page's values, and no content. Each window shows the live file.
+- Only Houston's page writes the windows, and it writes them whole. Two open browsers do not follow each other, and the last change wins.
+- A window whose link left the text stays, and says so.
+- A page that shows one part runs whole, and its window cuts out the area of the part. Its scripts and styles so work as they do in the open exhibit.
+- The chain and the windows are the same on a phone, where each window fills the screen.
 
 ### Live sites
 
@@ -281,9 +302,10 @@ Require Houston's own `Origin` for every POST and WebSocket outside `/live/`. Se
 | `GET /api/files/<node>/text?path=` | `{path, text, size, mtime}`, for UTF-8 up to 2 MB. Else 415 `not_text` or 413 `too_big` |
 | `GET /api/files/<node>/raw?path=&download=` | the bytes. Only png, jpeg, gif, webp and avif come inline. Everything else is a download |
 | `GET /api/files/<node>/sealed?path=` | an HTML or SVG file as a sealed page, § Exhibits |
-| `GET /api/session/<node>/<id>/exhibits` | `{project, scope, groups: [{id, title, icon}], exhibits: [Exhibit]}`: what the session's scope shows. `icon` is the drawing. An `Exhibit` is `{id, title, group, place, at, node, path, version, size, fresh, site}`. `site` is where a live site opens, else null. The file's fields are null when it is gone. `fresh` says that the person has not opened this version |
-| `GET /api/session/<node>/<id>/exhibits/one/<id or place>` | one `Exhibit`, for a link. It looks in every checkout of the project. 404 `gone` |
+| `GET /api/session/<node>/<id>/exhibits` | `{project, scope, groups: [{id, title, icon}], exhibits: [Exhibit]}`: what the session's scope shows. `icon` is the drawing. An `Exhibit` is `{id, title, group, place, at, node, path, version, size, fresh, site, parts}`. `parts` are those of a picture. `site` is where a live site opens, else null. The file's fields are null when it is gone. `fresh` says that the person has not opened this version |
+| `GET /api/session/<node>/<id>/exhibits/one/<id or place>` | one `Exhibit`, for a link, and in `part` the part that the link names. It looks in every checkout of the project. 404 `gone` |
 | `GET` and `POST /api/session/<node>/<id>/exhibits/state/<exhibit>` | the values that an exhibit's page keeps. `POST {from, set}` changes some, and `from` names the frame that does not need to hear of it |
+| `GET` and `POST /api/session/<node>/<id>/exhibits/space/<exhibit>` | the open windows around an exhibit, at most 200, as `Kept` in the page's `types.ts`. `POST` replaces the list |
 | `POST /api/session/<node>/<id>/exhibits/seen {id, version}` | `{}` |
 | `GET /live/<ticket>/<path>` | a file of a live site, with no cookie. 403 `ticket` when the sign-in ended |
 | `POST /live/<ticket>/<function> {…}` | the function's result, § Live sites. The body is at most 24 MB. 404 `no_function` for one that the manifest does not name |
