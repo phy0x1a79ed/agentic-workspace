@@ -35,6 +35,9 @@ pub struct ProviderConfig {
     /// Whether a job here reaches the internet. Absent means yes on this host, no over `ssh`.
     pub internet: Option<bool>,
     pub placement_only: bool,
+    /// Whether a job runs as a user who cannot read this host's files, so its inputs are copied
+    /// into its work dir instead of linked (`capped-space/setup.sh`).
+    pub isolated: bool,
     /// Provider id to `[user@]host` for rsync over ssh. Empty or `local` means the same filesystem.
     pub routes: BTreeMap<ProviderId, String>,
     /// Bytes per second over a non-local route, for pricing moves. Benchmarked once at setup.
@@ -43,9 +46,10 @@ pub struct ProviderConfig {
     pub route_overhead_s: f64,
     /// Shell lines every job runs first: module loads, a conda env, apptainer set-up.
     pub prelude: Vec<String>,
-    /// The command a job runs as, with `{cmd}` the job itself, e.g. `~/gen3d/gpu.sh {cmd}`. Any
-    /// consumable the offer counts fills `{<name>}`, and `{cpus}` the cores granted.
-    pub wrap: Option<String>,
+    /// The command a job that counts a resource runs as, by the resource's name, with `{cmd}` the
+    /// job itself, e.g. `gpu = "~/gen3d/gpu.sh {cmd}"`. Every job counts `cpus`. Any resource the
+    /// offer counts fills `{<name>}`, and `{cpus}` the cores granted.
+    pub wrap: BTreeMap<String, String>,
     /// Used instead of searching PATH and `~/.cargo/bin`; a missing file means no cargo.
     pub cargo: Option<PathBuf>,
     /// Used instead of searching PATH; a missing file means no apptainer, so env jobs are declined.
@@ -79,11 +83,12 @@ impl Default for ProviderConfig {
             clearance: 0,
             internet: None,
             placement_only: false,
+            isolated: false,
             routes: BTreeMap::new(),
             bandwidth: 100e6,
             route_overhead_s: 1.0,
             prelude: Vec::new(),
-            wrap: None,
+            wrap: BTreeMap::new(),
             cargo: None,
             apptainer: None,
             apptainer_tmp: None,

@@ -1237,11 +1237,13 @@ impl Inner {
         }
         add(&mut run.stats.stage_s, t);
         let mut vars = template_vars(&res);
-        vars.insert("cmd".into(), RUN_SH.into());
-        let cmd = match &self.cfg.wrap {
-            Some(w) => fill(w, &vars).map_err(|e| format!("wrap: {e}"))?,
-            None => RUN_SH.into(),
-        };
+        let mut cmd = RUN_SH.to_string();
+        for (name, _) in res.asked() {
+            if let Some(w) = self.cfg.wrap.get(name) {
+                vars.insert("cmd".into(), cmd);
+                cmd = fill(w, &vars).map_err(|e| format!("wrap.{name}: {e}"))?;
+            }
+        }
         let t = Instant::now();
         let mem_mb = res.mem_mb();
         let end = self.exec(JobSpec { promise: promise.into(), workdir: workdir.clone(), script, res, cmd, runtime_s: load.runtime_s }).await;
@@ -1308,19 +1310,24 @@ impl Inner {
         if let Some(n) = st.instances.get(id) {
             return Ok(n.path.to_string_lossy().into_owned());
         }
-        if let Some(path) = self.held_here(set, id) {
-            return Ok(path.to_string());
-        }
-        let Some(Source { route: Some(route), path, .. }) = self.nearest(set, id, 0.0, &|_| false) else {
-            return Err(format!("cannot stage {id}: no route to a holder"));
+        let (route, from) = if let Some(path) = self.held_here(set, id) {
+            if !self.cfg.isolated {
+                return Ok(path.to_string());
+            }
+            ("", path.to_string())
+        } else {
+            let Some(Source { route: Some(route), path, .. }) = self.nearest(set, id, 0.0, &|_| false) else {
+                return Err(format!("cannot stage {id}: no route to a holder"));
+            };
+            let src = src.or(path).ok_or_else(|| format!("cannot stage {id}: no path in its fact or spec"))?;
+            if is_local_route(route) {
+                return Ok(src.to_string());
+            }
+            (route, format!("{route}:{src}"))
         };
-        let src = src.or(path).ok_or_else(|| format!("cannot stage {id}: no path in its fact or spec"))?;
-        if is_local_route(route) {
-            return Ok(src.to_string());
-        }
         let dest = fetched.to_string_lossy().into_owned();
         let parent = q(&fetched.parent().unwrap_or(Path::new(".")).to_string_lossy());
-        fetch.push((route.to_string(), format!("mkdir -p {parent} && rsync -a {} {}", q(&format!("{route}:{src}")), q(&dest))));
+        fetch.push((route.to_string(), format!("mkdir -p {parent} && rsync -a {} {}", q(&from), q(&dest))));
         Ok(dest)
     }
 

@@ -483,13 +483,13 @@ async fn an_award_that_does_not_fit_is_held_until_room_frees() {
 }
 
 /// The job gets its granted cores in the thread variables and runs under the provider's prelude
-/// and wrap; it is handed over (`started`) before it settles, with each leg timed.
+/// and the wraps of the resources it counts; it is handed over (`started`) before it settles, with each leg timed.
 #[tokio::test]
 async fn a_job_runs_with_its_grant_prelude_and_wrap_and_times_its_legs() {
     let d = tempfile::tempdir().unwrap();
     let mut c = cfg(d.path(), "p");
     c.prelude = vec!["export FROM_PRELUDE=yes".into()];
-    c.wrap = Some("env WRAPPED={cpus} {cmd}".into());
+    c.wrap = [("cpus", "env WRAPPED={cpus} {cmd}"), ("gpu", "false {cmd}")].map(|(k, v)| (k.into(), v.into())).into();
     let mut set = set_of(vec![task(&[("contract", "threads")], "echo $OUTSOURCE_CPUS $OMP_NUM_THREADS $FROM_PRELUDE $WRAPPED > out.txt", vec![])]);
     set.resources = serde_json::from_value(json!({"cpus": {"min": 2, "max": 3}})).unwrap();
     let mut m = Mkt::start(vec![Provider::local(c)]);
