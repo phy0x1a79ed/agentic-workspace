@@ -742,11 +742,16 @@ impl Inner {
     }
 
     /// Fails with `StagingFailed` when an award broke before its job started, else `NoBids`,
-    /// naming each provider the round left out and each award that broke.
+    /// naming first the changes that would each let a provider take the job, then each provider the
+    /// round left out and each award that broke.
     fn no_bids(&mut self, id: &str, why: &str) {
         let p = &self.promises[id];
         let earlier: Vec<String> = p.excluded.iter().map(|(p, m)| format!("{p} could not stage: {m}")).collect();
         let mut message = why.to_string();
+        let fixes = self.fixes(p);
+        if !fixes.is_empty() {
+            message += &format!(". To fix: {}", fixes.join("; or "));
+        }
         if !p.left_out.is_empty() {
             message += &format!(" ({})", p.left_out.join("; "));
         }
@@ -755,6 +760,23 @@ impl Inner {
         }
         let name = if earlier.is_empty() { raise::NO_BIDS } else { raise::STAGING_FAILED };
         self.fail(id, name, &message);
+    }
+
+    /// Each single change that would let some provider take `p`, with who could then.
+    fn fixes(&self, p: &Promise) -> Vec<String> {
+        let mut by_change: BTreeMap<(u32, String), Vec<&str>> = BTreeMap::new();
+        for (pid, pr) in self.asked(p) {
+            let speaks = (pr.versions[0]..=pr.versions[1]).contains(&p.v);
+            if let (true, Some(Err(_)), Some(change)) = (speaks, self.may_bid(pid, pr, p), pr.facts.fix(&p.set)) {
+                by_change.entry(change).or_default().push(pid);
+            }
+        }
+        by_change.into_iter().map(|((_, change), who)| format!("{change}, and {} can take it", who.join(" or "))).collect()
+    }
+
+    /// The providers here now that `p` is addressed to.
+    fn asked<'a>(&'a self, p: &'a Promise) -> impl Iterator<Item = (&'a ProviderId, &'a Prov)> {
+        self.providers.iter().filter(|(pid, pr)| pr.link.is_some() && p.set.to.as_ref().is_none_or(|to| to == *pid))
     }
 
     /// The weights an offer's scoring names.
@@ -895,7 +917,7 @@ impl Inner {
         let window = window_ms(&p.set);
         let p = &self.promises[id];
         let (mut eligible, mut left_out) = (BTreeSet::new(), vec![]);
-        for (pid, pr) in self.providers.iter().filter(|(pid, pr)| pr.link.is_some() && p.set.to.as_ref().is_none_or(|to| to == *pid)) {
+        for (pid, pr) in self.asked(p) {
             match self.may_bid(pid, pr, p) {
                 None => {}
                 Some(Ok(())) => {
@@ -1026,6 +1048,9 @@ impl Inner {
             }
         }
         if open && p.eligible.contains(&a.provider) && !p.bids.contains_key(&a.provider) {
+            if a.values.is_none() {
+                p.left_out.push(format!("{}: {}", a.provider, a.reason.as_deref().unwrap_or("declined")));
+            }
             p.bids.insert(a.provider, a.values);
             self.check_complete(&a.promise);
         }

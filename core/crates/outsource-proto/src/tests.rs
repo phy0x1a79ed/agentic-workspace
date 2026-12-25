@@ -343,3 +343,23 @@ fn handshake_reads_at_any_version() {
     old_offer.v = 1;
     assert_eq!(old_offer.msg().unwrap_err(), Refusal::UnsupportedVersion);
 }
+
+/// A refusal names one change only when it is enough by itself: a second blocker gets no advice.
+#[test]
+fn a_fix_is_one_change_that_admits_the_job() {
+    let facts = |clearance, gpu: u64| Facts { clearance, consumables: [("cpus".to_string(), 8), ("gpu".to_string(), gpu)].into(), apptainer: true, internet: false };
+    let set = |v: Value| -> OfferSet {
+        let mut set = build_set();
+        (set.clearance, set.internet) = (0, v["internet"] == true);
+        set.resources = serde_json::from_value(v["resources"].clone()).unwrap();
+        set
+    };
+    let gpu = set(json!({"resources": {"gpu": 1}}));
+    assert_eq!(facts(1, 2).fix(&gpu).unwrap().1, "set clearance 1 if this is research");
+    assert_eq!(facts(0, 2).fix(&gpu), None, "admitted already");
+    assert_eq!(Facts { clearance: 1, ..Facts::default() }.fix(&gpu), None, "no GPU there at any clearance");
+    let big = set(json!({"resources": {"cpus": 16}}));
+    assert_eq!(facts(0, 0).fix(&big).unwrap().1, "ask for at most 8 cpus");
+    assert_eq!(facts(1, 0).fix(&big), None, "two changes are no single fix");
+    assert!(facts(0, 0).fix(&set(json!({"resources": {}, "internet": true}))).unwrap().1.starts_with("drop internet"));
+}

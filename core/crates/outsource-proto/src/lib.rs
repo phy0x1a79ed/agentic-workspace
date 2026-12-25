@@ -295,6 +295,35 @@ impl Facts {
         }
         Ok(())
     }
+
+    /// The one change that would make these facts admit `set`, when one is enough, ranked so the
+    /// least costly to the caller sorts first.
+    pub fn fix(&self, set: &OfferSet) -> Option<(u32, String)> {
+        let enough = |change: &dyn Fn(&mut OfferSet)| {
+            let mut changed = set.clone();
+            change(&mut changed);
+            self.admits(&changed).is_ok()
+        };
+        if set.clearance < self.clearance && enough(&|s| s.clearance = self.clearance) {
+            let level = match self.clearance {
+                1 => "1 if this is research",
+                2 => "2 if this is the lab's academic research",
+                n => return Some((n, format!("set clearance {n}"))),
+            };
+            return Some((self.clearance, format!("set clearance {level}")));
+        }
+        let over: Vec<(String, u64)> = set
+            .resources
+            .asked()
+            .filter_map(|(name, want)| Some((name.to_string(), *self.consumables.get(name).filter(|have| (1..want).contains(*have))?)))
+            .collect();
+        let lower = |s: &mut OfferSet| s.resources.0.extend(over.iter().map(|(name, have)| (name.clone(), Count::Exact(*have))));
+        if !over.is_empty() && enough(&lower) {
+            let asks: Vec<String> = over.iter().map(|(name, have)| format!("{have} {name}")).collect();
+            return Some((10, format!("ask for at most {}", asks.join(" and "))));
+        }
+        (set.internet && enough(&|s| s.internet = false)).then(|| (11, "drop internet if the command itself downloads nothing".into()))
+    }
 }
 
 /// How a holder that cannot reach a cluster provider reaches it anyway: through the ssh of the
