@@ -58,7 +58,7 @@ Six tools change how you work:
 - `reflection` — acts on your own session, and starts and retires other sessions. `start_other` takes the model of any harness on the node, and `reflection(verb="models")` lists them. `reflection(verb="compact", args={followup:"<next task>"})` queues a compaction after this turn, then sends the follow-up prompt. A full context is a seam to cross, not a reason to stop.
 - `operations` — reaches Tony. When you need him in a background session, call `operations(verb="request_human", args={kind:"blocked", reason:<why>})` instead of `AskUserQuestion`, because nobody watches that terminal. Call it with `kind:"review"` when the work is ready to look at.
 - `exhibits` — your project's gallery in Houston. `present` a figure, page or document there when Tony should be able to come back to it, and commit the files it writes in `exhibits/`.
-- `outsource` — the compute market. On mizar, send it anything heavier than a quick check. Elsewhere, send a job of over about 10 minutes or 4 cores. `outsource(verb="run")` takes a command and an image and returns its output, as ssh does. Load the `outsource` skill first.
+- `outsource` — the compute market. On mizar, send it anything heavier than a quick check. Elsewhere, send a job of over about 10 minutes or 4 cores. `outsource(verb="run")` takes a command and its files, the container among them, and returns its output, as ssh does. Load the `outsource` skill first.
 
 The CLI (`awm <tool> <verb>`) and HTTP (`POST /invoke`) surfaces keep one command per verb, hidden verbs included. Only the MCP surface collapses.
 
