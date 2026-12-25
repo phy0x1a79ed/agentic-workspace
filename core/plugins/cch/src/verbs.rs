@@ -299,7 +299,7 @@ pub fn specs() -> Vec<Spec> {
         ),
         spec(
             "work",
-            "The session's todos, and its subagents and background commands: all running, then the newest 20 that ended.",
+            "The session's todos, the finished lists before them as `earlier`, newest first, and its subagents and background commands: all running, then the newest 20 that ended.",
             json!([req("session_id", "string", "")]),
             Some(30),
         ),

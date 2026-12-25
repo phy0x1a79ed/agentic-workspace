@@ -173,7 +173,8 @@ export interface Work {
   can_stop: boolean;
 }
 
-export interface WorkList { todos: Todo[]; work: Work[] }
+/** `earlier` holds the finished lists that a newer one replaced, newest first. Only Claude Code keeps them. */
+export interface WorkList { todos: Todo[]; earlier?: Todo[][]; work: Work[] }
 export interface WorkOutput { text: string; end: string; done: boolean; skipped: boolean }
 
 // --- Exhibits ------------------------------------------------------------------------------
