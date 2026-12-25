@@ -83,7 +83,7 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 .chips{display:flex;flex-wrap:wrap;gap:8px}.chips button{background:var(--s3);border-radius:14px;min-height:44px;padding:0 15px}.chips .on{background:var(--ac);color:#fff}.chips :disabled{opacity:.45;cursor:default}.chips.even button{flex:1 0 auto}
 
 .logo{width:16px;height:16px;flex:none;overflow:visible}
-.pm{flex:none;display:flex;align-items:center;gap:6px;height:32px;padding:0 11px;border-radius:16px;background:var(--s2);font-size:13px;color:var(--tx2);white-space:nowrap}.pm svg{width:15px;height:15px}.pm.ready{background:var(--ac);color:#fff}.pm:disabled{cursor:default}.desk .pm{background:var(--s3)}.desk .pm.ready{background:var(--ac)}
+.pm{flex:none;display:flex;align-items:center;gap:6px;height:32px;padding:0 11px;border-radius:16px;background:var(--s2);font-size:13px;color:var(--tx2);white-space:nowrap}.pm svg{width:15px;height:15px}.pm.ready{background:var(--ac);color:#fff}.pm:disabled{cursor:default;opacity:1}#top>.pm{margin:10px 6px 0}#frame:has(#top>.pm) #msgs{padding-top:140px}.desk .pm{background:var(--s3)}.desk .pm.ready{background:var(--ac)}
 .plus{font-style:normal;font-weight:600;color:var(--tx)}.plus:empty{display:none}
 /* the top bar pulled down over the whole screen */
 #top{z-index:5}/* A page is as wide as the screen, in the shade of the chat, between two bars in the shade of the message box. */
@@ -126,7 +126,7 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 /* one agent's chat or one command's output, read only */
 #sub{position:absolute;inset:0;z-index:7;background:var(--bg);display:flex;flex-direction:column;transform:translateX(101%);visibility:hidden;transition:transform .24s,visibility 0s .24s}
 #sub.on{transform:none;visibility:visible;transition:transform .24s}
-#sub .r1{padding:10px}#smsgs{padding-top:8px}
+#sub .r1{padding:10px}#smsgs{padding-top:8px}#smsgs>h2{font-size:19px;font-weight:600;line-height:1.35;margin:0 0 14px;overflow-wrap:anywhere}
 #sub footer{flex:none;text-align:center;color:var(--tx3);font-size:13px;padding:12px 16px calc(14px + env(safe-area-inset-bottom,0px))}
 #smsgs pre{margin:0;font:13px/1.6 ui-monospace,monospace;color:var(--tx2);white-space:pre-wrap;overflow-wrap:anywhere}
 button.ln{width:100%;text-align:left;min-height:44px}button.ln svg{width:16px;height:16px;color:var(--tx3);margin-left:-6px}button.ln span{margin-left:auto}
@@ -215,9 +215,10 @@ input::-webkit-search-cancel-button{display:none}
 .desk.fresh .rail:not(#hrail) button{visibility:hidden}
 .desk #drop{inset:0 0 0 auto;width:var(--wr)}.desk :is(#sub,#picks){inset:var(--bar) 0 0 auto;width:var(--wr)}
 .desk #sub:not(.on){visibility:hidden}.desk #sub{z-index:5}
-.desk :is(#back,#more,#gauge){display:none!important}
-.desk #top{left:var(--wl);right:var(--wr);padding:10px max(18px,calc((100% - var(--wl) - var(--wr) - 736px)/2)) 0;height:var(--bar);background:var(--s2)}.desk #top .r1{height:100%}.desk #who{min-height:0}
-/* the model has a strip of its own under the title */
+.desk :is(#back,#more){display:none!important}
+.desk #top{left:var(--wl);right:var(--wr);padding:2px max(18px,calc((100% - var(--wl) - var(--wr) - 736px)/2)) 15px;height:var(--bar);background:var(--s2)}.desk #top .r1{height:100%}.desk:not(.stage) .r1 .pm{height:27px}.desk #who{min-height:0}
+/* the bars line up with the chat at the foot of the title bar, and the model has a strip of its own under it */
+.desk:not(.stage) #gauge{position:absolute;inset:auto 0 0;gap:3px;padding:0 max(24px,calc((100% - 720px)/2)) 4px}
 .desk #who small{position:absolute;inset:var(--bar) 0 auto;height:var(--strip);margin:0;padding:0 max(24px,calc((100% - 720px)/2))}
 /* the chat blurs little by little as it goes under the strip: three panes, each stronger and shorter than the one below it, as in Metasmith's plan view */
 .mist u{position:absolute;inset:var(--bar) 0 auto;pointer-events:none;height:var(--e);-webkit-backdrop-filter:blur(var(--b));backdrop-filter:blur(var(--b));background:color-mix(in srgb,var(--bg) 26%,transparent);-webkit-mask-image:linear-gradient(#000 var(--k),transparent);mask-image:linear-gradient(#000 var(--k),transparent)}
@@ -322,7 +323,7 @@ input::-webkit-search-cancel-button{display:none}
 .slim #fold{left:0}.slim #fold button{border-radius:0 14px 14px 0;transform:translateX(-100%)}.slim #fold svg{transform:none}
 #frame #fold:is(.near,:focus-within) button{transform:none;pointer-events:auto}@media(hover:none){#frame #fold button{transform:none;pointer-events:auto}}
 .slim{--eyes:104px}.slim #home{width:var(--eyes);bottom:auto;height:var(--bar)}.slim #hrail [data-v]{display:none}
-.slim #top{left:var(--eyes);padding-left:max(18px,calc((100% - var(--wr) - 736px)/2 - var(--eyes)))}.slim #who small,.slim .mist u{left:calc(-1*var(--eyes))}.slim #who small{padding:0 max(24px,calc((100% + var(--eyes) - 720px)/2))}
+.slim #top{left:var(--eyes);padding-left:max(18px,calc((100% - var(--wr) - 736px)/2 - var(--eyes)))}.slim :is(#who small,.mist u),.slim:not(.stage) #gauge{left:calc(-1*var(--eyes))}.slim #who small,.slim:not(.stage) #gauge{padding-inline:max(24px,calc((100% + var(--eyes) - 720px)/2))}.slim:not(.stage) #gauge{width:calc(100% + var(--eyes))}
 .kill{display:flex!important;align-items:center;justify-content:center;gap:6px;color:#ff8b8b}.kill.sure{background:var(--dng);color:#fff;border-radius:14px;padding:0 12px}
 .terms{display:flex;gap:8px;margin-top:8px}.terms .term{margin:0}.terms .kill{flex:none;min-width:50px;border-radius:18px;background:var(--s3)}.terms .kill.sure{background:var(--dng)}.terms .kill svg{width:20px;height:20px}
 
@@ -345,10 +346,15 @@ input::-webkit-search-cancel-button{display:none}
 .rd.lit{background:var(--ac)!important;color:#fff}
 .xl{color:#9cc2ff;text-align:left;text-decoration:underline;text-decoration-color:#9cc2ff66;text-underline-offset:3px;overflow-wrap:anywhere}
 .about{display:block;border-left:3px solid var(--ac);padding-left:10px;margin:2px 0 8px;color:var(--tx2);font-size:14px}.about :is(.xl,b){display:block;font-weight:600}
-/* beside an open exhibit the chat has the right column, and its message box opens from a round button */
-.stage #drop{visibility:hidden!important}.stage#frame #sub{inset:0 var(--wr) 0 var(--wl);width:auto;--bg:#222220}.stage #sub #smsgs{padding:8px max(24px,calc((100% - 720px)/2)) 40px}
-.stage#frame #top{left:auto;right:0;width:var(--wr);padding:10px 18px 0}.stage#frame #who small{padding:0 18px;left:0}.stage .mist u{left:0}
-.stage#frame #msgs{position:absolute;inset:0 0 0 auto;width:var(--wr);background:#1b1b1a;padding-left:18px;padding-right:18px;padding-bottom:84px}
-.stage#frame #dock{position:absolute;right:0;bottom:0;width:var(--wr);z-index:6;visibility:hidden}.stage.saying#frame #dock{visibility:visible}.stage#frame #foot{width:auto;margin:0 74px 16px 12px;box-shadow:0 6px 30px #000a}
-.stage #tty{display:none}.stage #end,.stage #sbm{right:0}.stage #end{right:16px;bottom:84px}
-#say{position:absolute;z-index:7;right:14px;bottom:16px;width:52px;height:52px;border-radius:50%;background:var(--ac);color:#fff;display:grid;place-items:center;box-shadow:0 4px 18px #0009}
+/* an open exhibit has all but the left column, and the chat floats over it in a panel that blurs what is behind */
+#chat{display:contents}
+.stage #drop{visibility:hidden!important}.stage#frame #sub{inset:0 0 0 var(--wl);width:auto;--bg:#222220}.stage #sub #smsgs{padding:8px max(24px,calc((100% - 720px)/2)) 40px}
+.stage #chat{position:absolute;z-index:8;right:min(var(--cx),calc(100% - 400px));bottom:min(var(--cy),calc(100% - min(600px,100% - 32px)));width:400px;height:min(600px,100% - 32px);display:flex;flex-direction:column;overflow:hidden;border-radius:22px;background:#1b1b1a99;-webkit-backdrop-filter:blur(18px) brightness(.5);backdrop-filter:blur(18px) brightness(.5);box-shadow:0 10px 44px #000b,inset 0 0 0 1px #fff2}
+.stage:not(.saying) #chat{visibility:hidden}
+.stage#frame #top{position:relative;inset:auto;flex:none;width:auto;height:auto;padding:12px 58px 8px 18px;background:none;cursor:grab;touch-action:none;user-select:none;pointer-events:auto}.stage#frame #top .r1{height:auto}.stage#frame #gauge{width:calc(100% + 40px);padding:8px 0 0}.stage#frame #top:active{cursor:grabbing}.stage#frame #who{cursor:inherit}.stage#frame #who small{position:static;height:auto;padding:0}.stage .mist{display:none}
+.stage#frame #msgs{padding:14px 16px 12px;-webkit-mask-image:linear-gradient(transparent,#000 28px);mask-image:linear-gradient(transparent,#000 28px)}.stage #msgs>:first-child{margin-top:auto}
+.stage#frame #foot{width:auto;margin:0 10px 10px;background:#30302ecc}.stage #tty{display:none}
+.stage #end{right:16px;bottom:calc(var(--foot) + 14px)}.stage #sbm{top:64px;right:0;bottom:calc(var(--foot) + 8px)}
+.stage#frame #toast{left:calc(50% + var(--wl)/2)}
+#hush{position:absolute;z-index:6;top:10px;right:12px;width:36px;height:36px;border-radius:50%;display:grid;place-items:center;color:var(--tx2)}#hush svg{width:18px;height:18px}
+#say{position:absolute;z-index:8;right:16px;bottom:16px;width:52px;height:52px;border-radius:50%;background:var(--ac);color:#fff;display:grid;place-items:center;box-shadow:0 4px 18px #0009}#say i{position:absolute;top:2px;right:2px;width:12px;height:12px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px #222220}

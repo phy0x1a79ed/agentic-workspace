@@ -71,7 +71,7 @@ A session keeps one plan doc, a markdown file that the agent edits through every
 
 **`work {session_id}`** gives `{ok, todos: [Todo], work: [Work]}`.
 
-- `Todo` is `{id, text, state}`, with `state` one of `pending`, `in_progress`, `completed`.
+- `Todo` is `{id, text, state}`, with `state` one of `pending`, `in_progress`, `completed`. A finished list stays until the session starts a new one. Claude Code deletes its task files when the last task is done, so `cch` then reads the list from the transcript.
 - `Work` is `{id, kind, title, detail, state, started_at, ended_at, can_stop}`. `kind` is `agent` (a subagent) or `task` (a background command). `state` is `running`, `done`, `failed` or `stopped`. All running work is listed, and then the newest 20 that ended.
 
 **`read {session_id, agent: <work id>, …}`** reads a subagent's conversation, with the arguments and the result of `read`.
@@ -143,7 +143,7 @@ Each checkout holds the project's exhibits in the tracked folder `exhibits/`. Ho
 
 - `x<8 hex>.json` is `{title, group, pos, at, source}`. The highest `pos` comes first.
 - `g<8 hex>.json` is `{title, icon, pos}`. The lowest `pos` comes first.
-- `source` is `{scope, path}` for a file of a checkout, `{node, path}` for a file outside the project, or `{project, exhibit}`.
+- `source` is `{scope, path}` for a file of a checkout, `{node, path}` for a file outside the project, `{project, exhibit}`, or `{plugin, page}` for a live site.
 
 After a merge, two groups of one title show as the older one, and two exhibits of one source show as the newer one. A link to either id opens the one that shows.
 
@@ -153,7 +153,30 @@ The mask is the set of ids that a scope exposes. `scopes` keeps it in its databa
 
 A link `[text](x:<place>)` in the text of `ask`, `show` or `edit` is stored with the exhibit's id, so a rename does not break it. A place that does not exist refuses the call. A link in code stays as written.
 
-**WARNING** An exhibit's page is a file that an agent wrote, so it never runs as Houston. The route `sealed` answers HTML and SVG with a `Content-Security-Policy` of `sandbox allow-scripts` and no network. The page runs its own scripts, and it reaches neither the cookie, the storage, the API nor any other address. A page has to hold its libraries and data inline.
+**WARNING** An exhibit's page is a file that an agent wrote, so it never runs as Houston. The route `sealed` answers HTML and SVG with a `Content-Security-Policy` of `sandbox allow-scripts`. The page runs its own scripts, and it reaches neither the cookie, the storage nor the API. The only addresses it reaches are `cdn.plot.ly` and `cdnjs.cloudflare.com`, for scripts, styles and fonts, because both serve nothing but published libraries. A page holds its data and pictures inline. `present` answers `will_not_load` with the addresses in a page of at most 2 MB that the seal refuses, and `fix` with what to do.
+
+The browser keeps the files of `raw` and `sealed`, and asks before each use. Houston checks the sign-in and answers 304 when the file's time and size still match. Sign-out clears the copies.
+
+**WARNING** A 304 carries the same policy as the page. A browser replaces the headers it keeps with those of the 304, so a missing policy would unseal the page.
+
+### Live sites
+
+A live site is a plugin's page with its files and its own backend, on Houston's node. The plugin's author allows it: `exhibit = ["state", "save"]` in the `[[page]]` names the functions that the page may call as an exhibit. The gateway admits Houston to the plugin's service for those functions alone. An agent then presents the path `/p/<plugin>/<page>`. A page's plugin of a private project shows only in a private project.
+
+The site runs sealed, in an origin of its own that sends no cookie. The path `/live/<ticket>/` stands in for the sign-in. The ticket is a digest of the browser's sign-in and the page's address. It opens this one site, survives a restart of Houston and ends with the sign-in. Its policy names that path as the only address, so a site keeps its libraries in its own folder.
+
+Write a page that works as a site:
+
+- Use relative addresses for files, functions and frames. `/p/<plugin>/<page>/` is out of reach.
+- Expect no `localStorage`, no cookies and no service worker. Keep settings in the backend.
+- Compare no `location.origin`. The origin of every document is `null`, also between frames of the site.
+- Start a worker from a `blob:` address.
+- Put a still picture for the gallery at `preview.png`.
+- Draw WebGL with `preserveDrawingBuffer`, or a comment on the canvas carries an empty picture.
+- A button may copy with `navigator.clipboard.writeText`. A frame inside the site needs `allow="clipboard-write"` for it. Do not rely on reading the clipboard.
+- Load large files with a plain `fetch` from the page. Houston answers it from the browser's cache once the server confirms that the file is unchanged. Chrome keeps no other file of a sealed frame between two opens, such as a script, an `<img>`, a file that a worker loads, or a `fetch` with headers of its own.
+
+**WARNING** The ticket is a key. Keep it out of every log. The TLS front, `/etc/awm/houston-tls/nginx.conf` on mizar, gives `/live/` no error log for this reason. It also allows bodies of 65 MB, just over Houston's own limit.
 
 ## Comments
 
@@ -185,9 +208,9 @@ An `Entry` is `{id, kind, node, session, name, title, text, options, path, frame
 
 The server listens on `127.0.0.1:12230`. A TLS front on mizar passes `https://houston.tony-xy-liu.com` to it.
 
-Sign-in: every path but `/__auth/portal`, `/signed-out` and `/healthz` needs the cookie `__Host-houston`. A page load without it redirects to `https://auth.tony-xy-liu.com/signin?next=<url>`, and an API call answers 401 `{error: "signin", url}`. Alcor sends the browser back to `/__auth/portal?grant=&next=` with a signed grant. The cookie and server session expire 24 hours after sign-in. Activity and restarts leave that deadline unchanged.
+Sign-in: every path but `/__auth/portal`, `/signed-out` and `/healthz` needs the cookie `__Host-houston`, or the ticket in a path under `/live/`. A page load without it redirects to `https://auth.tony-xy-liu.com/signin?next=<url>`, and an API call answers 401 `{error: "signin", url}`. Alcor sends the browser back to `/__auth/portal?grant=&next=` with a signed grant. The cookie and server session expire 24 hours after sign-in. Activity and restarts leave that deadline unchanged.
 
-Require Houston's own `Origin` for every POST and WebSocket. Send JSON for POST bodies except file uploads. Close live connections when the browser signs out or its session expires. Keep privileged approvals in alcor's passkey frame.
+Require Houston's own `Origin` for every POST and WebSocket outside `/live/`. Send JSON for POST bodies except file uploads. Close live connections when the browser signs out or its session expires. Keep privileged approvals in alcor's passkey frame.
 
 | Request | Result |
 |---|---|
@@ -224,10 +247,12 @@ Require Houston's own `Origin` for every POST and WebSocket. Send JSON for POST 
 | `GET /api/files/<node>/text?path=` | `{path, text, size, mtime}`, for UTF-8 up to 2 MB. Else 415 `not_text` or 413 `too_big` |
 | `GET /api/files/<node>/raw?path=&download=` | the bytes. Only png, jpeg, gif, webp and avif come inline. Everything else is a download |
 | `GET /api/files/<node>/sealed?path=` | an HTML or SVG file as a sealed page, § Exhibits |
-| `GET /api/session/<node>/<id>/exhibits` | `{project, scope, groups: [{id, title, icon}], exhibits: [Exhibit]}`: what the session's scope shows. `icon` is the drawing. An `Exhibit` is `{id, title, group, place, at, node, path, version, size, fresh}`. The file's fields are null when it is gone. `fresh` says that the person has not opened this version |
+| `GET /api/session/<node>/<id>/exhibits` | `{project, scope, groups: [{id, title, icon}], exhibits: [Exhibit]}`: what the session's scope shows. `icon` is the drawing. An `Exhibit` is `{id, title, group, place, at, node, path, version, size, fresh, site}`. `site` is where a live site opens, else null. The file's fields are null when it is gone. `fresh` says that the person has not opened this version |
 | `GET /api/session/<node>/<id>/exhibits/one/<id or place>` | one `Exhibit`, for a link. It looks in every checkout of the project. 404 `gone` |
 | `POST /api/session/<node>/<id>/exhibits/seen {id, version}` | `{}` |
 | `POST /api/session/<node>/<id>/comment {text, exhibit?, title, path, quote?, spot, picture?}` | `{waits}`: true while a plan holds the comment back. `picture` is a PNG in base64 |
+| `GET /live/<ticket>/<path>` | a file of a live site, with no cookie. 403 `ticket` when the sign-in ended |
+| `POST /live/<ticket>/<function> {…}` | the function's result, § Live sites. The body is at most 24 MB. 404 `no_function` for one that the manifest does not name |
 | `POST /api/files/<node>/upload?dir=&name=` | `{path}`. The body is the file, up to 64 MB, as `application/octet-stream`. A taken name gets a number, and a missing folder is made |
 | `GET /api/term/<node>?project=&scope=&cwd=&cols=&rows=` (WebSocket) | below |
 | `GET /api/fleet` | Alcor returns `{nodes, services, edges, mesh, quotas}`. Each node gives session counts `{all, need}` without names. The mesh shows declared calls and their counts. |

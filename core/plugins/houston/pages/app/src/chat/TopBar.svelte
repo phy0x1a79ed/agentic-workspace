@@ -25,6 +25,10 @@
   $effect(() => { if (app.view || !labels) return; const off = () => { labels = false; }; const t = setTimeout(() => addEventListener('pointerdown', off, { once: true })); return () => { clearTimeout(t); removeEventListener('pointerdown', off); }; });
 </script>
 
+{#snippet plan()}
+  {#if planning}<button class="pm" class:ready={!!proposed} disabled={!proposed} onclick={() => proposed && app.push({ kind: 'entry', id: proposed.id })}><Icon name="plan" />{proposed ? 'Plan ready' : 'Planning'}</button>{/if}
+{/snippet}
+
 <header id="top" class:full class:away={app.away && !full && !app.desk} class:lab={labels} bind:clientHeight={app.sizes.top}>
   {#if app.desk && !app.fresh}<div class="mist" aria-hidden="true"><u></u><u></u><u></u></div>{/if}
   <div class="r1">
@@ -37,11 +41,11 @@
         <small id="model">{#if platform}<Logo of={platform} />{/if}{model ?? ''}{effort ? `, ${effort}` : ''}<em class="plus" aria-label={agents ? `${agents} agents running` : undefined}>{agents ? `+${agents}` : ''}</em></small>
       {/if}
     </button>
-    {#if planning}<button class="pm" class:ready={!!proposed} disabled={!proposed} onclick={() => proposed && app.push({ kind: 'entry', id: proposed.id })}><Icon name="plan" />{proposed ? 'Plan ready' : 'Planning'}</button>{/if}
+    {#if app.desk}{@render plan()}{/if}
     <button class="rd" id="more" aria-expanded={!!app.view} aria-label="Status and Exhibits" onclick={flip}><Icon name="down" />{#if app.waiting.length}<span class="bdg">{app.waiting.length}</span>{/if}</button>
   </div>
   {#if !app.fresh}
-    <button id="gauge" bind:this={gauge} aria-expanded={labels} aria-label="Context and quota" onclick={() => (labels = !labels)}>
+    <button id="gauge" bind:this={gauge} inert={app.desk} aria-expanded={labels} aria-label="Context and quota" onclick={() => (labels = !labels)}>
       <span class="g"><i class="c" style:width="{percent ?? 0}%"></i></span>
       <small>{#if context}<b>Context {percent}% full</b> · {tokens(context.used)} of {tokens(context.limit)} tokens{:else}<b>Context unknown</b>{/if}</small>
       {#if quota}
@@ -50,4 +54,6 @@
       {/if}
     </button>
   {/if}
+  <!-- A phone has no room for it beside the title. -->
+  {#if !app.desk}{@render plan()}{/if}
 </header>

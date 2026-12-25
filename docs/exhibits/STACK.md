@@ -10,7 +10,7 @@ Track open questions about the information that manuscripts, figures and other p
 
 ## Waiting on the user
 
-- His impressions of the first version on his phone.
+- His impressions of comments, and of the polish round.
 
 ## Preferences
 
@@ -29,8 +29,7 @@ Track open questions about the information that manuscripts, figures and other p
   - **dex** — “the dex visualizer”. Revisit navigator journal c3a8e5b3-5433-433d-a430-0a9f433a88af for shared selections and dd9fc5fb-c3be-4209-bb1b-7445276ed7d9 for the move to scopeview.
   - **reading** — “pull relavent items near as it is scrolled”
 - **rough-edges** — what the first version left weak:
-  - A page that loads a library or a neighbour file from an address does not draw, because a sealed page has no network. Plotly figures need the library inside the file.
-  - Every open downloads images and pages again. Houston lets the browser keep no private file.
+  - A picture or data file beside a page does not load. `present` tells the agent.
   - A comment on an HTML element has no picture unless the element is a drawing.
 - **tree-exhibit** — the circular tree of all exhibits, as an exhibit of its own. Later.
 - **artifacts** — Exhibits replaces or unifies the artifact feature in one interface: visual pages and documents such as a plan doc.
@@ -55,4 +54,6 @@ None active.
 - **gallery** — groups of ordered galleries, two zoom levels, a looping group bar. Replaces **overview**.
 - **first-version** — the eight answers that open planning: Tabler icons, shared scope gallery, own session's asks, real previews, everything in one build.
 - **present** — a project's files, a mask per scope, links with hidden ids.
-- **desk-layout** — the exhibit in the middle and the chat beside it.
+- **desk-layout** — the exhibit over the middle and right columns, and the chat in a floating panel.
+- **polish** — libraries from two hosts, a warning about what will not load, and files that the browser keeps.
+- **live-site** — a plugin's page with its backend as an exhibit, allowed by its own manifest.

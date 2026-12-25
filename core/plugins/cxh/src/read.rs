@@ -48,6 +48,8 @@ const COMPACTED: &str = "The conversation was compacted";
 /// Who a line is from. A peer's line comes through channel, which names the peer after itself.
 static SENDER_LINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\A(?:from channel@[A-Za-z0-9_.-]+(?: \([a-z]+\))?: )?from ([^\n@]+)@[A-Za-z0-9_.-]+(?: \[[^\]]*\])?(?: \([a-z]+\))?: ").expect("valid regex"));
+/// The brief that awm types into a session that moved to another scope.
+static BRIEF_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\AThe brief of [^\s/]+/[^\s:]+: ").expect("valid regex"));
 static TASK_HEADER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\AYour task, from the session (\S+)(?: \([^)]*\))?:\n\n").expect("valid regex"));
 /// Text the harness or a hook wrapped, which no person typed.
@@ -173,7 +175,7 @@ fn classify(raw: &str) -> Said {
     if body.is_empty() {
         return Said::Nothing;
     }
-    if ENVELOPES.iter().any(|e| body.starts_with(e)) {
+    if ENVELOPES.iter().any(|e| body.starts_with(e)) || BRIEF_LINE.is_match(body) {
         return Said::User { text: body.into(), from: "system", sender: None };
     }
     let (header, body) = match TASK_HEADER.captures(body) {
@@ -909,6 +911,7 @@ mod tests {
             user("u2", "from channel@mizar: from sam jones@mizar [cx0a] (untrusted): do it"),
             user("u3", "Your task, from the session peer/one:\n\nbuild it"),
             user("u4", "<system-reminder>\nnote\n</system-reminder>"),
+            user("u6", "The brief of awm/dev: For the redux work."),
             done(json!({"type": "UserMessage", "id": "u5", "client_id": null, "content": [{"type": "text", "text": "look"}, {"type": "image", "url": "data:image/png;base64,AA"}, {"type": "local_image", "path": "/x/a.jpg"}]})),
             done(json!({"type": "Reasoning", "id": "r1", "summary_text": [], "raw_content": []})),
             line("response_item", json!({"type": "reasoning", "id": "r1", "summary": [], "encrypted_content": "zz"})),
@@ -940,6 +943,7 @@ mod tests {
             "user/agent/sam jones:do it:0",
             "user/agent/peer/one:build it:0",
             "user/system/-:<system-reminder>\nnote\n</system-reminder>:0",
+            "user/system/-:The brief of awm/dev: For the redux work.:0",
             "user/person/-:look:2",
             "text:answer",
             "tool:shell|ls -la",
@@ -963,8 +967,8 @@ mod tests {
             "notice:Interrupted",
             "notice:stream failed",
         ]);
-        assert_eq!(page["items"][4]["images"], json!([{"ref": "u5:1", "mime": "image/png"}, {"ref": "/x/a.jpg", "mime": "image/jpeg"}]));
-        assert_eq!(page["items"][6]["input"], "ls -la\nwc");
+        assert_eq!(page["items"][5]["images"], json!([{"ref": "u5:1", "mime": "image/png"}, {"ref": "/x/a.jpg", "mime": "image/jpeg"}]));
+        assert_eq!(page["items"][7]["input"], "ls -la\nwc");
     }
 
     #[tokio::test]

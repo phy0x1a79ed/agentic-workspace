@@ -27,6 +27,8 @@ struct W {
     down_on_start: bool,
     /// What the next pushes answer, else delivered while the session runs.
     pushes: VecDeque<Outcome>,
+    /// The same for Tony's own words.
+    says: VecDeque<Outcome>,
     cannot_tell: bool,
     scope_missing: bool,
     specs: Vec<Value>,
@@ -167,6 +169,9 @@ impl World for Fake {
     }
     async fn say(&self, session: &str, text: &str) -> Outcome {
         let mut w = self.w();
+        if let Some(o) = w.says.pop_front() {
+            return o;
+        }
         if !w.up.contains(session) {
             return Outcome::Gone;
         }
@@ -1142,6 +1147,29 @@ async fn a_stuck_agent_is_told_to_its_chat_once_and_stopped_when_it_refuses_a_li
     t.send("hello?").await;
     assert_eq!(t.world.w().stopped, ["job-1"], "the seat stops the agent it gives up on, so its scope is free");
     assert!(t.world.w().said.iter().any(|(c, x)| c == "D0TEST" && x.contains("stopped taking messages (it waits on a prompt), so a new one starts")));
+}
+
+#[tokio::test]
+async fn a_question_open_in_a_houston_seats_agent_holds_tonys_lines_and_keeps_the_agent() {
+    let t = T::new(false);
+    let seat = t.seats.upsert(&Decl { front: store::HOUSTON.into(), ..room_decl() }).await;
+    assert!(t.seats.take_line(&seat.key(), "first", true).await);
+    t.settle().await;
+    t.tick().await;
+    let modal = json!({"ok": false, "kind": "modal", "reason": "it waits on a prompt", "seen": "Trust this folder? / 1. Yes"}).to_string();
+    t.world.w().says.extend(vec![Outcome::Retry(modal); 9]);
+    let before = t.world.now();
+    assert!(t.seats.take_line(&seat.key(), "second", true).await);
+    t.settle().await;
+    t.tick().await;
+    let now = t.store.get(&seat.key().0, &seat.key().1).await.unwrap();
+    assert_eq!((now.session_id.as_str(), t.world.now()), ("job-1", before), "the same agent, with no wait inside the look");
+    assert!(t.world.w().stopped.is_empty());
+    assert_eq!((t.seats.public(&now).await["asking"].clone(), t.seats.waiting(&now).await), (json!("Trust this folder? / 1. Yes"), json!(["second"])));
+    t.world.w().says.clear();
+    t.tick().await;
+    assert_eq!(t.world.got("job-1"), ["first", "second"], "the line goes in once the question is gone");
+    assert_eq!((t.seats.public(&now).await["asking"].clone(), t.seats.waiting(&now).await), (Value::Null, json!([])));
 }
 
 #[tokio::test]

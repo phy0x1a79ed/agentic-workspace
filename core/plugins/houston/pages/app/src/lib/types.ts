@@ -49,6 +49,10 @@ export interface SeatRow {
   breaker: { hold_until: number } | null;
   /** The last line into the seat. Its agent's replies are only in its transcript. */
   last_line: { who: string; text: string; at: number } | null;
+  /** The person's lines that the agent has not taken yet, oldest first. */
+  waiting?: { text: string; dictated: boolean }[];
+  /** The question open in the agent's terminal, which holds the lines back. */
+  asking?: string | null;
 }
 export interface ImageRef { ref: string; mime: string }
 
@@ -177,6 +181,8 @@ export interface WorkOutput { text: string; end: string; done: boolean; skipped:
 export interface Exhibit {
   id: string; title: string; group: string; place: string; at: number;
   node: string | null; path: string | null; version: number | null; size: number | null; fresh: boolean;
+  /** Where a live site opens. Its `path` is then the page's address. */
+  site?: string | null;
 }
 /** `icon` is the inside of an SVG 24 by 24. */
 export interface ExhibitGroup { id: string; title: string; icon: string }

@@ -187,6 +187,8 @@ pub struct Seats {
     idle_at: Mutex<HashMap<Key, f64>>,
     /// The stuck agent each seat's chat was last told of, so it is told once.
     told_stuck: Mutex<HashMap<Key, String>>,
+    /// The question a Houston seat's agent has open, which holds the seat's lines back.
+    asking: Mutex<HashMap<Key, String>>,
     /// The `session/name` each seat last renamed back, so a rename still queued is not typed again.
     renamed: Mutex<HashMap<Key, String>>,
     wake: tokio::sync::Notify,
@@ -202,6 +204,13 @@ fn spoken(line: &str) -> Option<(&str, &str)> {
         None => text,
     };
     Some((who, text))
+}
+
+/// The question that a refused send found open in the agent's terminal.
+fn open_question(refusal: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(refusal).ok()?;
+    let seen = v["seen"].as_str().filter(|s| !s.is_empty()).or(v["reason"].as_str()).unwrap_or("a question in its terminal");
+    (v["kind"] == "modal").then(|| seen.to_string())
 }
 
 fn label(s: &Seat) -> String {
@@ -220,7 +229,7 @@ fn label(s: &Seat) -> String {
 
 impl Seats {
     pub fn new(store: Store, settings: Settings, world: Arc<dyn World>) -> Arc<Self> {
-        Arc::new(Self { store, settings: RwLock::new(settings), world, locks: Mutex::new(HashMap::new()), reported_live: Mutex::new(None), idle_at: Mutex::new(HashMap::new()), told_stuck: Mutex::new(HashMap::new()), renamed: Mutex::new(HashMap::new()), wake: tokio::sync::Notify::new() })
+        Arc::new(Self { store, asking: Default::default(), settings: RwLock::new(settings), world, locks: Mutex::new(HashMap::new()), reported_live: Mutex::new(None), idle_at: Mutex::new(HashMap::new()), told_stuck: Mutex::new(HashMap::new()), renamed: Mutex::new(HashMap::new()), wake: tokio::sync::Notify::new() })
     }
 
     pub fn settings(&self) -> Settings {
@@ -280,6 +289,7 @@ impl Seats {
         public["model"] = json!(model);
         public["effort"] = json!(effort);
         public["paused"] = json!(self.paused());
+        public["asking"] = json!(self.asking.lock().unwrap().get(&s.key()));
         public
     }
 
@@ -290,6 +300,11 @@ impl Seats {
             Some(json!({"who": who, "text": text, "at": at}))
         };
         self.store.newest(s.account(), s.channel(), said).await.unwrap_or(Value::Null)
+    }
+
+    /// Tony's own lines that the seat's agent has not taken yet, oldest first.
+    pub async fn waiting(&self, s: &Seat) -> Value {
+        self.store.pending(s.account(), s.channel()).await.into_iter().filter(|q| q.person).map(|q| q.line).collect()
     }
 
     /// Tell social what it shows of the seat. `answer` is `(key, text)` for a flip or a refresh
@@ -652,6 +667,7 @@ impl Seats {
 
     /// The agent is gone: free the seat and keep its lines for the next agent.
     async fn vacate(&self, seat: &mut Seat, asleep: bool) {
+        self.asking.lock().unwrap().remove(&seat.key());
         if !seat.session_id.is_empty() {
             seat.previous = seat.as_previous(asleep);
             self.unbind(seat).await;
@@ -785,7 +801,8 @@ impl Seats {
 
     /// Push every waiting line to the seat's agent, in order, Tony's own through the harness's
     /// `send`. Err when the agent is lost, with why it refused the line unless its session is
-    /// simply gone.
+    /// simply gone. A question open in a Houston seat's agent holds the lines, because a new agent
+    /// would lose Tony's conversation: he sees the question, and every tick tries the lines again.
     async fn pump(&self, seat: &mut Seat, pending: &[Queued]) -> Result<(), Option<String>> {
         for q in pending {
             let started = self.world.now();
@@ -794,6 +811,7 @@ impl Seats {
                 let typed = if q.person { self.world.say(&seat.session_id, &q.line).await } else { self.world.push(&seat.session_id, &q.line).await };
                 match typed {
                     Outcome::Delivered => {
+                        self.asking.lock().unwrap().remove(&seat.key());
                         let now = self.world.now();
                         self.store.delivered(q.id, now).await;
                         let latest = Latest { account: seat.account().into(), channel: seat.channel().into(), thread: q.thread_id.clone(), message_id: q.message_id.clone() };
@@ -802,6 +820,11 @@ impl Seats {
                     }
                     Outcome::Gone => return Err(None),
                     Outcome::Retry(why) => {
+                        if let Some(question) = open_question(&why).filter(|_| seat.houston()) {
+                            self.asking.lock().unwrap().insert(seat.key(), question.clone());
+                            self.stuck(seat, &question).await;
+                            return Ok(());
+                        }
                         if self.world.now() - started >= PUSH_RETRY_S {
                             tracing::info!("seat {}: {} refused a line past the retry window: {why}", label(seat), seat.session_id);
                             return Err(Some(serde_json::from_str::<Value>(&why).ok().and_then(|v| v["reason"].as_str().map(str::to_string)).unwrap_or(why)));
@@ -863,6 +886,7 @@ impl Seats {
             let at = match s.state {
                 State::Starting => s.deadline,
                 State::Empty => s.breaker.next_try.max(s.breaker.hold_until),
+                State::Occupied if self.asking.lock().unwrap().contains_key(&s.key()) => now,
                 State::Occupied => match self.idle_at.lock().unwrap().get(&s.key()) {
                     Some(at) => *at,
                     None => continue,

@@ -11,9 +11,9 @@
   import Picture from './Picture.svelte';
   import Sealed from './Sealed.svelte';
 
-  /** A file in full, from the chat or as an exhibit. A tap on a spot opens a comment on it. A page takes taps itself, so there it does so only while `picking`. */
+  /** A file in full, from the chat or as an exhibit. A tap on a spot opens a comment on it. A page takes taps itself, so there it does so only while `picking` or with Alt held. */
   let { node, path, exhibit, picking = false, box = $bindable() }: { node: string; path: string; exhibit?: Exhibit; picking?: boolean; box?: HTMLElement } = $props();
-  const kind = $derived(kindOf(path));
+  const kind = $derived(exhibit?.site ? 'page' : kindOf(path));
   const version = $derived(exhibit?.version ?? null);
   const title = $derived(exhibit?.title ?? basename(path));
   let text = $state<string | null>(null);
@@ -32,27 +32,35 @@
   let pick = $state.raw<Pick | null>(null);
   let mark = $state.raw<[number, number] | null>(null);
   let words = $state('');
-  function open(p: Pick, at: [number, number] | null) { pick = p; mark = at; }
+  /** Where on the screen the spot is, for the comment to open beside it. */
+  let at = $state.raw<[number, number]>([0, 0]);
+  let page: HTMLElement | undefined = $state();
+  function open(p: Pick, spot: [number, number] | null, x: number, y: number) { pick = p; mark = spot; at = [x, y]; }
+  /** A bare Alt would move the focus to the browser's menu, away from the words. */
+  const alt = (e: KeyboardEvent) => { if (e.key === 'Alt' && app.desk) e.preventDefault(); };
   function close() { pick = mark = null; CSS.highlights?.delete('spot'); }
   $effect(() => close);
   $effect(() => { if (!picking && kind === 'page') close(); });
 
   function tapped(e: MouseEvent) {
-    if (!(e.target instanceof Element) || e.target.closest('a,button') || !getSelection()?.isCollapsed) return;
+    if (!(e.target instanceof Element) || (!e.altKey && (e.target.closest('a,button') || !getSelection()?.isCollapsed))) return;
+    if (e.altKey) { e.preventDefault(); e.stopPropagation(); }
     const found = textAt(e.clientX, e.clientY, box!);
     if (!found) return;
-    open(found.pick, null);
+    open(found.pick, null, e.clientX, e.clientY);
     CSS.highlights?.set('spot', new Highlight(found.range));
+    if (app.desk) return;
     // The comment box takes room from below, so the words may need to come up.
     void tick().then(() => { const low = found.range.getBoundingClientRect().bottom - box!.getBoundingClientRect().bottom + 16; if (low > 0) box!.scrollTop += low; });
   }
 </script>
 
+<svelte:window onkeydown={alt} onkeyup={alt} />
 {#if kind === 'picture'}
-  <Picture src={app.api.rawUrl(node, path, false, version)} alt={title} {mark} onspot={(at, img) => open(pictureAt(at, img), at)} />
+  <Picture src={app.api.rawUrl(node, path, false, version)} alt={title} {mark} onspot={(spot, img) => { const r = img.getBoundingClientRect(); open(pictureAt(spot, img), spot, r.left + spot[0] * r.width, r.top + spot[1] * r.height); }} />
 {:else if kind === 'page'}
-  <div class="page" class:over={!!pick}>
-    <Sealed src={app.api.sealedUrl(node, path, version)} {title} {picking} onpick={open} />
+  <div class="page" class:over={!!pick && !app.desk} bind:this={page}>
+    <Sealed src={exhibit?.site ?? app.api.sealedUrl(node, path, version)} {title} {picking} onpick={(p, spot) => { const r = page!.getBoundingClientRect(); open(p, spot, r.left + spot[0], r.top + spot[1]); }} />
     {#if mark}<i class="spot" style:left="{mark[0]}px" style:top="{mark[1]}px"></i>{/if}
   </div>
 {:else}
@@ -63,7 +71,7 @@
     {:else}<pre>{text}</pre>{/if}
   </div>
 {/if}
-{#if pick}<Comment {pick} {title} {path} exhibit={exhibit?.id} bind:words onclose={close} />{/if}
+{#if pick}<Comment {pick} {at} {title} {path} exhibit={exhibit?.id} bind:words onclose={close} />{/if}
 
 <style>
   .page { flex: 1; min-height: 0; position: relative; overflow: hidden; }
