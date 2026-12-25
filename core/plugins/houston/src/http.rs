@@ -168,11 +168,12 @@ async fn me(State(app): State<Arc<App>>, headers: HeaderMap) -> Reply {
     Ok(Json(json!({"subject": SUBJECT, "signed_in_until": ms(browser.until), "approver_origin": app.settings.approver})))
 }
 
-async fn sign_out(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Result<([(HeaderName, String); 1], Json<Value>), ApiError> {
+async fn sign_out(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Result<([(HeaderName, String); 2], Json<Value>), ApiError> {
     let browser = app.own_page(&headers)?;
     json_body::<Value>(&headers, &body)?;
     let cookie = app.gate.sign_out(&browser).map_err(|r| app.refuse(r))?;
-    Ok(([(header::SET_COOKIE, cookie)], Json(json!({}))))
+    // The browser keeps copies of the files it showed.
+    Ok(([(header::SET_COOKIE, cookie), (HeaderName::from_static("clear-site-data"), "\"cache\"".into())], Json(json!({}))))
 }
 
 async fn sessions(State(app): State<Arc<App>>, headers: HeaderMap) -> Reply {
@@ -761,6 +762,7 @@ pub mod tests {
         let (status, response, _) = ask(&site, Method::POST, "/api/signout", &json_headers(&site.signed_in), HOST, "{}").await;
         assert_eq!(status, StatusCode::OK);
         assert!(response[header::SET_COOKIE].to_str().unwrap().contains("Max-Age=0"));
+        assert_eq!(response["clear-site-data"], "\"cache\"");
         assert_eq!(ask(&site, Method::GET, "/api/me", &site.signed_in, HOST, "").await.0, StatusCode::UNAUTHORIZED);
     }
 

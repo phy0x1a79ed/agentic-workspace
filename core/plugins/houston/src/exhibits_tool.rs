@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use crate::basic::{caller, p, refusal, text};
 use crate::exhibits::{self, anywhere, change, checked_title, locate, on_node, open, place_of, Beside, Change, Exhibit, Held, Source};
-use crate::files::{piece_args, PIECE};
+use crate::files::{piece_args, refused, PIECE};
 use crate::fleet;
 use crate::http::App;
 use crate::util::{self, cut, new_id, now_ms, safe};
@@ -19,6 +19,8 @@ const TOOL: &str = "exhibits";
 const TIMEOUT: Duration = Duration::from_secs(90);
 const LINES_MAX: usize = 100;
 const LINE_MAX: usize = 240;
+const MISSING_MAX: usize = 20;
+const FIX: &str = "The exhibit is in the gallery, but its page reaches no other file and no network. Put these inside the file, pictures as data: addresses. A script, style or font of a public library may also come from https://cdn.plot.ly or https://cdnjs.cloudflare.com.";
 /// Texts read from the nodes at once.
 const AT_ONCE: usize = 8;
 /// Where a patch goes on the agent's node.
@@ -80,12 +82,22 @@ async fn source_of(app: &App, who: &Who, held: &Held, path: &str) -> Result<Sour
     Ok(Source::Exhibit { project: other.project, exhibit: x.id })
 }
 
+/// What a page names that will not load in Houston. A page that cannot be read is presented all the same.
+async fn missing(app: &App, who: &Who, path: &str) -> Vec<String> {
+    let name = path.to_ascii_lowercase();
+    if !path.starts_with('/') || ![".html", ".htm", ".svg"].iter().any(|e| name.ends_with(e)) {
+        return vec![];
+    }
+    let page = on_node(app, &who.node, "text", json!({"path": path})).await.unwrap_or_default();
+    refused(page["text"].as_str().unwrap_or_default())
+}
+
 async fn present(app: &App, who: &Who, args: &Value) -> Answer {
     let path = need(args, "path")?;
     let held = who.open(app).await?;
     let source = source_of(app, who, &held, &path).await?;
     let (title, group, icon, near) = (text(args, "title"), text(args, "group"), text(args, "icon"), near(args));
-    who.change(app, move |held| {
+    let mut answer = who.change(app, move |held| {
         let mut change = Change::default();
         let was = held.tree.exhibits.iter().find(|x| x.source == source);
         let title = match (&title, was) {
@@ -100,7 +112,13 @@ async fn present(app: &App, who: &Who, args: &Value) -> Answer {
         change.expose.push(x.id.clone());
         Ok((change, json!({"ok": true, "id": x.id, "place": format!("{}/{}", group.title, x.title), "new": was.is_none()})))
     })
-    .await
+    .await?;
+    let missing = missing(app, who, &path).await;
+    if !missing.is_empty() {
+        answer["will_not_load"] = missing.iter().take(MISSING_MAX).map(|url| cut(url, LINE_MAX)).collect();
+        answer["fix"] = json!(FIX);
+    }
+    Ok(answer)
 }
 
 fn path_of(source: &Source) -> String {
@@ -289,7 +307,8 @@ pub fn register(service: Service, app: Arc<App>) -> Service {
     let verbs: Vec<(&'static str, &str, Value)> = vec![
         ("present", "Show a file in your project's gallery in Houston, or update what is there. Tony browses the gallery, and it outlives your session. \
 An exhibit is a link to the live file, so later edits of the file show by themselves. Presenting the same file again changes its title or group and adds no copy. \
-The exhibit goes to the top of its group, and your scope shows it. awm writes it as a small file under exhibits/ in your checkout: commit that with your work. Returns its id and its place.",
+The exhibit goes to the top of its group, and your scope shows it. awm writes it as a small file under exhibits/ in your checkout: commit that with your work. \
+An HTML page must hold its pictures and data inside the file, and may load libraries from cdn.plot.ly and cdnjs.cloudflare.com alone. The answer names what will not load. Returns its id and its place.",
          json!([s("path", true, "Absolute path of the file on your machine, in any scope. Or project:group/title for an exhibit of another project."), s("title", false, "Its name. Required when it is new."), s("group", false, "The group it goes in, such as Figures. Required when it is new."), new_icon(), before(), after()])),
         ("ls", "List the groups, and the exhibits your scope shows.", json!([s("group", false, "Only this group."), everything()])),
         ("find", "Find exhibits by words of their title, group or path.", json!([s("query", true, "Every word has to be there."), everything()])),
@@ -492,8 +511,11 @@ mod tests {
 
     #[tokio::test]
     async fn another_projects_exhibit_opens_and_a_private_one_is_not_named() {
-        let (site, _) = rig();
-        does(&site, Q, "present", json!({"path": "/q/dev/map.html", "title": "Map", "group": "Maps", "icon": "map"})).await.unwrap();
+        let (site, disk) = rig();
+        let map = || json!({"path": "/q/dev/map.html", "title": "Map", "group": "Maps", "icon": "map"});
+        assert_eq!(does(&site, Q, "present", map()).await.unwrap().get("will_not_load"), None);
+        disk.lock().unwrap().files.get_mut("/q/dev/map.html").unwrap().0 = "<img src=tiles.png>".into();
+        assert_eq!(does(&site, Q, "present", map()).await.unwrap()["will_not_load"], json!(["tiles.png"]), "it is presented, and the agent hears what is missing");
         does(&site, A, "present", json!({"path": "q:maps/map", "title": "Their map", "group": "Figures", "icon": "flask"})).await.unwrap();
         assert_eq!(gallery(&site, A).await["exhibits"][0]["path"], json!("/q/dev/map.html"));
         for path in ["q:maps/none", "secret:any/thing", "nowhere:a/b"] {

@@ -46,6 +46,18 @@ pub(crate) fn todowrite_items(todos: Option<&Value>) -> Vec<Value> {
         .collect()
 }
 
+/// The list of a session whose task files are gone. Claude Code deletes them when it completes the
+/// last task, so every task that is left is completed. The transcript may lag behind the call.
+fn finished_items(p: &Value, call: &Value) -> Vec<Value> {
+    let Some(path) = p.get("transcript_path").and_then(Value::as_str) else { return vec![] };
+    let mut items = crate::work::told_tasks(Path::new(path));
+    if call["status"] == "deleted" {
+        items.retain(|t| t["id"] != call["taskId"]);
+    }
+    items.iter_mut().for_each(|t| t["status"] = json!("completed"));
+    items
+}
+
 fn list_of(session_id: &str) -> String {
     std::env::var("CLAUDE_CODE_TASK_LIST_ID").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| session_id.to_string())
 }
@@ -62,7 +74,10 @@ pub fn handle(hub: &dyn Hub, home: &Path, p: &Value) {
             card::plan_approved(hub, sid, plan);
         }
         "TaskCreate" | "TaskUpdate" | "TodoWrite" => {
-            let items = if tool == "TodoWrite" { todowrite_items(input.get("todos")) } else { task_items(home, &list_of(sid)) };
+            let mut items = if tool == "TodoWrite" { todowrite_items(input.get("todos")) } else { task_items(home, &list_of(sid)) };
+            if items.is_empty() && tool == "TaskUpdate" {
+                items = finished_items(p, &input);
+            }
             if !items.is_empty() || input.get("status").and_then(Value::as_str) == Some("deleted") {
                 card::todos(hub, sid, &items);
             }
@@ -120,5 +135,23 @@ mod tests {
         handle(&hub, &home, &approved);
         assert_eq!(*hub.calls.borrow(), [("operations.hook_plan_approved".to_string(), json!({"session_id": "s1", "plan_text": "# P"}))],
                    "a hook verb goes as the cch plugin, not the agent route");
+    }
+
+    #[test]
+    fn the_card_gets_the_whole_list_when_the_last_task_is_done_and_the_files_are_gone() {
+        let (_t, home) = fixture();
+        let transcript = home.join("s1.jsonl");
+        let lines = ["1", "2"].map(|id| format!("{}\n", json!({"type": "user", "toolUseResult": {"task": {"id": id, "subject": id}},
+            "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": format!("Task #{id} created successfully: {id}")}]}})));
+        std::fs::write(&transcript, lines.concat()).unwrap();
+        let report = |status: &str| {
+            let hub = stub(json!({"card_id": "T1"}));
+            handle(&hub, &home, &json!({"session_id": "s1", "tool_name": "TaskUpdate", "tool_input": {"taskId": "2", "status": status}, "transcript_path": transcript}));
+            let calls = hub.calls.borrow();
+            calls[0].1["items"].clone()
+        };
+        let row = |id: &str| json!({"id": id, "subject": id, "status": "completed"});
+        assert_eq!(report("completed"), json!([row("1"), row("2")]));
+        assert_eq!(report("deleted"), json!([row("1")]));
     }
 }

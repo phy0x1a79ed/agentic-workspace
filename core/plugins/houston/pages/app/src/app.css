@@ -199,7 +199,7 @@ input::-webkit-search-cancel-button{display:none}
 
 /* A wide screen: the same parts, side by side. Home is the left column, the chat the middle one, and Status and Exhibits the right one.
    The side columns are a shade darker, so that nothing needs a line between them. */
-.desk#frame{--wl:420px;--wr:380px;--bar:46px;--strip:30px;--nav:0px;padding:0 var(--wr) 0 var(--wl)}
+.desk#frame{--wl:420px;--wr:380px;--bar:46px;--head:62px;--strip:30px;--nav:0px;padding:0 var(--wr) 0 var(--wl)}
 .desk :is(#home,#drop,#sub,#picks){--bg:#1b1b1a;transform:none;visibility:visible;transition:none;z-index:4;background:var(--bg)}
 .desk #home{inset:0 auto 0 0;width:var(--wl);padding-top:var(--bar)}.desk :is(#home,#drop){--h:var(--bar)}
 /* one navigation bar runs across the top of all three columns. The open view's name is a tab that stands on its page. */
@@ -215,15 +215,16 @@ input::-webkit-search-cancel-button{display:none}
 .desk.fresh .rail:not(#hrail) button{visibility:hidden}
 .desk #drop{inset:0 0 0 auto;width:var(--wr)}.desk :is(#sub,#picks){inset:var(--bar) 0 0 auto;width:var(--wr)}
 .desk #sub:not(.on){visibility:hidden}.desk #sub{z-index:5}
-.desk :is(#back,#more,#gauge){display:none!important}
+.desk :is(#back,#more){display:none!important}
 .desk #top{left:var(--wl);right:var(--wr);padding:10px max(18px,calc((100% - var(--wl) - var(--wr) - 736px)/2)) 0;height:var(--bar);background:var(--s2)}.desk #top .r1{height:100%}.desk #who{min-height:0}
-/* the model has a strip of its own under the title */
-.desk #who small{position:absolute;inset:var(--bar) 0 auto;height:var(--strip);margin:0;padding:0 max(24px,calc((100% - 720px)/2))}
+/* the bars line up with the chat under the title, and the model has a strip of its own under them */
+.desk #gauge{position:absolute;inset:var(--bar) 0 auto;height:calc(var(--head) - var(--bar));align-content:start;padding:0 max(24px,calc((100% - 720px)/2));background:var(--s2);cursor:default;opacity:1;pointer-events:none}
+.desk #who small{position:absolute;inset:var(--head) 0 auto;height:var(--strip);margin:0;padding:0 max(24px,calc((100% - 720px)/2))}
 /* the chat blurs little by little as it goes under the strip: three panes, each stronger and shorter than the one below it, as in Metasmith's plan view */
-.mist u{position:absolute;inset:var(--bar) 0 auto;pointer-events:none;height:var(--e);-webkit-backdrop-filter:blur(var(--b));backdrop-filter:blur(var(--b));background:color-mix(in srgb,var(--bg) 26%,transparent);-webkit-mask-image:linear-gradient(#000 var(--k),transparent);mask-image:linear-gradient(#000 var(--k),transparent)}
+.mist u{position:absolute;inset:var(--head) 0 auto;pointer-events:none;height:var(--e);-webkit-backdrop-filter:blur(var(--b));backdrop-filter:blur(var(--b));background:color-mix(in srgb,var(--bg) 26%,transparent);-webkit-mask-image:linear-gradient(#000 var(--k),transparent);mask-image:linear-gradient(#000 var(--k),transparent)}
 .mist u:nth-child(1){--b:1.5px;--e:58px;--k:45%}.mist u:nth-child(2){--b:2.5px;--e:46px;--k:45%}.mist u:nth-child(3){--b:4px;--e:36px;--k:50%}.fresh .mist{display:none}
 .desk #who{cursor:default}
-.desk #msgs{padding:calc(var(--bar) + var(--strip) + 30px) max(24px,calc((100% - 720px)/2)) 18px}
+.desk #msgs{padding:calc(var(--head) + var(--strip) + 30px) max(24px,calc((100% - 720px)/2)) 18px}
 .desk #foot,.desk #foot.low{width:min(752px,calc(100% - 32px));margin:0 auto 16px;border-radius:26px;padding:4px 6px}
 .desk #toast{left:calc(50% + (var(--wl) - var(--wr))/2);max-width:420px}
 /* a new session has no Status yet, so its choices have the right column */
@@ -261,7 +262,7 @@ input::-webkit-search-cancel-button{display:none}
 #sub{position:fixed}#frame:not(.desk) #sub{z-index:8}
 .desk #sub{position:absolute}
 #end{bottom:calc(var(--foot) + 10px)}.desk #end{right:calc(var(--wr) + 16px);bottom:calc(var(--foot) + 26px)}
-.desk #sbm{top:calc(var(--bar) + 34px);bottom:calc(var(--foot) + 20px);right:var(--wr)}.desk #sbs{top:70px;bottom:40px}
+.desk #sbm{top:calc(var(--head) + 34px);bottom:calc(var(--foot) + 20px);right:var(--wr)}.desk #sbs{top:70px;bottom:40px}
 .none{margin:auto;color:var(--tx3)}
 /* the wheel turns in a box that fills the screen, for the address bar as above */
 .rim,.rim>*{min-height:0}.rim{flex:1;display:flex;flex-direction:column}#frame:not(.desk) #home>#sessions{overflow:visible}#frame:not(.desk) #spin{position:fixed;inset:0}#frame:not(.desk) #home.off #spin{visibility:hidden;transition:visibility 0s .24s}
@@ -322,7 +323,7 @@ input::-webkit-search-cancel-button{display:none}
 .slim #fold{left:0}.slim #fold button{border-radius:0 14px 14px 0;transform:translateX(-100%)}.slim #fold svg{transform:none}
 #frame #fold:is(.near,:focus-within) button{transform:none;pointer-events:auto}@media(hover:none){#frame #fold button{transform:none;pointer-events:auto}}
 .slim{--eyes:104px}.slim #home{width:var(--eyes);bottom:auto;height:var(--bar)}.slim #hrail [data-v]{display:none}
-.slim #top{left:var(--eyes);padding-left:max(18px,calc((100% - var(--wr) - 736px)/2 - var(--eyes)))}.slim #who small,.slim .mist u{left:calc(-1*var(--eyes))}.slim #who small{padding:0 max(24px,calc((100% + var(--eyes) - 720px)/2))}
+.slim #top{left:var(--eyes);padding-left:max(18px,calc((100% - var(--wr) - 736px)/2 - var(--eyes)))}.slim :is(#who small,#gauge,.mist u){left:calc(-1*var(--eyes))}.slim:not(.stage) #gauge{width:calc(100% + var(--eyes))}.slim :is(#who small,#gauge){padding:0 max(24px,calc((100% + var(--eyes) - 720px)/2))}
 .kill{display:flex!important;align-items:center;justify-content:center;gap:6px;color:#ff8b8b}.kill.sure{background:var(--dng);color:#fff;border-radius:14px;padding:0 12px}
 .terms{display:flex;gap:8px;margin-top:8px}.terms .term{margin:0}.terms .kill{flex:none;min-width:50px;border-radius:18px;background:var(--s3)}.terms .kill.sure{background:var(--dng)}.terms .kill svg{width:20px;height:20px}
 
@@ -350,7 +351,7 @@ input::-webkit-search-cancel-button{display:none}
 .stage #drop{visibility:hidden!important}.stage#frame #sub{inset:0 0 0 var(--wl);width:auto;--bg:#222220}.stage #sub #smsgs{padding:8px max(24px,calc((100% - 720px)/2)) 40px}
 .stage #chat{position:absolute;z-index:8;right:min(var(--cx),calc(100% - 400px));bottom:min(var(--cy),calc(100% - min(600px,100% - 32px)));width:400px;height:min(600px,100% - 32px);display:flex;flex-direction:column;overflow:hidden;border-radius:22px;background:#1b1b1a99;-webkit-backdrop-filter:blur(18px) brightness(.5);backdrop-filter:blur(18px) brightness(.5);box-shadow:0 10px 44px #000b,inset 0 0 0 1px #fff2}
 .stage:not(.saying) #chat{visibility:hidden}
-.stage#frame #top{position:relative;inset:auto;flex:none;width:auto;height:auto;padding:12px 58px 8px 18px;background:none;cursor:grab;touch-action:none;user-select:none}.stage#frame #top:active{cursor:grabbing}.stage#frame #who{cursor:inherit}.stage#frame #who small{position:static;height:auto;padding:0}.stage .mist{display:none}
+.stage#frame #top{position:relative;inset:auto;flex:none;width:auto;height:auto;padding:12px 58px 8px 18px;background:none;cursor:grab;touch-action:none;user-select:none;pointer-events:auto}.stage#frame #top .r1{height:auto}.stage#frame #gauge{position:static;width:calc(100% + 40px);height:auto;padding:8px 0 0;background:none}.stage#frame #top:active{cursor:grabbing}.stage#frame #who{cursor:inherit}.stage#frame #who small{position:static;height:auto;padding:0}.stage .mist{display:none}
 .stage#frame #msgs{padding:14px 16px 12px;-webkit-mask-image:linear-gradient(transparent,#000 28px);mask-image:linear-gradient(transparent,#000 28px)}.stage #msgs>:first-child{margin-top:auto}
 .stage#frame #foot{width:auto;margin:0 10px 10px;background:#30302ecc}.stage #tty{display:none}
 .stage #end{right:16px;bottom:calc(var(--foot) + 14px)}.stage #sbm{top:64px;right:0;bottom:calc(var(--foot) + 8px)}
