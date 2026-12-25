@@ -12,7 +12,6 @@ mod exhibits;
 mod exhibits_tool;
 mod facts;
 mod files;
-mod fixes;
 mod fleet;
 mod gate;
 mod handover;
@@ -84,7 +83,6 @@ async fn main() -> anyhow::Result<()> {
         seats: Default::default(),
         exhibits: exhibits::Exhibits::open(&state_dir),
         comments: comments::Comments::open(&state_dir),
-        fixes: fixes::Fixes::open(&state_dir),
         sites: sites::Sites::new(&awm_proto::mesh::Paths::new(awm_plugin_sdk::config::awm_dir()).run(), Box::new(hidden)),
         fleet,
         settings,
@@ -104,7 +102,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(async move { early.tree.get(http::DAYS_DEFAULT, &early.sessions.current(http::FRESH).await).await });
 
     let status = app.clone();
-    let service = fixes::register(exhibits_tool::register(basic::register(service, app.clone()), app.clone()), app.clone());
+    let service = comments::register(exhibits_tool::register(basic::register(service, app.clone()), app.clone()), app.clone());
     service
         .verb("houston", "status", "Where Houston listens, which page version it serves, and whether each node answered last.", json!([]), move |_call: Call| {
             let app = status.clone();

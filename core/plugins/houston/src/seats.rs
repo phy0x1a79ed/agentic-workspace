@@ -80,6 +80,15 @@ impl Seats {
         kept.clone()
     }
 
+    /// The same for a session that asks for itself, which may have taken its seat since the last read.
+    pub async fn of_now(&self, app: &App, node: &str, id: &str) -> Option<String> {
+        if let Some(seat) = self.of(app, node, id).await {
+            return Some(seat);
+        }
+        self.stale();
+        self.of(app, node, id).await
+    }
+
     fn stale(&self) {
         lock(&self.0).at = None;
     }

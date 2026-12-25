@@ -30,8 +30,7 @@
   const entry = $derived(sub?.kind === 'entry' ? app.entry(sub.id) : undefined);
   let box: HTMLElement | undefined = $state();
   let sure = $state(false);
-  let picking = $state(false);
-  $effect(() => { void sub; sure = picking = false; });
+  $effect(() => { void sub; sure = app.picking = false; });
 
   async function stop() {
     if (!work) return;
@@ -56,11 +55,11 @@
         </small>
       </div>
       {#if work?.can_stop && work.state === 'running'}<button class="halt" class:sure onclick={stop}>{sure ? 'Confirm' : 'Stop'}</button>{/if}
-      {#if file && (exhibit?.site || kindOf(file.path) === 'page')}<button class="rd" class:lit={picking} aria-pressed={picking} aria-label="Comment on a spot" title="Comment on a spot. Alt and a click does it too" onclick={() => (picking = !picking)}><Icon name="spot" /></button>{/if}
+      {#if file && (exhibit?.site || kindOf(file.path) === 'page')}<button class="rd" data-spots class:lit={app.picking} aria-pressed={app.picking} aria-label="Comment on a spot" title="Comment on a spot. Alt and a click does it too" onclick={() => (app.picking = !app.picking)}><Icon name="spot" /></button>{/if}
       {#if file && !exhibit?.site}<a class="rd" href={app.api.rawUrl(file.node, file.path, true)} download={basename(file.path)} aria-label="Download"><Icon name="download" /></a>{/if}
     </div>
     {#key sub}
-      {#if file}{#key file.path}<FileView node={file.node} path={file.path} exhibit={exhibit ?? undefined} {picking} bind:box />{/key}
+      {#if file}{#key file.path}<FileView node={file.node} path={file.path} exhibit={exhibit ?? undefined} bind:box />{/key}
       {:else if sub.kind === 'exhibit'}<p class="none">{exhibit === undefined ? 'Loading' : 'This exhibit is gone'}</p>
       {:else if sub.kind === 'entry'}{#if entry}<Doc {entry} bind:box />{/if}
       {:else if work!.kind === 'agent'}<Transcript node={app.selected!.node} id={app.selected!.id} work={work!.id} bind:box />

@@ -15,7 +15,6 @@ use tokio::sync::Notify;
 
 use crate::comments;
 use crate::conv::{self, Failure, Target};
-use crate::fixes;
 use crate::fleet::Fleet;
 use crate::http::App;
 use crate::sessions::Snapshot;
@@ -473,7 +472,7 @@ pub async fn keep(app: Arc<App>) {
     let mut browsers = app.live.browsers_watch();
     let mut approvals_at: Option<Instant> = None;
     loop {
-        while *browsers.borrow_and_update() == 0 && !app.comments.any() && !app.fixes.any() {
+        while *browsers.borrow_and_update() == 0 && !app.comments.any() {
             approvals_at = None;
             if browsers.changed().await.is_err() {
                 return;
@@ -484,7 +483,6 @@ pub async fn keep(app: Arc<App>) {
         app.events.refresh_plans(app.fleet.as_ref(), &known, &snapshot).await;
         // Its own task: a slow session must not hold back the browsers.
         tokio::spawn({ let app = app.clone(); async move { comments::release(&app).await } });
-        tokio::spawn({ let app = app.clone(); async move { fixes::release(&app).await } });
         let stale = app.events.approvals_stale.swap(false, Ordering::SeqCst);
         if stale || approvals_at.is_none_or(|t| t.elapsed() >= APPROVALS_EVERY) {
             app.events.refresh_approvals(app.fleet.as_ref()).await;

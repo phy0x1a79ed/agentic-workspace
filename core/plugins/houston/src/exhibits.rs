@@ -323,7 +323,6 @@ pub struct Found {
 pub struct Exhibits {
     seen_file: PathBuf,
     seen: Mutex<BTreeMap<String, i64>>,
-    pub patches: PathBuf,
     pub pages: PageStates,
     turns: Mutex<HashMap<[String; 3], Arc<tokio::sync::Mutex<()>>>>,
 }
@@ -331,7 +330,7 @@ pub struct Exhibits {
 impl Exhibits {
     pub fn open(state: &FsPath) -> Exhibits {
         let seen_file = state.join("exhibits-seen.json");
-        Exhibits { seen: Mutex::new(kept(&seen_file)), seen_file, patches: state.join("patches"), pages: PageStates::new(state), turns: Default::default() }
+        Exhibits { seen: Mutex::new(kept(&seen_file)), seen_file, pages: PageStates::new(state), turns: Default::default() }
     }
 
     fn saw(&self, project: &str, id: &str, version: i64) -> std::io::Result<()> {
