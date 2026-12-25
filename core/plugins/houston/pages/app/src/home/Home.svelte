@@ -117,7 +117,7 @@
     <div class="swm" id="swm" role="menu" aria-label="Secretary, Seats or Comments">
       <button role="menuitem" data-sw="secretary" class:hot={hot === 'secretary'} onclick={() => pickSw('secretary')}><Icon name="sec" />{secretary ? labelOf(secretary, app.secretary) : 'Secretary'}</button>
       <button role="menuitem" data-sw="seats" class:on={seats} class:hot={hot === 'seats'} onclick={() => pickSw('seats')}><Icon name="events" />Seats</button>
-      {#if app.due !== null}<button role="menuitem" data-sw="comments" class:hot={hot === 'comments'} onclick={() => pickSw('comments')}><Icon name="spot" />Comments{#if app.due}<b class="n">{app.due}</b>{/if}</button>{/if}
+      {#if app.due !== null}<button role="menuitem" data-sw="comments" class:hot={hot === 'comments'} onclick={() => pickSw('comments')}><Icon name="fix" />Comments{#if app.due}<b class="n">{app.due}</b>{/if}</button>{/if}
     </div>
   {/if}
   <nav class="rail" id="hrail" aria-label="Overviews">
