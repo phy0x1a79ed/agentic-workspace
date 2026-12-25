@@ -50,6 +50,10 @@ fn midnight(day: NaiveDate) -> DateTime<FixedOffset> {
 }
 
 impl When {
+    fn given(args: &Value, key: &str) -> Result<Option<Self>> {
+        args[key].as_str().filter(|t| !t.trim().is_empty()).map(|t| Self::parse(key, t)).transpose()
+    }
+
     fn parse(key: &str, text: &str) -> Result<Self> {
         let text = text.trim();
         if let Ok(day) = NaiveDate::parse_from_str(text, "%Y-%m-%d") {
@@ -104,8 +108,7 @@ impl When {
 /// An event's start and end from the arguments, over its `now` ones when it has some. A start
 /// moved alone keeps the event's length; a new event lasts an hour, or its one day.
 fn span(args: &Value, now: Option<(When, When)>) -> Result<Option<(When, When)>> {
-    let given = |k: &str| args[k].as_str().filter(|t| !t.trim().is_empty()).map(|t| When::parse(k, t)).transpose();
-    let (from, to) = (given("start")?, given("end")?);
+    let (from, to) = (When::given(args, "start")?, When::given(args, "end")?);
     if from.is_none() && to.is_none() {
         return Ok(None);
     }
@@ -238,9 +241,8 @@ impl Calendar {
     /// The events from `start` to `end`, the coming week when neither is given, each occurrence
     /// of a repeating one on its own row.
     pub async fn events(&self, args: &Value, limit: usize) -> Result<Value> {
-        let given = |k: &str| args[k].as_str().filter(|t| !t.trim().is_empty()).map(|t| When::parse(k, t)).transpose();
-        let from = given("start")?.unwrap_or(When::Day(Utc::now().with_timezone(&tony()).date_naive()));
-        let to = given("end")?.unwrap_or(When::Day(from.date() + Duration::days(6)));
+        let from = When::given(args, "start")?.unwrap_or(When::Day(Utc::now().with_timezone(&tony()).date_naive()));
+        let to = When::given(args, "end")?.unwrap_or(When::Day(from.date() + Duration::days(6)));
         let min = match from {
             When::Day(d) => midnight(d),
             When::At(t) => t,
