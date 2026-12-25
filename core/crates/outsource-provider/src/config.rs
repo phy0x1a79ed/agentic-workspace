@@ -60,8 +60,6 @@ pub struct ProviderConfig {
     pub apptainer_tmp: Option<PathBuf>,
     /// Options added to `apptainer exec` for a job that counts a consumable, by name, e.g. `gpu = "--nv"`.
     pub apptainer_flags: BTreeMap<String, String>,
-    /// Seconds a bid adds for pulling an environment that is not cached.
-    pub env_pull_secs: f64,
     /// Set by the process that fronts this cluster over `ssh`, never read from the file.
     #[serde(skip)]
     pub ingress: Option<Ingress>,
@@ -93,7 +91,6 @@ impl Default for ProviderConfig {
             apptainer: None,
             apptainer_tmp: None,
             apptainer_flags: BTreeMap::new(),
-            env_pull_secs: 120.0,
             ingress: None,
         }
     }

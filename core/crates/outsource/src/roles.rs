@@ -270,7 +270,7 @@ mod tests {
         let work = d.path().join("work");
         std::fs::create_dir_all(&work).unwrap();
         std::fs::write(work.join("in.txt"), "data").unwrap();
-        let site = Site { node: "near".into(), cwd: Some(work.clone()) };
+        let site = Site { node: "near".into(), cwd: Some(work.clone()), online: false };
         let offer = json!({"requires": ["in.txt"], "produces": ["res"], "protocol": "mkdir res && cp in.txt res/copy.txt", "dest": "dest", "to": "far"});
         let set = compile(offer, &site).await.unwrap();
         let (client, mut events) = watching(&market).await;

@@ -4,6 +4,7 @@
 //! when it has one, else from its stat or git commit; content is never read.
 
 use outsource_proto::{fold_type, instance_id, parse_duration, props, slot_id, Fact, OfferSet, PropSet, Resources, Scoring, Step};
+use crate::registry::image_bytes;
 use outsource_provider::{identify, q, Host};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -85,12 +86,14 @@ pub struct Prep {
 pub struct Site {
     pub node: String,
     pub cwd: Option<PathBuf>,
+    /// Whether to ask registries how big an image is.
+    pub online: bool,
 }
 
 impl Site {
     /// This node and this process's cwd.
     pub fn here() -> Site {
-        Site { node: crate::roles::node(), cwd: std::env::current_dir().ok() }
+        Site { node: crate::roles::node(), cwd: std::env::current_dir().ok(), online: true }
     }
 
     fn path(&self, raw: &str, what: &str) -> Result<PathBuf, String> {
@@ -134,7 +137,11 @@ impl Materials {
                 let container = container_of(m.path.as_deref().expect("a file"), site).await?;
                 // A container that is not a URI names an image among the materials, staged like any other.
                 if container.contains("://") {
-                    Some(json!({"stage": m.name, "container": container}))
+                    let mut env = json!({"stage": m.name, "container": container});
+                    if let Some(bytes) = if site.online { image_bytes(&container).await } else { None } {
+                        env["bytes"] = bytes.into();
+                    }
+                    Some(env)
                 } else if all.iter().any(|o| o.name == container && o.file) {
                     Some(json!({"stage": m.name, "image": container}))
                 } else {
@@ -340,7 +347,7 @@ mod tests {
     }
 
     fn site(dir: &Path) -> Site {
-        Site { node: "mine".into(), cwd: Some(dir.to_path_buf()) }
+        Site { node: "mine".into(), cwd: Some(dir.to_path_buf()), online: false }
     }
 
     fn job(requires: &[&str], protocol: &str) -> Value {
