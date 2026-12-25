@@ -26,7 +26,7 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="ptl back" onclick={(e) => { if (e.target === e.currentTarget) onclose(); }}>
   <section role="dialog" aria-label="Comments on Houston">
-    <header><b>Comments on Houston</b><button onclick={() => { onclose(); app.openSeat(seat); }}>Open the chat</button><button class="x" aria-label="Close the comments" onclick={onclose}><Icon name="x" /></button></header>
+    <header><b>Comments</b><button onclick={() => { onclose(); app.openSeat(seat); }}>Open the chat</button><button class="x" aria-label="Close the comments" onclick={onclose}><Icon name="x" /></button></header>
     <div class="all">
       {#each sorted as f (f.id)}
         <article class={f.stage}>

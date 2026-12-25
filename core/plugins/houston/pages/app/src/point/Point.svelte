@@ -94,7 +94,7 @@
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="ptl over" onclick={(e) => open(e.clientX, e.clientY)}></div>
   <div class="ptl bar" style:top="{top}px" role="dialog" aria-label="Comment on Houston">
-    <span>Tap what you want changed</span>
+    <span>Tap the spot</span>
     <button onclick={() => { picking = false; listing = true; void load(); }}>Comments{#if due}<i class="n">{due}</i>{/if}</button>
     <button class="x" aria-label="Stop commenting" onclick={() => (picking = false)}><Icon name="x" /></button>
   </div>
