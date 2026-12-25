@@ -6,9 +6,12 @@
   import Comment from '../panel/Comment.svelte';
   import Icon from '../ui/Icon.svelte';
   import List from './List.svelte';
+  import Shared from './Shared.svelte';
   import { OWN, pointAt, type Point } from './point';
+  import { forget, record } from './screens';
+  import { dropShared, takeShared, type Shot } from './shared';
 
-  /** Comments on Houston itself, and the list of all comments. On a wide screen, Alt and a click opens one, and so does the button in the corner: click it, then the spot. */
+  /** Comments on Houston itself, and the list of all comments. On a wide screen, Alt and a click opens one, and so does the button in the corner: click it, then the spot. On a phone, a screenshot shared to Houston opens one. */
   let point = $state.raw<Point | null>(null);
   let words = $state('');
   let comments = $state.raw<CommentEntry[]>([]);
@@ -20,6 +23,19 @@
   onMount(() => {
     void load();
     return app.api.onPush((p) => { if (p.t === 'comments') void load(); });
+  });
+
+  let shot = $state.raw<Shot | null>(null);
+  onMount(() => {
+    app.api.forget = () => Promise.all([forget(), dropShared()]);
+    navigator.serviceWorker?.register('./sw.js').catch((e) => console.error(e));
+    void takeShared().then((s) => {
+      shot = s;
+      if (!new URLSearchParams(location.search).has('shared')) return;
+      history.replaceState(history.state, '', location.pathname + location.hash);
+      if (!s) app.toast('The picture did not arrive. Share it again.');
+    });
+    return record();
   });
 
   function open(x: number, y: number) {
@@ -81,6 +97,8 @@
   <div class="ptl ring" style:left="{point.rect.left}px" style:top="{point.rect.top}px" style:width="{point.rect.width}px" style:height="{point.rect.height}px"></div>
   <div class="ptl low"><Comment quote={point.quote} at={point.at} {send} bind:words onclose={() => (point = null)} /></div>
 {/if}
+{#if shot}<Shared {shot} onclose={() => (shot = null)} onundo={(s) => (shot = s)} />{/if}
+{#if app.note && !app.desk && (shot || app.listing)}<div class="ptl said" role="status">{app.note.text}</div>{/if}
 {#if app.listing}<List {comments} {seat} changed={load} onclose={() => (app.listing = false)} />{/if}
 {#if app.desk}<div class="ptl corner" class:near={near || app.picking}><button class:on={app.picking} aria-pressed={app.picking} aria-label="Comment on a spot" title="Comment on a spot. Alt and a click does it too" onclick={pick}><Icon name="spot" /></button></div>{/if}
 
@@ -88,6 +106,8 @@
   .ptl { position: fixed; }
   .ring { z-index: 109; pointer-events: none; border-radius: 6px; box-shadow: 0 0 0 2px var(--ac); }
   .low { z-index: 111; inset: auto 0 0; }
+  /* The page's own notes are under what this feature draws. */
+  .said { z-index: 114; top: calc(12px + env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%); width: max-content; max-width: 86%; background: var(--s4); border-radius: 18px; padding: 8px 16px; font-size: 14px; }
   .corner { z-index: 7; left: 0; top: 56px; width: 40px; height: 46px; overflow: hidden; pointer-events: none; }
   button { width: 100%; height: 100%; display: grid; place-items: center; border-radius: 0 14px 14px 0; background: var(--s4); transform: translateX(-100%); transition: transform .16s; }
   .on { background: var(--ac); color: #fff; }

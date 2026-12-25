@@ -65,6 +65,10 @@ fn file(body: Vec<u8>, name: &str, cache: &'static str) -> Response {
 /// Everything no route took: the page's files, for a signed-in browser unless they are `OPEN`.
 pub async fn serve(State(app): State<Arc<App>>, method: Method, headers: HeaderMap, uri: Uri) -> Response {
     let path = uri.path();
+    // The page's service worker takes a shared picture before it gets here. Without the worker the page opens and says that the picture is lost.
+    if path == "/shared" {
+        return Redirect::to("/?shared").into_response();
+    }
     if !OPEN.contains(&path) && app.gate.may_read(&headers).is_err() {
         return if wants_html(&headers) && method == Method::GET {
             Redirect::to(&app.gate.sign_in_url(path)).into_response()

@@ -5,17 +5,18 @@
   import { Recording } from '../lib/voice';
   import Icon from '../ui/Icon.svelte';
 
-  /** The words for the agent about one spot, typed or dictated: a pop-up beside the spot on a wide screen, a bar at the bottom on a phone. `send` gives what to tell the person. */
-  let { quote, at, send, words = $bindable(''), onclose }: { quote: string; at: [number, number]; send: (words: string, dictated: boolean) => Promise<string>; words?: string; onclose: () => void } = $props();
+  /** The words for the agent about one spot, typed or dictated: a pop-up beside the spot on a wide screen, a bar at the bottom on a phone. It takes the focus when it has a spot. `send` gives what to tell the person. */
+  let { quote, at, send, words = $bindable(''), onclose }: { quote: string; at?: [number, number]; send: (words: string, dictated: boolean) => Promise<string>; words?: string; onclose: () => void } = $props();
   let busy = $state(false);
   let field: HTMLTextAreaElement, box: HTMLElement;
   let [wide, high] = $state([0, 0]);
   const EDGE = 12, OFF = 22;
-  const left = $derived(Math.max(EDGE, Math.min(innerWidth - wide - EDGE, at[0] - 24)));
-  const top = $derived(at[1] + OFF + high + EDGE <= innerHeight ? at[1] + OFF : Math.max(EDGE, at[1] - OFF - high));
+  const left = $derived(Math.max(EDGE, Math.min(innerWidth - wide - EDGE, (at?.[0] ?? 0) - 24)));
+  const y = $derived(at?.[1] ?? innerHeight);
+  const top = $derived(y + OFF + high + EDGE <= innerHeight ? y + OFF : Math.max(EDGE, y - OFF - high));
   // The top layer keeps the pop-up over the floating chat.
   onMount(() => { if (app.desk) box.showPopover(); return () => { gone = true; rec?.cancel(); }; });
-  $effect(() => { void at; field.focus(); });
+  $effect(() => { if (at) field.focus(); });
 
   let rec: Recording | null = null;
   let gone = false;

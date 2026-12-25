@@ -747,6 +747,8 @@ pub mod tests {
         let (status, headers, _) = ask(&site, Method::GET, "/", &page, HOST, "").await;
         assert_eq!(status, StatusCode::SEE_OTHER);
         assert!(headers[header::LOCATION].to_str().unwrap().starts_with("https://auth.example.test/signin?next="));
+        let (status, headers, _) = ask(&site, Method::POST, "/shared", &page, HOST, "a picture that no service worker took").await;
+        assert_eq!((status, headers[header::LOCATION].to_str().unwrap()), (StatusCode::SEE_OTHER, "/?shared"));
         let web = site.state.path().join("web");
         std::fs::create_dir_all(web.join("v1")).unwrap();
         std::fs::write(web.join("current"), "v1").unwrap();

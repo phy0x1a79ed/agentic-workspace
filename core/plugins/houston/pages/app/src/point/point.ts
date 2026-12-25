@@ -14,7 +14,7 @@ function named(e: Element): string {
   return [e.localName, ...classes].join('.');
 }
 
-function pathOf(e: Element): string {
+export function pathOf(e: Element): string {
   const path: string[] = [];
   for (let at: Element | null = e; at && at.id !== 'app' && path.length < LEVELS; at = at.parentElement) path.unshift(named(at));
   return path.join(' > ');
@@ -22,17 +22,33 @@ function pathOf(e: Element): string {
 
 const wordsOf = (e: Element) => tidy(e instanceof HTMLElement ? e.innerText : e.textContent ?? '');
 
+/** What a person means by an element: the control it is in, or else itself. */
+export function meant(under: Element): { e: Element; control: boolean } {
+  const control = under.closest('button,a,input,textarea,[role=button],[role=menuitem],[role=option]');
+  return { e: control ?? under.closest(':not(svg *)') ?? under, control: !!control };
+}
+
+/** What is open in the page. */
+export function opened() {
+  const s = app.selected;
+  return { address: location.hash, home: app.home, tab: app.tab, view: app.view, over: app.subs.map((o) => o.kind), session: s && !app.home ? `${s.node}/${s.id}` : null };
+}
+/** The browser and the build of the page. */
+export const running = () => ({
+  installed: matchMedia('(display-mode: standalone)').matches,
+  browser: navigator.userAgent,
+  page: document.querySelector<HTMLScriptElement>('script[type=module][src]')?.src.split('/').pop(),
+});
+
 /** The part of Houston under a point of the window, with what an agent needs to find it in the source. */
 export function pointAt(x: number, y: number): Point | null {
   const under = document.elementsFromPoint(x, y).find((e) => !e.closest(OWN));
   if (!under) return null;
-  const control = under.closest('button,a,input,textarea,[role=button],[role=menuitem],[role=option]');
-  const e = control ?? under.closest(':not(svg *)') ?? under;
+  const { e, control } = meant(under);
   const region = e.closest('[aria-label]')?.getAttribute('aria-label') ?? '';
   const words = wordsOf(e);
   const said = control ? words || region : sentenceAt(x, y)?.quote ?? (words.length <= 200 ? words : '');
   const rect = e.getBoundingClientRect();
-  const s = app.selected;
   return {
     quote: cut(said, 200) || (region ? `a spot in ${region}` : 'an empty spot'),
     at: [x, y],
@@ -45,10 +61,8 @@ export function pointAt(x: number, y: number): Point | null {
       window: [innerWidth, innerHeight],
       pixels: devicePixelRatio,
       layout: app.desk ? 'wide' : 'phone',
-      open: { address: location.hash, home: app.home, tab: app.tab, view: app.view, over: app.subs.map((o) => o.kind), session: s && !app.home ? `${s.node}/${s.id}` : null },
-      installed: matchMedia('(display-mode: standalone)').matches,
-      browser: navigator.userAgent,
-      page: document.querySelector<HTMLScriptElement>('script[type=module][src]')?.src.split('/').pop(),
+      open: opened(),
+      ...running(),
     },
   };
 }

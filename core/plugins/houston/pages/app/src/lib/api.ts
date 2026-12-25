@@ -43,8 +43,11 @@ export class Api {
     return this.request('GET', '/api/me');
   }
 
+  /** Clears what a part of the page keeps in the browser. */
+  forget?: () => Promise<unknown>;
   async signOut(): Promise<void> {
     await this.request('POST', '/api/signout', {});
+    await this.forget?.().catch(() => {});
     location.replace('/signed-out');
   }
 
