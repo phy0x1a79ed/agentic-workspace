@@ -170,6 +170,7 @@ Write a page that works as a site:
 - Use relative addresses for files, functions and frames. `/p/<plugin>/<page>/` is out of reach.
 - Expect no `localStorage`, no cookies and no service worker. Keep settings in the backend.
 - Compare no `location.origin`. The origin of every document is `null`, also between frames of the site.
+- Ignore each `message` event that the page does not know. Houston's script posts its own, marked `houston: true`, to the site's window and between its frames.
 - Start a worker from a `blob:` address.
 - Put a still picture for the gallery at `preview.png`.
 - Draw WebGL with `preserveDrawingBuffer`, or a comment on the canvas carries an empty picture.
