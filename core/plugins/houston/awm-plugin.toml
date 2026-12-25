@@ -115,7 +115,7 @@ soft = true
 
 [[calls]]
 tool = "reflection"
-verbs = ["models", "start_other", "stop"]
+verbs = ["models", "rename", "start_other", "stop"]
 emits = ["sessions"]
 soft = true
 

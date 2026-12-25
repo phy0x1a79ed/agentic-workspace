@@ -267,7 +267,7 @@ async fn add(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Re
 
 async fn list(State(app): State<Arc<App>>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     app.reader(&headers)?;
-    Ok(Json(json!({"comments": app.comments.shown(|_| true)})))
+    Ok(Json(json!({"comments": app.comments.shown(|c| matches!(c.to, To::Seat(_)))})))
 }
 
 /// Tony's word on a comment: that it is done with, or more words for the agent.
@@ -316,9 +316,14 @@ fn stands(app: &App, id: &str, args: &Value) -> Result<Value, String> {
     }
     let set = app.comments.edit(id, |c| {
         if c.stage == Stage::Done {
-            return Err(ApiError::new(409, "done", "Tony closed this comment"));
+            return Err(ApiError::new(409, "done", "this comment is closed"));
         }
-        (c.stage, c.note) = (stage, note);
+        // Tony's list holds the comments on Houston alone. One on an exhibit lives in its chat.
+        let in_chat = matches!(c.to, To::Chat(_));
+        if in_chat && stage == Stage::Waiting {
+            return Err(ApiError::new(409, "in_chat", "ask Tony in this chat, because his list shows only the comments on Houston"));
+        }
+        (c.stage, c.note) = (if in_chat && stage == Stage::Live { Stage::Done } else { stage }, note);
         Ok(c.shown())
     });
     let shown = set.map_err(|e| e.detail().to_string())?;
@@ -371,9 +376,9 @@ pub fn register(service: Service, app: Arc<App>) -> Service {
     let id = || p("id", "string", true, "The comment's id, from its note.");
     let verbs = [
         ("list", "Tony's open comments that were sent to you, newest first, each with its id and stage. The support seat gets those on Houston itself, and a chat gets those on the exhibits it shows.", json!([])),
-        ("stage", "Say where one of Tony's comments stands. He sees it in his list of comments.", json!([
+        ("stage", "Say where one of Tony's comments stands. His list shows those on Houston. One on an exhibit is closed by live.", json!([
             id(),
-            p("stage", "string", true, "fixing when you start, live once the change is there for him to see, or waiting when you need his answer."),
+            p("stage", "string", true, "fixing when you start, live once the change is there for him to see, or waiting when you need his answer on Houston. Ask about an exhibit in the chat."),
             p("note", "string", false, "One short plain sentence for Tony: what changed, or what you need from him. waiting needs it."),
         ])),
         ("picture", "Get the picture of a comment as a file on your machine: the spot, or Tony's screenshot with his drawing on it.", json!([id()])),
@@ -457,6 +462,10 @@ mod tests {
         let id = json!({"id": made["id"]});
         assert_eq!(act("picture", &site.app, "mizar", CC, &id).await.unwrap()["path"], json!("/h/p.png"));
         assert!(act("picture", &site.app, "mizar", SUPPORT, &id).await.is_err(), "another agent's picture");
+        assert_eq!(ask(&site, Method::GET, "/api/comments", &site.signed_in, HOST, "").await.2["comments"], json!([]), "his list holds those on Houston alone");
+        assert!(act("stage", &site.app, "mizar", CC, &json!({"id": made["id"], "stage": "waiting", "note": "Which?"})).await.is_err(), "he would not see the question");
+        act("stage", &site.app, "mizar", CC, &json!({"id": made["id"], "stage": "live"})).await.unwrap();
+        assert_eq!(act("list", &site.app, "mizar", CC, &Value::Null).await.unwrap()["comments"], json!([]), "live closes it");
 
         let plan = |state: &str| json!({"ok": true, "plan_mode": true, "plan": {"at": 5, "text": "# Do it", "path": null, "state": state, "version": "v"}});
         let target = site.app.target("mizar", CC).unwrap();

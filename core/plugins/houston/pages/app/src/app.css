@@ -37,6 +37,7 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 .rd{width:46px;height:46px;border-radius:50%;background:var(--s2);display:grid;place-items:center;flex:none;position:relative}
 .who{flex:1;text-align:left;min-height:46px;padding:0 6px;display:flex;flex-direction:column;justify-content:center}
 .who b{font-weight:600;line-height:1.25;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.who b:has(svg){display:flex;align-items:center;gap:9px}.who b span{overflow:hidden;text-overflow:ellipsis}.who b svg{flex:none;width:15px;height:15px;color:var(--tx3)}.desk .who:not(:hover,:focus-visible) b svg{opacity:0}
 .who small{color:var(--tx2);font-size:13px;line-height:16px;margin-top:6px;display:flex;align-items:center;gap:6px;white-space:nowrap}
 
 /* a question's line in the chat */
@@ -78,7 +79,7 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 /* a new session: an empty chat, with what it will run on above the message box */
 .fresh #top :is(#more,#gauge,small){display:none}.fresh .who{pointer-events:none}
 #line{display:flex;flex-wrap:wrap;gap:0 14px;padding:0 6px}#line button{display:flex;align-items:center;gap:7px;min-height:40px;font-size:14px;color:var(--tx2)}#line svg:last-child{width:15px;height:15px;transition:transform .2s}#line [aria-expanded=true] svg:last-child{transform:rotate(180deg)}
-#picks{flex:none;max-height:79%;overflow-y:auto;overscroll-behavior:contain;background:var(--s2);padding:4px 14px calc(22px + env(safe-area-inset-bottom,0px))}
+#picks{flex:0 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;background:var(--s2);padding:4px 14px calc(22px + env(safe-area-inset-bottom,0px))}
 #picks h4{display:flex;align-items:center;gap:8px;margin:14px 0 6px;font-size:14px;font-weight:400;color:var(--tx2)}#picks h4:first-child{margin-top:8px}#picks h4 span{margin-left:auto;color:var(--tx3)}
 .chips{display:flex;flex-wrap:wrap;gap:8px}.chips button{background:var(--s3);border-radius:14px;min-height:44px;padding:0 15px}.chips .on{background:var(--ac);color:#fff}.chips :disabled{opacity:.45;cursor:default}.chips.even button{flex:1 0 auto}
 
@@ -250,7 +251,7 @@ input::-webkit-search-cancel-button{display:none}
 #frame:not(.desk){position:fixed;inset:0;overflow:visible}
 #frame:not(.desk) #msgs{position:fixed;inset:0;padding-bottom:calc(var(--foot) + 12px);padding-top:106px}
 #frame.under:not(.desk) #msgs{visibility:hidden;transition:visibility 0s .3s}
-#frame:not(.desk) #dock{position:fixed;inset:auto 0 0;z-index:3;max-height:100%;display:flex;flex-direction:column}
+#frame:not(.desk) #dock{position:fixed;inset:auto 0 0;z-index:3;max-height:100%;display:flex;flex-direction:column}#frame.fresh:not(.desk) #dock{max-height:calc(100% - var(--h))}
 #frame:not(.desk) :is(#home,#drop){position:fixed}
 #frame:not(.desk) #home{padding:0}#frame:not(.desk) #home>.in{position:fixed;inset:0;height:auto;padding-bottom:calc(var(--nav) + 16px)}#frame:not(.desk) #home>#sessions{padding:0}
 #frame:not(.desk) #home>.rail{position:fixed}#frame:not(.desk) :is(.tabs,.pick){position:fixed}#frame:not(.desk) #home>#tty{position:fixed;inset:auto 0 0;z-index:3}

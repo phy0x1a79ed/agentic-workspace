@@ -9,6 +9,7 @@
   import type { Conversation } from './conversation.svelte';
   import { buildRows, compactsItself, isCompact, type Row as RowData } from './fold';
   import Peer from './Peer.svelte';
+  import { unshown } from './pending';
   import Row from './Row.svelte';
   import Said from './Said.svelte';
   import WorkLine from './WorkLine.svelte';
@@ -36,10 +37,14 @@
     ? [...folded, ...conv.live.map((l): RowData => ({ kind: 'message', key: l.id, item: { id: l.id, at: Date.now(), kind: 'text', text: l.text }, live: true }))]
     : folded);
   const shown = $derived(rows.slice(from));
-  const waiting = $derived(compactsItself(conv.items) ? conv.queued.filter((q) => !isCompact(q.text)) : conv.queued);
+  /** Claude Code queues a pasted message without its words, and the page's own copy has them. */
+  const bare = (q: { text: string; from: string }) => q.from !== 'agent' && !q.text.trim() && conv.pending.length > 0;
+  const waiting = $derived(conv.queued.filter((q) => !bare(q) && !(compactsItself(conv.items) && isCompact(q.text))));
+  /** Claude Code runs a command only between turns. */
+  const command = /^\/[a-z-]+(\s|$)/;
   const hold = $derived(holdOf(app.seatRow));
-  /** The seat's undelivered lines that this page did not send itself, as after a reload. */
-  const owed = $derived((app.seatRow?.waiting ?? []).filter((w) => !conv.pending.some((p) => p.text.trim() === w.text.trim())));
+  /** The seat's undelivered lines that show nowhere else, as after a reload. */
+  const owed = $derived(unshown(app.seatRow?.waiting ?? [], conv.pending, conv.items, conv.queued));
   $effect(() => {
     if (!app.seatRow?.waiting?.length) return;
     const again = setTimeout(() => void app.loadSeats(), 3000);
@@ -199,7 +204,7 @@
     {#if q.from === 'agent'}
       <Peer sender={q.sender} text={q.text} waiting />
     {:else}
-      <div class="mine wait"><Said message={q.text} dictated={q.dictated} {node} /><small>Waiting its turn</small></div>
+      <div class="mine wait"><Said message={q.text} dictated={q.dictated} {node} /><small>{command.test(q.text) ? 'Runs when this turn ends' : 'Waiting its turn'}</small></div>
     {/if}
   {/each}
   {#if waiting.length}

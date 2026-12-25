@@ -7,11 +7,11 @@
   import Icon from '../ui/Icon.svelte';
   import List from './List.svelte';
   import Shared from './Shared.svelte';
-  import { OWN, pointAt, type Point } from './point';
+  import { OWN, pointAt, running, view, type Point } from './point';
   import { record } from './screens';
-  import { takeShared, type Shot } from './shared';
+  import { shotOf, takeShared, type Shot } from './shared';
 
-  /** Comments on Houston itself, and the list of all comments. On a wide screen the button in the corner opens one: click it, then the spot. Alt and a click is for exhibits alone. On a phone, a screenshot shared to Houston opens one. */
+  /** Comments on Houston itself, and the list of all comments. On a wide screen the button in the corner opens one: click it, then the spot. Alt and a click is for exhibits alone. On a phone, a screenshot shared to Houston opens one, and so does the list: words alone, or with a screenshot. */
   let point = $state.raw<Point | null>(null);
   let words = $state('');
   let comments = $state.raw<CommentEntry[]>([]);
@@ -72,6 +72,18 @@
   function nearing(e: PointerEvent) {
     near = app.desk && e.pointerType === 'mouse' && e.clientX < 150 && e.clientY < 130 && !document.getElementById('swm');
   }
+  /** A new comment from the list, on a phone: about Houston as a whole, until the person adds a screenshot. */
+  let writing = $state(false);
+  function fresh() {
+    app.listing = false;
+    if (app.desk) pick();
+    else writing = true;
+  }
+  async function pictured(f: File) {
+    shot = await shotOf(f, f.name, f.lastModified, words);
+    writing = false;
+    words = '';
+  }
   function pick() {
     app.picking = !app.picking;
     point = null;
@@ -86,9 +98,10 @@
   <div class="ptl ring" style:left="{point.rect.left}px" style:top="{point.rect.top}px" style:width="{point.rect.width}px" style:height="{point.rect.height}px"></div>
   <div class="ptl low"><Comment quote={point.quote} at={point.at} about={() => ({ quote: point!.quote, spot: point!.spot })} bind:words onclose={() => (point = null)} /></div>
 {/if}
+{#if writing}<div class="ptl low"><Comment quote="Houston" about={() => ({ quote: '', spot: { layout: 'phone', ...view(), ...running() } })} bind:words onpicture={(f) => void pictured(f)} onclose={() => (writing = false)} /></div>{/if}
 {#if shot}<Shared {shot} onclose={() => (shot = null)} onundo={(s) => (shot = s)} />{/if}
 {#if app.note && !app.desk && (shot || app.listing)}<div class="ptl said" role="status">{app.note.text}</div>{/if}
-{#if app.listing}<List {comments} changed={load} onclose={() => (app.listing = false)} />{/if}
+{#if app.listing}<List {comments} changed={load} onnew={fresh} onclose={() => (app.listing = false)} />{/if}
 {#if app.desk}<div class="ptl corner" class:near={near || app.picking}><button class:on={app.picking} aria-pressed={app.picking} aria-label="Comment on a spot" title="Comment on a spot" onclick={pick}><Icon name="fix" /></button></div>{/if}
 
 <style>

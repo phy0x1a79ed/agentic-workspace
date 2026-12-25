@@ -5,8 +5,8 @@
   import type { CommentEntry } from '../lib/types';
   import Icon from '../ui/Icon.svelte';
 
-  /** Every comment and where it stands. */
-  let { comments, changed, onclose }: { comments: CommentEntry[]; changed: () => Promise<void>; onclose: () => void } = $props();
+  /** Every comment on Houston and where it stands. */
+  let { comments, changed, onnew, onclose }: { comments: CommentEntry[]; changed: () => Promise<void>; onnew: () => void; onclose: () => void } = $props();
   const NAMES: Record<CommentEntry['stage'], string> = { sent: 'Sent', fixing: 'Being worked on', live: 'Changed', waiting: 'Needs your answer', done: 'Closed' };
   const ORDER: CommentEntry['stage'][] = ['waiting', 'live', 'fixing', 'sent', 'done'];
   const sorted = $derived([...comments].sort((a, b) => ORDER.indexOf(a.stage) - ORDER.indexOf(b.stage) || b.changed_at - a.changed_at));
@@ -20,7 +20,7 @@
     try { await app.api.answerComment(f.id, answer); replying = words = ''; await changed(); } catch (e) { app.toast(`Not sent: ${problem(e)}`); }
     busy = false;
   }
-  function openChat(f: CommentEntry) { onclose(); if (f.to.chat) app.select(f.to.chat); else app.openSeat(f.to.seat); }
+  function openChat(f: CommentEntry) { onclose(); app.openSeat(f.to.seat); }
   function reply(f: CommentEntry) { replying = replying === f.id ? '' : f.id; words = ''; }
 </script>
 
@@ -32,7 +32,7 @@
       {#each sorted as f (f.id)}
         <article class={f.stage}>
           <p>{f.text}</p>
-          <small><b>{f.stage === 'sent' && !f.delivered ? 'Kept, not sent yet' : NAMES[f.stage]}</b> · {dated(f.changed_at)} · {f.on}{f.quote ? `: ${f.quote}` : ''}</small>
+          <small><b>{f.stage === 'sent' && !f.delivered ? 'Kept, not sent yet' : NAMES[f.stage]}</b> · {dated(f.changed_at)} {f.quote ? ` · ${f.quote}` : ''}</small>
           {#if f.note}<p class="note">{f.note}</p>{/if}
           {#if f.stage !== 'done'}
             <div class="do">
@@ -49,6 +49,7 @@
         </article>
       {:else}<p class="none">No comments yet</p>{/each}
     </div>
+    <button class="yes" onclick={onnew}>New comment</button>
   </section>
 </div>
 

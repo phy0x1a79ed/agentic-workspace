@@ -20,11 +20,15 @@ export async function takeShared(): Promise<Shot | null> {
     if (!res) return null;
     const shared = Number(res.headers.get('x-at'));
     if (Date.now() - shared > DAY) { await dropShared(); return null; }
-    const picture = await res.blob();
-    const said = takenAt(await picture.arrayBuffer(), decodeURIComponent(res.headers.get('x-name') ?? ''));
-    const taken = said ?? shared;
-    return { picture, taken, exact: said !== null, screen: await screenAt(taken, said !== null).catch(() => null), strokes: [], words: '' };
+    return await shotOf(await res.blob(), decodeURIComponent(res.headers.get('x-name') ?? ''), shared);
   } catch (e) { console.error(e); return null; }
+}
+
+/** A picture to draw on. `since` is the time to take it for when neither its name nor its data tells one. */
+export async function shotOf(picture: Blob, name: string, since: number, words = ''): Promise<Shot> {
+  const said = takenAt(await picture.arrayBuffer(), name);
+  const taken = said ?? since;
+  return { picture, taken, exact: said !== null, screen: await screenAt(taken, said !== null).catch(() => null), strokes: [], words };
 }
 
 export const penOf = (width: number) => Math.max(4, width / 130);

@@ -3,6 +3,7 @@
 
   import { app } from '../lib/state.svelte';
   import Comment from '../panel/Comment.svelte';
+  import { onBack } from '../ui/back';
   import { commentOn, dropShared, lineOf, penOf, type Shot, type Stroke } from './shared';
 
   /** A shared screenshot to draw on and to write about. Nothing leaves the phone before Send, and a tap outside the picture drops it. */
@@ -19,10 +20,8 @@
   onMount(() => {
     // Behind the picture, Houston goes back to where it was taken.
     if (app.home && !app.selected && shot.screen?.open.session) location.hash = shot.screen.open.address;
-    // Android's back button closes this first.
-    const back = 'CloseWatcher' in window ? new (window as unknown as { CloseWatcher: new () => { onclose: () => void; destroy(): void } }).CloseWatcher() : null;
-    if (back) back.onclose = () => drop();
-    return () => { back?.destroy(); URL.revokeObjectURL(url); };
+    const off = onBack(() => drop());
+    return () => { off(); URL.revokeObjectURL(url); };
   });
 
   let finger = -1;
