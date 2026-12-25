@@ -394,6 +394,7 @@ The server sends:
 
 - `{t: "events", open: [Entry]}`: on connect and on each change of the open entries.
 - `{t: "exhibits", node, project, scope}`: an agent changed the project's exhibits. A change of a file's content sends nothing, so the page also reads the versions when it opens the gallery.
+- `{t: "state", node, project, id, from, set}`: values that the page of exhibit `id` keeps changed. `from` is the frame that changed them, or empty for an agent.
 
 After a lost connection the browser connects again and sends its last `end` as `after`.
 
