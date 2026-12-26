@@ -61,6 +61,11 @@ export function blocked(platform: Platform | undefined, text: string): string | 
   return commands[platform].find(c => c.disabled && line === '/' + c.name)?.hint;
 }
 
+/** The text becomes the command's argument. A command that already leads it gives way. */
+export function withCommand(name: string, text: string): string {
+  return `/${name} ${text.replace(/^\/[\w:-]*(\s+|$)/, '')}`;
+}
+
 /** Stop completing as soon as the user begins an argument or another line. */
 export function suggestions(platform: Platform | undefined, text: string, extra: Command[]): Command[] {
   if (!platform || !/^\/[\w:-]*$/.test(text)) return [];
