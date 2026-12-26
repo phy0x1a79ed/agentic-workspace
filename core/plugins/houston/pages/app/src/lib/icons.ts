@@ -2,6 +2,7 @@
 const paths = {
   back: '<path d="M15 5l-7 7 7 7"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  slash: '<rect x="4" y="4" width="16" height="16" rx="4"/><path d="M14 8l-4 8"/>',
   x: '<path d="M6 6l12 12M18 6L6 18"/>',
   mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/>',
   stop: '<rect x="7" y="7" width="10" height="10" rx="2"/>',

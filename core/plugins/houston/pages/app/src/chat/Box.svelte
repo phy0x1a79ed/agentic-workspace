@@ -11,7 +11,8 @@
   import NewLine from '../new/NewLine.svelte';
   import { greeting } from '../new/greeting';
   import { ChatDraft, type DraftIssue } from './draft';
-  import { blocked, skills, suggestions, type Command } from './slash';
+  import Clear from './Clear.svelte';
+  import { blocked, skills, suggestions, withCommand, type Command } from './slash';
 
   /** The message box, of the open chat, of a seat with no conversation yet, or of a session that its first message starts. It is rebuilt for each. */
   let { fresh = false, choosing = false, onchoose, onfocus }: { fresh?: boolean; choosing?: boolean; onchoose?: () => void; onfocus?: () => void } = $props();
@@ -135,7 +136,7 @@
   let rec: Recording | null = null;
   let turn = 0;
   let recording = $state(false);
-  const has = $derived(!!text || recording || !!files.paths.length);
+  const has = $derived(!!text || recording);
   let finishing = $state(false);
   let base = $state('');
   let heard = $state('');
@@ -191,6 +192,8 @@
   // --- slash commands
 
   let completing = $state(false);
+  let listing = $state(false);
+  $effect(() => { if (!app.sharing) listing = false; });
   let extra = $state<Command[]>();
   let list: HTMLElement | undefined = $state();
   const listId = $props.id();
@@ -199,12 +202,13 @@
   const choices = $derived(reason ? [] : matches.filter((c) => !c.disabled));
   let active = $derived(choices[0]);
   $effect(() => {
-    if (!completing || platform !== 'cc' || extra) return;
+    if (!(completing || listing) || platform !== 'cc' || extra) return;
     extra = [];
     void app.api.fileList(node, '~/.claude/skills').then((r: { entries: FileEntry[] }) => { extra = skills(r.entries); }).catch(() => {});
   });
   function choose(command: Command) {
-    change(`/${command.name} `);
+    hush(true);
+    change(withCommand(command.name, text));
     field?.focus();
     void tick().then(() => field?.setSelectionRange(text.length, text.length));
   }
@@ -357,18 +361,25 @@
     <div id="live" bind:this={live} aria-live="polite"><span>{base ? `${base.trimEnd()} ` : ''}</span><i>{heard}</i></div>
     <div id="wave" aria-hidden="true">{#each levels as l, i (i)}<u style:height="{4 + l * 28}px"></u>{/each}</div>
     <div id="tools">
-      {#if has}<button class="ic" id="clear" aria-label="Clear the message" onmousedown={still} onclick={clear}><Icon name="x" /></button>{/if}
+      {#if has}<Clear onclear={clear} />{/if}
       <button class="ic" id="mic" class:rec={recording} disabled={finishing} aria-pressed={recording} aria-label={recording ? 'Stop recording' : 'Dictate'} onmousedown={still} onclick={mic}><Icon name={recording ? 'stop' : 'mic'} /></button>
       <button class="ic" id="send" aria-label="Send" title={reason} disabled={cannot} onmousedown={still} onclick={submit}><Icon name="up" /></button>
     </div>
   </div>
   <input bind:this={picker} type="file" multiple hidden onchange={(e) => attach([...(e.currentTarget.files ?? [])])} />
 </footer>
-{#if app.sharing && !app.desk}
+{#if app.sharing && !app.desk && listing}
+  <div id="panel" class="cmds" style:height="{panelHeight}px">
+    {#each suggestions(platform, '/', extra ?? []) as c (c.name)}
+      <button disabled={c.disabled} onclick={() => choose(c)}><code>/{c.name}</code><span>{c.hint}</span></button>
+    {/each}
+  </div>
+{:else if app.sharing && !app.desk}
   <div id="panel" style:height="{panelHeight}px">
     <button onclick={() => pick('image/*,video/*')}><i><Icon name="image" /></i>Photos</button>
     <button onclick={() => pick('image/*', true)}><i><Icon name="camera" /></i>Camera</button>
     <button onclick={() => pick('')}><i><Icon name="file" /></i>Files</button>
     <button onclick={pasteImage}><i><Icon name="paste" /></i>Paste image</button>
+    {#if platform}<button onclick={() => { listing = true; }}><i><Icon name="slash" /></i>Commands</button>{/if}
   </div>
 {/if}

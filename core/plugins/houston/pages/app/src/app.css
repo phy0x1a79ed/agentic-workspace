@@ -57,7 +57,7 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 /* With the keyboard or the share panel below, the bar needs no space of its own. */
 #foot.low{padding-bottom:4px}
 #box{display:grid;grid-template-columns:auto 1fr auto;align-items:center}
-#share{grid-area:1/1}#text{grid-area:1/2}#tools{grid-area:1/3;display:flex;align-items:center}#clear,#mic{width:36px;border-radius:18px}
+#share{grid-area:1/1}#text{grid-area:1/2}#tools{grid-area:1/3;display:flex;align-items:center}#mic{width:36px;border-radius:18px}
 #box.open #text{grid-area:1/1/2/4}#box.open #share{grid-area:2/1}#box.open #tools{grid-area:2/3}
 #text{width:100%;height:44px;padding:10px 6px;line-height:24px;font-size:16px;overflow-y:hidden;display:block}
 #box.open #text{padding:9px 12px 5px}
@@ -75,6 +75,8 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 #panel button{display:flex;flex-direction:column;align-items:center;gap:7px;font-size:13px;color:var(--tx2)}
 #panel i{width:62px;height:62px;border-radius:20px;background:var(--s3);display:grid;place-items:center;color:var(--tx)}
 #panel svg{width:26px;height:26px}
+#panel.cmds{display:block;overflow-y:auto;overscroll-behavior:contain;padding:6px 8px}
+#panel.cmds button{flex-direction:row;justify-content:space-between;gap:12px;width:100%;min-height:46px;padding:4px 12px;text-align:left}#panel.cmds code{font:15px ui-monospace,Menlo,monospace;color:var(--tx)}#panel.cmds span{text-align:right}
 
 /* a new session: an empty chat, with what it will run on above the message box */
 .fresh #top :is(#more,#gauge,small){display:none}.fresh .who{pointer-events:none}

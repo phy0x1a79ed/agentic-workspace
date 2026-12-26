@@ -616,3 +616,13 @@ Tony: "I'd like for a way to edit the agent's name myself", and on a message tha
 - In Seats, the rooms stand second, after the Secretary.
 
 **Where it landed.** `chat/pending.ts`, `chat/TopBar.svelte` and `rename` in `http.rs`.
+
+## page/commands-and-clear, 2026-12-25
+
+Tony, on the tiles under the phone's message box: "Possible to add 1 for a list if slash commands?" On the X in the message box: "too easy to click. Can it be moved to a hold and drag up to confirm mechanic?"
+
+- The tile Commands lists what typing `/` offers. A chosen command goes into the box and is not sent. Words already in the box become its argument.
+- With a finger, the X clears only when it is held, dragged up and released there. A tap says how. A mouse still clears with one click.
+- The X shows for text and dictation. Each attached file has its own.
+
+**Where it landed.** `chat/Box.svelte`, `chat/Clear.svelte` and `chat/slash.ts`.

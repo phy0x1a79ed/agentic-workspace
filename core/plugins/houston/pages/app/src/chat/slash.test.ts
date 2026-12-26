@@ -1,7 +1,7 @@
 /** Run with node --test slash.test.ts. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { blocked, skills, suggestions } from './slash.ts';
+import { blocked, skills, suggestions, withCommand } from './slash.ts';
 
 test('the menu follows the current harness and ends at the first argument', () => {
   for (const platform of ['cc', 'cx', 'ds'] as const) {
@@ -30,4 +30,10 @@ test('host skills cannot shadow a disabled command or leak into other harnesses'
   assert.deepEqual(extra.map(c => c.name), ['write-docs']);
   assert.equal(suggestions('cc', '/write', extra)[0].name, 'write-docs');
   assert.deepEqual(suggestions('cx', '/write', extra), []);
+});
+
+test('a chosen command keeps the words already written', () => {
+  for (const [text, want] of [['', '/goal '], ['/go', '/goal '], ['ship it', '/goal ship it'], ['/plan ship it', '/goal ship it'], ['/tmp/log is full', '/goal /tmp/log is full']]) {
+    assert.equal(withCommand('goal', text), want);
+  }
 });
