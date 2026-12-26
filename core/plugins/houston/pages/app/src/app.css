@@ -340,7 +340,7 @@ input::-webkit-search-cancel-button{display:none}
 .rail .lb{display:flex;align-items:center;padding-left:14px}.rail [data-v=sessions]{touch-action:none}
 .dd{display:grid;place-items:center;width:30px;height:30px;margin:-8px -8px -8px 0;border-radius:15px;color:var(--tx2)}.rail .dd svg{width:16px;height:16px;transition:transform .2s}.dd[aria-expanded=true] svg{transform:rotate(180deg)}
 .swm{position:absolute;z-index:3;left:8px;bottom:calc(var(--nav) + 8px);width:190px;padding:6px;background:var(--s4);border-radius:16px;box-shadow:0 8px 30px #000a}.swm button{display:flex;align-items:center;gap:10px;width:100%;min-height:44px;padding:0 12px;border-radius:11px;text-align:left}.swm button svg{width:18px;height:18px}.swm :is(.on,.hot){background:var(--s3)}.swm .n{margin-left:auto;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--ac);color:#fff;font-size:12px;display:grid;place-items:center}
-.desk .swm{bottom:auto;top:calc(var(--bar) + 6px);left:12px}#frame:not(.desk) .swm{position:fixed}
+.desk .swm{bottom:auto;top:calc(var(--bar) + 6px);left:12px}#frame:not(.desk) .swm{position:fixed;display:flex;flex-direction:column-reverse}/* the Secretary lies next to the tab, so that a short slide reaches it */
 
 /* Exhibits: the gallery between the page's bars, a spot that a comment is about, and links */
 #frame{--gt:var(--h);--gb:var(--nav)}.desk#frame #drop{--gt:var(--h);--gb:0px}#frame:not(.desk) #drop>.gal{position:fixed}

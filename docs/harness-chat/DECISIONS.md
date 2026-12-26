@@ -626,3 +626,13 @@ Tony, on the tiles under the phone's message box: "Possible to add 1 for a list 
 - The X shows for text and dictation. Each attached file has its own.
 
 **Where it landed.** `chat/Box.svelte`, `chat/Clear.svelte` and `chat/slash.ts`.
+
+## page/slide-to-secretary, 2026-12-25
+
+Tony: "Can I get a similar drag up mechanic to reach the secretary? rather than the current 2 tap system?"
+
+- The slide up from the Sessions tab existed, but the Secretary lay farthest from the thumb. On a phone the list now runs upward from the tab: Secretary, Seats, Comments. A short slide and a release open the Secretary.
+- Only the height of the finger counts. Sliding back to the tab, or past the list, opens nothing.
+- The two taps still work.
+
+**Where it landed.** `home/Home.svelte`.
