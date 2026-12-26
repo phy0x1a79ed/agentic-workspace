@@ -33,8 +33,19 @@
   let hot = $state('');
   let slide: { y: number; open: boolean } | null = null;
   let swallow = false;
+  /** The press began on the arrow. The click that follows a captured press names the whole tab. */
+  let arrow = false;
   const SLIDE_PX = 12;
-  const under = (e: PointerEvent) => document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('[data-sw]')?.dataset.sw ?? '';
+  let menuOf: HTMLElement | undefined = $state();
+  /** The entry at the finger's height, however far it strays to the side. The gap above the tab counts for the entry next to it. */
+  function under(e: PointerEvent) {
+    if (!menuOf) return '';
+    const tab = (e.currentTarget as HTMLElement).getBoundingClientRect(), entries = [...menuOf.querySelectorAll<HTMLElement>('[data-sw]')];
+    const last = Math.max(...entries.map((b) => b.getBoundingClientRect().bottom)) - 1;
+    const y = e.clientY < tab.top ? Math.min(e.clientY, last) : e.clientY;
+    return entries.find((b) => { const r = b.getBoundingClientRect(); return y >= r.top && y < r.bottom; })?.dataset.sw ?? '';
+  }
+  $effect(() => { if (hot) navigator.vibrate?.(10); });
   function pickSw(k: string) {
     switching = false;
     hot = '';
@@ -43,7 +54,7 @@
     else if (k === 'comments') app.listing = true;
   }
   function down(e: PointerEvent) {
-    if ((e.target as Element).closest('.dd')) return;
+    arrow = !!(e.target as Element).closest('.dd');
     slide = { y: e.clientY, open: false };
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   }
@@ -63,7 +74,7 @@
   }
   function tapped(e: MouseEvent) {
     if (swallow) { swallow = false; return; }
-    if ((e.target as Element).closest('.dd')) switching = !switching;
+    if (arrow) switching = !switching;
     else app.tab = 'sessions';
   }
   const closed = matchMedia('(hover: hover)').matches;
@@ -114,7 +125,7 @@
     {/each}
   </nav>
   {#if switching}
-    <div class="swm" id="swm" role="menu" aria-label="Secretary, Seats or Comments">
+    <div class="swm" id="swm" bind:this={menuOf} role="menu" aria-label="Secretary, Seats or Comments">
       <button role="menuitem" data-sw="secretary" class:hot={hot === 'secretary'} onclick={() => pickSw('secretary')}><Icon name="sec" />{secretary ? labelOf(secretary, app.secretary) : 'Secretary'}</button>
       <button role="menuitem" data-sw="seats" class:on={seats} class:hot={hot === 'seats'} onclick={() => pickSw('seats')}><Icon name="events" />Seats</button>
       {#if app.due !== null}<button role="menuitem" data-sw="comments" class:hot={hot === 'comments'} onclick={() => pickSw('comments')}><Icon name="fix" />Comments{#if app.due}<b class="n">{app.due}</b>{/if}</button>{/if}
